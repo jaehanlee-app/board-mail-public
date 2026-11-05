@@ -155,6 +155,9 @@ class Client:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=utf-8"
         if self.token:
+            if not self.token.isascii():
+                # HTTP 헤더에 못 싣는다(잘못 붙여 넣은 토큰) — 죽지 말고 401 과 같이 다룬다(폴백 아님, 통합 F)
+                raise ApiError(401, '{"error": "unauthorized", "message": "토큰에 ASCII 아닌 문자가 있다"}')
             headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:

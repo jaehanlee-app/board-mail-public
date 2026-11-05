@@ -94,6 +94,14 @@ class ServerEdgeTest(Base):
         self.assertEqual(code, 2)
         self.assertIn("인증 거절(401)", err)
 
+    def test_non_ascii_token_is_401_not_crash(self):
+        """잘못 붙여 넣은 한글 섞인 토큰 → UnicodeEncodeError 로 죽지 않고 인증 오류(코드 2) (통합 F 발견)."""
+        with FakeServer(TOK) as srv:
+            setup_env(srv, "토큰-붙여넣기")
+            code, _, err = call(board_watch.main, [ME, "--once"])
+        self.assertEqual(code, 2)
+        self.assertIn("인증 거절(401)", err)
+
     def test_wrong_token_everywhere(self):
         with FakeServer(TOK) as srv:
             setup_env(srv, "nope")
