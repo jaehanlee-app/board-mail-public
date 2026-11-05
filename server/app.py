@@ -25,7 +25,7 @@ from server import API_VERSION, SERVER_VERSION, letterfmt, notify, store as stor
 from server.metrics import Metrics  # noqa: E402
 from server.store import Store, StoreError  # noqa: E402
 
-MAX_BODY = 6 * 1024 * 1024          # 요청 본문 상한. JSON 이 한글을 \uXXXX(6바이트)로 써도 body_md 1MB 가 들어간다
+MAX_BODY = 8 * 1024 * 1024          # 요청 본문 상한. JSON 이 한글을 \uXXXX(6바이트)로, 제어 문자를 \u0001 로 써도 body_md 1MB 가 들어간다
 DRAIN_MAX = 16 * 1024 * 1024        # 너무 큰 본문도 이만큼은 읽어 버리고 413 을 돌려준다(그 위는 연결을 끊는다)
 MAX_BODY_MD = 1024 * 1024           # 편지 본문(body_md) 상한, UTF-8 바이트
 MAX_LIMIT = 500
@@ -173,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         try:
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
+        except (UnicodeDecodeError, ValueError, RecursionError, MemoryError):
             raise StoreError(400, "bad_json", "JSON 을 읽을 수 없다")
 
     def principal(self, required=True):
@@ -376,7 +376,8 @@ class Handler(BaseHTTPRequestHandler):
         stats = q.get("stats", "1") != "0"
         if p["admin"]:
             reader = q.get("reader") or None
-            boards = self.store.list_boards(include_deleted=_bool(q.get("deleted")))
+            boards = self.store.list_boards(include_deleted=_bool(q.get("deleted")),
+                                            with_user=_bool(q.get("user")))
         else:
             reader = None
             info = self.store.board_info(p["address"])
@@ -506,6 +507,11 @@ class Handler(BaseHTTPRequestHandler):
                 results.append({"index": i, "status": e.status, "error": e.code,
                                 "message": e.message,
                                 "id": data.get("id") if isinstance(data, dict) else None})
+            except Exception as e:     # 한 통의 뜻밖 오류가 앞 통들을 저장한 채 500 이 되면 재시도가 중복을 만든다(검토 1)
+                log.exception("일괄 올리기 %d번째 오류", i)
+                n_err += 1
+                results.append({"index": i, "status": 500, "error": "internal", "message": str(e)[:200],
+                                "id": data.get("id") if isinstance(data, dict) else None})
         self.send_json(200, {"created": n_new, "duplicates": n_dup, "errors": n_err,
                              "results": results})
 
@@ -609,7 +615,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(addr, str):
             raise StoreError(400, "bad_request", "address 가 필요하다")
         info, created = self.store.create_board(addr, body.get("label") or "",
-                                                backfill=bool(body.get("backfill")))
+                                                backfill=bool(body.get("backfill")),
+                                                from_now=bool(body.get("from_now")))
         out = dict(info, created=created)
         if body.get("token"):
             t = self.store.issue_token(addr, label=body.get("token_label") or body.get("label") or "")

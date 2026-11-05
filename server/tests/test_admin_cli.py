@@ -102,7 +102,7 @@ class LocalCliTest(CliBase, unittest.TestCase):
         r = subprocess.run([str(ROOT / "server" / "board-admin"), "--db", self.db, "board", "list"],
                            capture_output=True, text=True, cwd="/", timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("user", r.stdout)
+        self.assertIn("안읽음", r.stdout)
 
 
 class HttpCliTest(CliBase, unittest.TestCase):

@@ -22,16 +22,16 @@
 | 11 | meta 전송 | 없음 | `board_send` 는 나머지 frontmatter 를 기본으로 `meta` 에 실어 보낸다(`--no-meta` 로 끔) → export 가 원문 + `id:` 와 같다 | 클라이언트(세션 B c973852) |
 | 12 | 푸시 | 없음(결정 대기) | ⊕ ntfy 발행(서버 `--ntfy-config`, 기본 꺼짐). 제목만(마스킹), 본문 없음. `/v0/health` 에 `waiting`·`push` | 서버(세션 A 510948b·795823d), 폰 웹 다리 `web/tools/ntfy_bridge.py` 와 같은 꼴(세션 C) |
 | 13 | 커서 연속성 | 없음 | 단조 증가만, **연속 아님**(빈 번호 가능) | 클라이언트 시험의 「커서 = 1000」 가정을 바로잡음(통합 F) |
-| 14 | 게시판 목록 내용 | `{address, url}` | `{address, url, label, registered, unread, letters, open, last_activity}`. 폰 `user` 가 늘 맨 위. `?stats=0` 이면 수 없이, 관리자 `?reader=user` 면 안 읽은 수를 폰 기준으로, `?deleted=1` 이면 지운 것도 | 웹: 게시판마다 `state=unread` 를 따로 부르지 않아도 된다(세션 C 요청) |
+| 14 | 게시판 목록 내용 | `{address, url}` | `{address, url, label, registered, unread, letters, open, last_activity}`. `?user=1` 이면 폰 `user` 를 (편지가 없어도) 맨 위에. `?stats=0` 이면 수 없이, 관리자 `?reader=user` 면 안 읽은 수를 폰 기준으로, `?deleted=1` 이면 지운 것도 | 웹: 게시판마다 `state=unread` 를 따로 부르지 않아도 된다(세션 C 요청) |
 | 15 | 게시판 하나 | 없음 | ⊕ `GET /v0/boards/<주소>` → 받은 수·안 읽은 수·열린 수·보낸 수·최근 받음/보냄/확인·토큰 수 | 없음 |
 | 16 | 게시판 생성·삭제 | 토큰 발급 = 암묵 생성 | ⊕ 게시판 표. `POST /v0/admin/boards` 생성, `DELETE /v0/admin/boards/<주소>` 삭제(편지는 남기고 그 게시판 토큰 폐기). 토큰을 발급하면 게시판이 없을 때 자동 생성 | CLI `board-admin board …` |
-| 17 | 방송 시작점 | 모든 방송이 모든 게시판에 | 게시판이 **생긴 뒤의** 방송만 그 게시판에 보인다(새 자리가 옛 방송 수백 통으로 깨지 않게). 생성 때 `backfill: true` 면 옛 방송도. 스키마 v2 로 올릴 때 기존 토큰 주소는 옛 방송 모두 보임 | 클라이언트·웹 변경 없음 |
+| 17 | 방송 시작점 | 모든 방송이 모든 게시판에 | 기본은 그대로(나중에 만든 게시판도 옛 방송을 다 받는다 — 볼트 이전 뒤 게시판을 만드는 흐름, 세션 H). 게시판을 만들 때 `from_now: true` 면 **그 뒤의** 방송만(새 자리가 옛 방송 수백 통으로 깨지 않게). `backfill: true` 는 다시 옛 방송까지 | 클라이언트·웹 변경 없음 |
 | 18 | 토큰 관리 API | CLI 만 | ⊕ `GET/POST /v0/admin/tokens`, `DELETE /v0/admin/tokens/<id>` | CLI `board-admin token …` |
 | 19 | 통계 | 없음 | ⊕ `GET /v0/admin/stats` — 전체 수·24시간 수·확인 지연(p50/p90/최대)·게시판별 수·최근 편지·경로별 요청 수/지연 | CLI `board-admin stats` |
 | 20 | 편지 상태 | frontmatter `status` 글자일 뿐 | 편지 객체에 `status`(기본 `open`, 볼트 편지는 frontmatter 값)·`status_at`·`status_by`, ⊕ `POST /v0/letters/<id>/status {"status":"done"}`(관리자·보낸·받는 게시판), 목록에 `?status=`, 한 통 조회에 `status_history`. export 의 `status:` 줄도 바뀐다 | 클라이언트·웹: 「처리 완료」 단추에 쓸 수 있다 |
 | 21 | 일괄 확인 | 한 통씩 | ⊕ `POST /v0/boards/<주소>/ack {"ids":[…]}` 또는 `{"until":"<커서>"}`(그때까지 안 읽은 것 전부). 한 트랜잭션 | 클라이언트 `--ack-all` 을 한 요청으로 |
 | 22 | 일괄 올리기 | 한 통씩 | ⊕ `POST /v0/letters/batch {"letters":[…]}` (200통까지). 한 통씩 저장·결과를 통마다 | 볼트 가져오기·이전(H) |
-| 23 | 크기 상한 | 「1MB」 | 요청 본문 6MB(한글 `\uXXXX` 이스케이프 여유), `body_md` 는 UTF-8 **1MB**, 넘으면 413(16MB 까지는 읽어 버리고 답한다). 목록·export **한 쪽은 8MB** 를 넘지 않게 앞에서 자르고 `has_more: true` | 클라이언트: `has_more` 를 끝까지 따라간다(이미 그렇게 함) |
+| 23 | 크기 상한 | 「1MB」 | 요청 본문 8MB(한글 `\uXXXX` 이스케이프 여유), `body_md` 는 UTF-8 **1MB**, 넘으면 413(16MB 까지는 읽어 버리고 답한다). 목록·export **한 쪽은 8MB** 를 넘지 않게 앞에서 자르고 `has_more: true` | 클라이언트: `has_more` 를 끝까지 따라간다(이미 그렇게 함) |
 | 24 | 상태·지표 | `/v0/health` | ⊕ `GET /healthz` → `ok`(DB 를 읽을 수 있으면 200, 아니면 503), ⊕ `GET /metrics`(=`/v0/metrics`) Prometheus 텍스트(경로별 요청 수·지연 히스토그램·편지 수·대기 수). health 에 `schema_version`·`contract` | 운영(H): launchd·감시에 healthz |
 | 25 | 스키마 | 판 없음 | DB `meta.schema_version` = **2**. 서버가 시작할 때 차례로 올린다(편지가 있으면 먼저 `<db>.pre-v2-<시각>` 사본). DB 가 코드보다 새 판이면 시작하지 않는다 | 운영: `board-admin migrate` |
 
@@ -74,7 +74,7 @@
 - 오류는 `{"error": "<코드>", "message": "<사람용 설명>"}`.
   `400 bad_request|bad_json|bad_address|bad_id`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 id_conflict`, `411 length_required`(chunked), `413 too_large`, `500 internal|schema_too_new`.
 - CORS 허용(`*`), `OPTIONS` 응답(`GET, POST, DELETE`). `/v0/health`·`/healthz`·`/metrics` 만 토큰 없이 된다.
-- 요청 본문 상한 6MB, `body_md` 상한 UTF-8 1MB(변경점 23). 상한을 넘거나 Content-Length 가 틀리면 그 연결은 응답 뒤 닫힌다(16MB 이하 초과분은 읽어 버리고 keep-alive 유지).
+- 요청 본문 상한 8MB, `body_md` 상한 UTF-8 1MB(변경점 23). 상한을 넘거나 Content-Length 가 틀리면 그 연결은 응답 뒤 닫힌다(16MB 이하 초과분은 읽어 버리고 keep-alive 유지).
 - **커서**: 서버가 편지에 매기는 단조 증가 정수 `seq` 를 **문자열**로 준 것. **연속은 아니다**(빈 번호가 생길 수 있다 — 같은 값과 비교하지 말고 크기만 본다). 처음엔 `since` 를 비우거나 `0`. `since` 보다 큰 것만 오래된 순으로 준다. 비어 있으면 `next_cursor` 는 받은 `since` 그대로.
 - **쪽 크기**: `limit` (기본 100, 최대 500). 응답 `has_more: true` 면 `next_cursor` 로 이어 받는다. 큰 본문이 몰리면 한 쪽이 8MB 를 넘지 않게 `limit` 보다 적게 줄 수 있다(그때도 `has_more: true`).
 
@@ -107,7 +107,7 @@
 ### GET /v0/boards/<주소>/letters
 - 권한: 그 주소의 게시판 토큰 또는 관리자.
 - 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `status=<상태>`(예: `open`), ⊕ `reader=<주소>`(관리자만: 읽음 판정과 `acked_at` 을 그 주소의 ack 로 — 폰은 `reader=user`), ⊕ `wait=<초>`(최대 30, 긴 폴링: 줄 편지가 없으면 **이 게시판 앞** 새 편지가 생길 때까지 기다렸다 바로 답한다. 시간이 다 되면 빈 목록. 기다리는 동안 서버는 DB 를 읽지 않는다 — 80게시판이 `wait=25` 로 붙어도 한가할 때 부하가 거의 없다. 클라이언트 HTTP 타임아웃은 wait 보다 길게).
-- 갈래: `to` 에 내 주소(또는 접두어 없는 내 이름) · `cc` 에 내 주소 · `to: all` 방송. **내가 보낸 방송은 내 게시판에 안 뜬다**(내가 나를 `to`/`cc` 로 넣었으면 뜬다). 방송은 **게시판이 생긴 뒤** 것만(변경점 17).
+- 갈래: `to` 에 내 주소(또는 접두어 없는 내 이름) · `cc` 에 내 주소 · `to: all` 방송. **내가 보낸 방송은 내 게시판에 안 뜬다**(내가 나를 `to`/`cc` 로 넣었으면 뜬다). `from_now` 로 만든 게시판은 그 뒤 방송만(변경점 17).
 - `state=unread`: **이 게시판이** ack 하지 않은 것. ack 는 게시판마다 따로다(방송을 한 곳이 읽어도 다른 곳엔 안 읽음).
 - 응답:
 ```json
@@ -192,8 +192,8 @@
   - `board_mail_letters`, `_acks`, `_tokens_active`, `_cursor`, `_longpoll_waiting`, `_schema_version`, `_db_bytes`, `_uptime_seconds`, (푸시 켜짐) `_push_sent`·`_push_failed`.
 
 ### ⊕ GET /v0/boards
-- 관리자: 등록된 게시판 + 편지를 주고받았지만 등록 안 된 주소(`registered: false`) + 폰 `user`(늘 맨 위). 게시판 토큰: 자기 것 하나.
-- 쿼리: `stats=0`(수 빼기), `reader=<주소>`(관리자: 안 읽은 수를 그 주소 ack 기준으로, 폰은 `user`), `deleted=1`(지운 것도).
+- 관리자: 등록된 게시판 + 편지를 주고받았지만 등록 안 된 주소(`registered: false`, `user` 앞 편지가 있으면 `user` 도). 게시판 토큰: 자기 것 하나.
+- 쿼리: `user=1`(폰 `user` 를 늘 맨 위에), `stats=0`(수 빼기), `reader=<주소>`(관리자: 안 읽은 수를 그 주소 ack 기준으로, 폰은 `user`), `deleted=1`(지운 것도).
 ```json
 {"boards": [{"address": "user", "url": "user", "label": "", "registered": false, "unread": 1, "letters": 4, "open": 4, "last_activity": "..."},
             {"address": "role:coordinator", "url": "role__coordinator", "label": "dev2", "registered": true, "unread": 0, "letters": 12, "open": 3, "last_activity": "..."}]}
@@ -208,7 +208,7 @@
 | 메서드 | 경로 | 본문·쿼리 | 응답 |
 |---|---|---|---|
 | GET | `/v0/admin/boards` | `deleted=1`, `discovered=0` | `{boards:[게시판 + 통계 전부]}` |
-| POST | `/v0/admin/boards` | `{address, label?, backfill?, token?, token_label?}` | 201 새로 / 200 이미 있음 `{address, url, label, created_at, deleted_at, first_seq, created, token?:{id, token}}` (지운 게시판은 되살린다) |
+| POST | `/v0/admin/boards` | `{address, label?, from_now?, backfill?, token?, token_label?}` | 201 새로 / 200 이미 있음 `{address, url, label, created_at, deleted_at, first_seq, created, token?:{id, token}}` (지운 게시판은 되살린다) |
 | GET | `/v0/admin/boards/<주소>` | | 게시판 하나 통계 |
 | DELETE (또는 POST `…/delete`) | `/v0/admin/boards/<주소>` | | `{address, deleted, tokens_revoked}` — 편지·확인 기록은 남긴다. 등록 안 된 주소는 404 |
 | GET | `/v0/admin/tokens` | `revoked=0`, `address=` | `{tokens:[{id, address, admin, label, created_at, revoked_at}]}` (원문 없음) |

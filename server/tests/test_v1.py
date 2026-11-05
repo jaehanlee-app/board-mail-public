@@ -41,7 +41,9 @@ class V1Test(unittest.TestCase):
         self.post(self.meta, L("role:coordinator", ["user"]))
         _, b = self.req("GET", "/v0/boards", self.admin)
         by = {x["address"]: x for x in b["boards"]}
-        self.assertEqual(b["boards"][0]["address"], "user")
+        self.assertIn("user", by)                              # user 앞 편지가 있어서 보인다
+        _, b0 = self.req("GET", "/v0/boards?user=1", self.admin)
+        self.assertEqual(b0["boards"][0]["address"], "user")
         self.assertEqual((by["role:lead"]["unread"], by["role:lead"]["letters"]), (3, 3))
         self.assertEqual(by["user"]["unread"], 1)
         self.assertIsNotNone(by["role:lead"]["last_activity"])
@@ -133,17 +135,23 @@ class V1Test(unittest.TestCase):
         self.assertIn("POST /v0/letters", s["requests"])
 
     # --- 방송 시작점 -------------------------------------------------------------
-    def test_new_board_does_not_get_old_broadcasts(self):
+    def test_new_board_old_broadcasts_default_and_from_now(self):
         for i in range(5):
             self.post(self.meta, L("role:coordinator", ["all"], subject="옛 방송 %d" % i))
-        late = self.s.store.issue_token("proj:late")["token"]
+        # 기본: 나중에 만든 게시판도 옛 방송을 받는다(볼트 이전 흐름)
+        mig = self.s.store.issue_token("proj:migrated")["token"]
+        _, b = self.req("GET", "/v0/boards/proj__migrated/letters?state=unread", mig)
+        self.assertEqual(len(b["letters"]), 5)
+        # from_now: 지금 이후 방송만
+        st, r = self.req("POST", "/v0/admin/boards", self.admin,
+                         {"address": "proj:late", "from_now": True, "token": True})
+        late = r["token"]["token"]
         _, b = self.req("GET", "/v0/boards/proj__late/letters?state=unread", late)
         self.assertEqual(b["letters"], [])
         self.post(self.meta, L("role:coordinator", ["all"], subject="새 방송"))
         _, b = self.req("GET", "/v0/boards/proj__late/letters?state=unread", late)
         self.assertEqual([x["subject"] for x in b["letters"]], ["새 방송"])
-        # 직접 온 옛 편지는 보인다
-        # backfill 로 옛 방송도 보이게
+        # backfill 로 옛 방송도 다시 보이게
         self.req("POST", "/v0/admin/boards", self.admin, {"address": "proj:late", "backfill": True})
         _, b = self.req("GET", "/v0/boards/proj__late/letters", late)
         self.assertEqual(len(b["letters"]), 6)

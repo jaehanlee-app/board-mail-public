@@ -105,7 +105,13 @@ def backup(db=None, out_dir=None, keep=None):
 
 
 def _in_use(db):
-    """다른 프로세스가 쓰기 잠금을 쥐고 있으면 True."""
+    """다른 프로세스가 DB 를 열고 있으면 True.
+
+    WAL 모드에서는 BEGIN EXCLUSIVE 가 읽는 쪽을 막지 않아 잠금만으로는 돌고 있는 서버를 못 알아본다
+    (검토 1). 서버는 시작 스레드의 연결을 늘 열어 두므로 `<db>-shm` 이 있으면 쓰는 중으로 본다.
+    (서버가 죽은 뒤 남은 `-shm` 이면 --force 로 넘어간다.)"""
+    if pathlib.Path(str(db) + "-shm").exists():
+        return True
     try:
         c = sqlite3.connect(str(db), timeout=0.2)
         try:

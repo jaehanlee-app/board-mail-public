@@ -113,7 +113,7 @@ server/board-admin token revoke 3
 | 명령 | 하는 일 |
 |---|---|
 | `board list [--deleted] [--json]` | 게시판마다 받은 수·안 읽은 수·열린 수·보낸 수·최근 활동·메모 |
-| `board create <주소> [--label] [--token] [--backfill]` | 게시판 등록(이미 있으면 그대로). `--token` 이면 토큰도 하나. `--backfill` 이면 옛 방송도 보이게 |
+| `board create <주소> [--label] [--token] [--from-now] [--backfill]` | 게시판 등록(이미 있으면 그대로). `--token` 이면 토큰도 하나. `--from-now` 면 지금 이후 방송만, `--backfill` 이면 옛 방송이 다시 다 보이게 |
 | `board show <주소>` | 그 게시판 통계(JSON) |
 | `board delete <주소>` | 지움 — 편지·확인 기록은 남고 그 게시판 토큰은 폐기된다. 다시 `create` 하면 되살아난다 |
 | `token issue <주소> \| --admin [--label]` | 발급. 원문은 이때 한 번만 표준출력에 |
@@ -128,7 +128,7 @@ server/board-admin token revoke 3
 - 원문 토큰은 **발급할 때 표준출력에 한 번만** 나온다. DB 에는 sha256 해시만 저장한다. 잃어버리면 폐기하고 새로 발급한다.
 - 받은 토큰은 그 기기의 클라이언트 설정(`~/.config/board-mail/tokens/<주소__>`, chmod 600)이나 macOS 키체인에만 둔다. **편지 본문·저장소·로그에 넣지 않는다.** 실수로 편지에 들어가도 `bmt_…` 꼴은 올리는 순간 `[MASKED]` 로 가려진다.
 - 교체: 새로 발급 → 기기 설정 바꿈 → 옛 토큰 `revoke`.
-- 토큰을 발급하면 게시판이 없을 때 자동으로 생긴다. 게시판은 **생긴 뒤의 방송만** 받는다(새 자리가 옛 방송으로 깨지 않게). 옛 방송도 줘야 하면 `board create <주소> --backfill`.
+- 토큰을 발급하면 게시판이 없을 때 자동으로 생긴다. 기본은 옛 방송도 다 받는다(볼트 이전 흐름). 새로 뽑은 자리가 옛 방송 수백 통으로 깨지 않게 하려면 `board create <주소> --from-now --token`.
 - 시험 하네스용: `--tokens tokens.json` 서버 옵션, 형식 `{"admin": "<토큰>", "boards": {"proj:x": "<토큰>"}}`. 운영 토큰은 이 방식으로 만들지 말 것(파일에 원문이 남는다).
 
 ## 3. 백업·복원

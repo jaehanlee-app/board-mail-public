@@ -4,7 +4,7 @@
 DB 를 바로 다루거나(기본, 서버 기기에서), --url 로 서버의 /v0/admin API 를 쓴다(다른 기기에서).
 
     board-admin board list [--deleted] [--json]
-    board-admin board create proj:new [--label 메모] [--token] [--backfill]
+    board-admin board create proj:new [--label 메모] [--token] [--from-now] [--backfill]
     board-admin board show proj:new
     board-admin board delete proj:new                 # 편지는 남기고, 그 게시판 토큰은 폐기
     board-admin token issue role:coordinator [--label dev2] [--json]
@@ -54,8 +54,8 @@ class Local:
             out.append(e)
         return out
 
-    def board_create(self, addr, label, backfill, token):
-        info, created = self.st.create_board(addr, label, backfill)
+    def board_create(self, addr, label, backfill, token, from_now=False):
+        info, created = self.st.create_board(addr, label, backfill, from_now)
         out = dict(info, created=created)
         if token:
             t = self.st.issue_token(addr, label=label)
@@ -124,9 +124,10 @@ class Http:
     def boards(self, deleted=False):
         return self.req("GET", "/v0/admin/boards" + ("?deleted=1" if deleted else ""))["boards"]
 
-    def board_create(self, addr, label, backfill, token):
+    def board_create(self, addr, label, backfill, token, from_now=False):
         return self.req("POST", "/v0/admin/boards", {"address": addr, "label": label,
-                                                     "backfill": backfill, "token": token})
+                                                     "backfill": backfill, "token": token,
+                                                     "from_now": from_now})
 
     def board_show(self, addr):
         return self.req("GET", "/v0/admin/boards/" + self.u(addr))
@@ -206,7 +207,8 @@ def build_parser():
     p.add_argument("address")
     p.add_argument("--label", default="")
     p.add_argument("--token", action="store_true", help="토큰도 하나 발급")
-    p.add_argument("--backfill", action="store_true", help="옛 방송도 보이게")
+    p.add_argument("--from-now", action="store_true", help="지금 이후 방송만 보이게(새 자리)")
+    p.add_argument("--backfill", action="store_true", help="옛 방송이 다시 다 보이게")
     p.add_argument("--json", action="store_true")
     p = b.add_parser("show")
     p.add_argument("address")
@@ -286,7 +288,7 @@ def run(a, be, ap):
                 print_boards(rows)
             return 0
         if sub == "create":
-            r = be.board_create(a.address, a.label, a.backfill, a.token)
+            r = be.board_create(a.address, a.label, a.backfill, a.token, a.from_now)
             if a.json:
                 print(json.dumps(r, ensure_ascii=False))
                 return 0
