@@ -9,7 +9,8 @@
   L2 간격 폴링 감시 80 5초 간격 · state=all · 자기 커서              (다른 기기의 두 번째 감시)
   L3 발신              초당 --rate 통: 1곳 75% · to+cc 3곳 팬아웃 20% · 방송 all 5%
   L4 온라인 백업        --backup-every 초마다 server.backup backup + 검증
-  L5 폰·관리자          2초마다 전체 목록 since=끝, 10초마다 export 한 쪽
+  L5 폰·관리자          2초마다 /v0/boards?user=1&reader=user(첫 화면 수)·전체 목록 since=끝,
+                       10초마다 /v0/admin/stats·export 한 쪽 (--no-phone 이면 /v0/boards·stats 뺌)
   L6 새로 붙는 감시      20초마다 무작위 게시판 하나가 since=0 unread 로 밀린 편지 전부를 받는다
   (선택) --kill-every N 초마다 서버 SIGKILL → 재시작. 발신은 같은 id 로 재시도한다.
 
@@ -141,7 +142,7 @@ def _send_proc(port, toks, boards, rate, end_at, q):
 
 
 # ── 폰·관리자 + 새로 붙는 감시 (별도 프로세스) ──────────────────────────────────
-def _admin_proc(port, toks, boards, end_at, q):
+def _admin_proc(port, toks, boards, end_at, q, phone=True):
     c = bm.Conn(_base(port), toks["admin"], timeout=30)
     ev, errs = [], 0
     rnd = random.Random(5)
@@ -157,13 +158,15 @@ def _admin_proc(port, toks, boards, end_at, q):
             ev.append((time.time(), "admin_list", (time.time() - t0) * 1000))
             if st == 200:
                 cur = d["next_cursor"]
-            t1 = time.time()
-            st, _ = c.req("GET", "/v0/boards?user=1&reader=user")     # 폰 첫 화면(v1 은 수 포함)
-            ev.append((time.time(), "boards", (time.time() - t1) * 1000))
-            if time.time() - last_export > 10:
+            if phone:
                 t1 = time.time()
-                c.req("GET", "/v0/admin/stats")
-                ev.append((time.time(), "stats", (time.time() - t1) * 1000))
+                st, _ = c.req("GET", "/v0/boards?user=1&reader=user")     # 폰 첫 화면(v1 은 수 포함)
+                ev.append((time.time(), "boards", (time.time() - t1) * 1000))
+            if time.time() - last_export > 10:
+                if phone:
+                    t1 = time.time()
+                    c.req("GET", "/v0/admin/stats")
+                    ev.append((time.time(), "stats", (time.time() - t1) * 1000))
                 t1 = time.time()
                 c.req("GET", "/v0/export?since=%d&limit=100" % rnd.randint(0, 100000))
                 ev.append((time.time(), "export", (time.time() - t1) * 1000))
@@ -201,6 +204,8 @@ def main():
     ap.add_argument("--rate", type=float, default=10)
     ap.add_argument("--backup-every", type=float, default=60)
     ap.add_argument("--kill-every", type=float, default=0)
+    ap.add_argument("--no-phone", action="store_true",
+                    help="폰 첫 화면(/v0/boards?reader=user 2초마다)·admin/stats(10초마다)를 빼고")
     ap.add_argument("--label", default="soak")
     a = ap.parse_args()
     boards = bm.board_names(a.boards)
@@ -224,7 +229,8 @@ def main():
     procs = [mp.Process(target=_watch_proc, args=(srv.port, ch, end_at + 40, q))
              for ch in (items_l[0::2], items_l[1::2], items_p[0::2], items_p[1::2])]
     procs.append(mp.Process(target=_send_proc, args=(srv.port, toks, boards, a.rate, end_at, q)))
-    procs.append(mp.Process(target=_admin_proc, args=(srv.port, toks, boards, end_at, q)))
+    procs.append(mp.Process(target=_admin_proc, args=(srv.port, toks, boards, end_at, q,
+                                                        not a.no_phone)))
     for p in procs:
         p.start()
     # 서버 자원·백업·강제 종료는 여기서
