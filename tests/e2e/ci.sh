@@ -6,7 +6,7 @@
 #
 # 결과: tests/e2e/results/ci/<단계>/summary.md · results.json · server.log · watch-logs/ · phone/*.png
 # GitHub Actions 면 $GITHUB_STEP_SUMMARY 에 표를 붙인다. 반환: 실패한 단계 수(0 = 전부 합격).
-set -u
+set -u -o pipefail
 cd "$(dirname "$0")/../.."
 OUT=tests/e2e/results/ci
 rm -rf "$OUT"; mkdir -p "$OUT"

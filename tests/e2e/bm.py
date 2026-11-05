@@ -111,9 +111,9 @@ class Client:
     def ack(self, lid):
         return self.req("POST", f"/v0/letters/{urllib.parse.quote(lid, safe='')}/ack", body={})[1]
 
-    def list_page(self, addr, since=None, state=None, limit=None):
+    def list_page(self, addr, since=None, state=None, limit=None, wait=None):
         j = self.req("GET", f"/v0/boards/{board_path(addr)}/letters",
-                     query={"since": since, "state": state, "limit": limit})[1]
+                     query={"since": since, "state": state, "limit": limit, "wait": wait})[1]
         return self._letters(j), self._cursor(j, since)
 
     def export_page(self, since=None):

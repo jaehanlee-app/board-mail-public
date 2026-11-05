@@ -69,7 +69,7 @@ def reconcile(vault, admin, tokens=None, dry=False, base=None, timeout=10.0):
                 except Exception as e:      # 계속 대조하고 실패만 모은다(재시도는 다음 실행에서 같은 id)
                     rep["upload_failed"].append({"id": lid, "error": str(e)[:200]})
                     continue
-                fb.write_vault(vault, dict(v, id=lid), "synced")
+                fb.mark_synced(path)
             rep["uploaded"].append(lid)
             continue
         s = srv[lid][1]
@@ -79,15 +79,18 @@ def reconcile(vault, admin, tokens=None, dry=False, base=None, timeout=10.0):
                                     "vault": {k: v[k] for k in d}, "server": {k: s[k] for k in d}})
             continue
         rep["same"] += 1
-        if x.get("board_sync") != "synced":
+        if x.get("board_sync") == "pending":
             if not dry:
-                fb.write_vault(vault, dict(v, id=lid), "synced")
+                fb.mark_synced(path)
             rep["marked_synced"].append(lid)
 
-    for lid, (_, s) in sorted(srv.items()):
+    for lid, (it, s) in sorted(srv.items()):
         if lid not in vlt:
             if not dry:
-                fb.write_vault(vault, s, "synced")
+                if it.get("markdown") and ("id: " + lid) in it["markdown"]:
+                    fb.write_raw(vault, lid, it["markdown"])        # 서버 마크다운 그대로(meta·frontmatter 보존)
+                else:
+                    fb.write_vault(vault, s, "synced")
             rep["written"].append(lid)
     return rep
 

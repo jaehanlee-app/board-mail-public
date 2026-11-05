@@ -66,12 +66,22 @@ class Env:
         os.makedirs(h, exist_ok=True)
         return h
 
-    def env(self, addr):
+    def env(self, addr, home=None, token_file=False):
+        """home 을 주면 그 기기(폴더)를 같이 쓴다. token_file=True 면 $BOARD_TOKEN 없이 <home>/tokens/<주소__> 파일로."""
         e = dict(os.environ)
-        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-            e.pop(k, None)          # 루프백 시험 — 사내 프록시를 타지 않게
-        e.update(BOARD_MAIL_HOME=self.home(addr), BOARD_URL=self.base, BOARD_TOKEN=self.tok[addr],
-                 NO_PROXY="127.0.0.1,localhost", PYTHONIOENCODING="utf-8")
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy",
+                  "BOARD_TOKEN", "BOARD_MAIL_TOKEN", "PYTHONIOENCODING"):
+            e.pop(k, None)          # 루프백 시험 — 사내 프록시를 타지 않게(한계: README)
+        h = home or self.home(addr)
+        e.update(BOARD_MAIL_HOME=h, BOARD_URL=self.base, NO_PROXY="127.0.0.1,localhost")
+        if token_file:
+            os.makedirs(os.path.join(h, "tokens"), exist_ok=True)
+            tf = os.path.join(h, "tokens", bm.board_path(addr))
+            with open(tf, "w") as fh:
+                fh.write(self.tok[addr])
+            os.chmod(tf, 0o600)
+        else:
+            e["BOARD_TOKEN"] = self.tok[addr]
         return e
 
     def api(self, addr):
@@ -97,6 +107,7 @@ class Ledger:
         self.send_fail = []
         self.send_retry = 0
         self.ack_fail = []
+        self.killed_rows = []         # 죽은(강제 종료된) 감시가 남긴 깨움 — 세션은 못 받았다 → 배달로 안 친다
         self.events = []
 
     def note(self, msg):
@@ -123,8 +134,8 @@ class Employee(threading.Thread):
     def __init__(self, env, led, addr, others, cfg):
         super().__init__(daemon=True)
         self.env, self.led, self.addr, self.others, self.cfg = env, led, addr, others, cfg
-        self.home = env.home(addr)
-        self.lat = os.path.join(self.home, "latency.jsonl")
+        self.home = cfg.get("home") or env.home(addr)
+        self.lat = os.path.join(self.home, "latency-" + bm.board_path(addr) + ".jsonl")
         self.log = open(os.path.join(env.logs, bm.board_path(addr) + ".log"), "ab")
         self.off = 0
         self.stop_evt = threading.Event()
@@ -135,6 +146,9 @@ class Employee(threading.Thread):
         self.killed = False
         self.runs = 0
         self.on_wake = None           # 콜백(직원, [rows]) — 답장 정책
+
+    def penv(self):
+        return self.env.env(self.addr, home=self.cfg.get("home"), token_file=self.cfg.get("token_file", False))
 
     def watch_argv(self):
         return [sys.executable, os.path.join(self.env.client, "board_watch.py"), self.addr,
@@ -164,7 +178,7 @@ class Employee(threading.Thread):
                 self.killed = False
                 self.log.write(f"\n--- run {self.runs + 1} {datetime.datetime.now(bm.KST).isoformat()}\n".encode())
                 self.log.flush()
-                self.proc = subprocess.Popen(self.watch_argv(), env=self.env.env(self.addr),
+                self.proc = subprocess.Popen(self.watch_argv(), env=self.penv(),
                                              stdout=subprocess.PIPE, stderr=self.log)
             out, _ = self.proc.communicate()
             t_exit = time.monotonic()
@@ -176,8 +190,9 @@ class Employee(threading.Thread):
             with self.led.lock:
                 self.led.watch_rc[rc] += 1
             if self.killed or self.stop_evt.is_set():
-                if rows:          # 죽기 직전에 깨운 것 — 기록은 했으니 받은 것으로 친다
-                    self._record(rows, t_exit, out)
+                if rows:          # 죽는 순간 깨운 것 — 세션은 못 읽었다. 배달로 치지 않는다(다시 깨야 합격)
+                    with self.led.lock:
+                        self.led.killed_rows.extend((r["id"], self.addr) for r in rows)
                 continue
             if rc != 0:
                 with self.led.lock:
@@ -208,7 +223,7 @@ class Employee(threading.Thread):
     def ack(self, ids):
         argv = [sys.executable, os.path.join(self.env.client, "board_inbox.py"), self.addr, "--ack"] + ids
         for _ in range(30):
-            p = subprocess.run(argv, env=self.env.env(self.addr), capture_output=True, text=True)
+            p = subprocess.run(argv, env=self.penv(), capture_output=True, text=True)
             if p.returncode == 0:
                 return
             if self.stop_evt.wait(1):
@@ -223,9 +238,11 @@ class Employee(threading.Thread):
                 self.proc.terminate()
 
 
-def send_letter(env, led, frm, to, cc, subject, body, kind, deadline_s=120, impact="low"):
-    """board_send.py 로 보낸다. 서버 불통(코드 1)이면 같은 파일(=같은 id)로 다시. id 를 돌려준다."""
-    out_dir = os.path.join(env.home(frm), "outbox")
+def send_letter(env, led, frm, to, cc, subject, body, kind, deadline_s=120, impact="low",
+                home=None, ring=False, token_file=False, retry=True, path_cb=None):
+    """board_send.py 로 보낸다. 서버 불통(코드 1)이면 같은 파일(=같은 id)로 다시. id 를 돌려준다.
+    retry=False 면 불통일 때 (None, 파일 경로)를 path_cb 로 넘기고 끝(폴백 시험용)."""
+    out_dir = os.path.join(home or env.home(frm), "outbox")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f"{time.time_ns()}_{random.randint(0, 999999):06d}.md")
     lst = lambda v: "[" + ", ".join(v) + "]"
@@ -235,14 +252,19 @@ def send_letter(env, led, frm, to, cc, subject, body, kind, deadline_s=120, impa
                  + (f"cc: {lst(cc)}\n" if cc else "")
                  + f"for_program: teams\nstatus: open\nimpact: {impact}\n---\n\n# {subject}\n\n{body}\n")
     t0, wall0 = time.monotonic(), time.time()
-    argv = [sys.executable, os.path.join(env.client, "board_send.py"), path, "--no-ring"]
+    argv = [sys.executable, os.path.join(env.client, "board_send.py"), path] + ([] if ring else ["--no-ring"])
+    penv = env.env(frm, home=home, token_file=token_file)
     dl = t0 + deadline_s
     tries = 0
     while True:
         tries += 1
-        p = subprocess.run(argv, env=env.env(frm), capture_output=True, text=True)
+        p = subprocess.run(argv, env=penv, capture_output=True, text=True)
         if p.returncode == 0:
             break
+        if p.returncode == 1 and not retry:
+            if path_cb:
+                path_cb(path)
+            return None
         if p.returncode != 1 or time.monotonic() > dl:
             with led.lock:
                 led.send_fail.append((frm, p.returncode, (p.stderr or p.stdout)[-300:]))
@@ -257,6 +279,28 @@ def send_letter(env, led, frm, to, cc, subject, body, kind, deadline_s=120, impa
     with led.lock:
         led.sent[lid] = {"from": frm, "want": want, "kind": kind, "t0": t0, "wall0": wall0, "tries": tries}
     return lid
+
+
+def final_checks(env, led, emps):
+    """멈춘 뒤: 직원 전원 board_watch --once 가 아무것도 다시 깨지 않는가 + 서버 unread 잔여."""
+    rewake, lock = [], threading.Lock()
+
+    def one(e):
+        p = subprocess.run(e.watch_argv() + ["--once"], env=e.penv(), capture_output=True, text=True, timeout=60)
+        rows, e.off = read_new_rows(e.lat, e.off)
+        if rows or p.returncode != 0:
+            with lock:
+                rewake.append(f"{e.addr}({len(rows)}통 rc={p.returncode})")
+    ts = [threading.Thread(target=one, args=(e,)) for e in emps]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(90)
+    residual = {}
+    for e in emps:
+        ls, _, _ = env.api(e.addr).list_all(e.addr, state="unread")
+        residual[e.addr] = len([x for x in ls if bm.lid_of(x) in led.sent])
+    return rewake, residual
 
 
 def lat_stats(led, ids=None):
@@ -284,12 +328,21 @@ def verify(R, led, env, label=""):
     got = set(led.wakes)
     missing = sorted(want - got)
     dup = sorted(k for k, v in led.wakes.items() if len(v) > 1)
-    R.check(f"{label}누락 (받아야 할 깨움 {len(want)}건)", len(missing), "0", not missing)
+    # 끝에서 다시 계산한다 — 감시가 board_send 끝나기 전에 깨면 그때는 장부에 아직 없다
+    unexpected = sorted(k for k in got if k[0] in led.sent and k not in want)
+    unknown = sorted(k for k in got if k[0] not in led.sent)
+    R.check(f"{label}누락 (받아야 할 깨움 {len(want)}건)", len(missing), "0", not missing and len(want) > 0)
     R.check(f"{label}중복 깨움 (같은 편지로 같은 직원이 두 번)", len(dup), "0", not dup)
-    R.check(f"{label}엉뚱한 깨움 (수신자가 아닌데 깸)", len(led.unexpected), "0", not led.unexpected)
+    R.check(f"{label}엉뚱한 깨움 (수신자가 아닌데 깸 · 장부에 없는 편지로 깸)", f"{len(unexpected)} · {len(unknown)}", "0 · 0",
+            not unexpected and not unknown)
+    if led.killed_rows:
+        R.check(f"{label}강제 종료 순간 깬 것 → 다음 감시가 다시 깨움", f"{sum(k in got for k in led.killed_rows)}/{len(led.killed_rows)}",
+                "전부", all(k in got for k in led.killed_rows))
     R.check(f"{label}이상한 감시 실행 (0통 깨움·출력/기록 불일치·비정상 종료)", len(led.bad_runs), "0", not led.bad_runs)
     R.check(f"{label}보내기 최종 실패", len(led.send_fail), "0", not led.send_fail)
     R.check(f"{label}ack 실패", len(led.ack_fail), "0", not led.ack_fail)
+    if unexpected or unknown:
+        R.notes.append("엉뚱한 깨움 예: " + ", ".join(f"{l}→{a}" for l, a in (unexpected + unknown)[:5]))
     if missing:
         R.notes.append("누락 예: " + ", ".join(f"{l}→{a}" for l, a in missing[:5]))
     if dup:
@@ -408,6 +461,7 @@ def c1_conv(env, R, a):
     for e in emps.values():
         e.join(10)
     wall = time.monotonic() - t_start
+    rewake, residual = final_checks(env, led, list(emps.values()))
 
     kinds = collections.Counter(s["kind"] for s in led.sent.values())
     deliveries = sum(len(s["want"]) for s in led.sent.values())
@@ -424,7 +478,11 @@ def c1_conv(env, R, a):
     off_miss = [k for k in off_ids if k not in led.wakes]
     R.check(f"오프라인→복귀 {len(offline_set)}명(절반 상태 파일 삭제) 앞 편지 회수", f"{len(off_ids) - len(off_miss)}/{len(off_ids)}",
             "전부", not off_miss)
-    R.check("서버 SIGKILL 동안 board_send 재시도(같은 id) 횟수", led.send_retry, "기록", True, hard=False)
+    R.check("서버 SIGKILL 동안 board_send 재시도(같은 id) 횟수", led.send_retry, "> 0 (정말 다운 중에 보냈나)", led.send_retry > 0)
+    R.check("끝난 뒤 직원 전원 --once: 다시 깨지 않음", f"{len(rewake)}명", "0", not rewake)
+    R.check("끝난 뒤 서버 unread 잔여 (깬 편지는 전부 ack 됨)", sum(residual.values()), "0", not any(residual.values()))
+    if rewake:
+        R.notes.append("다시 깸 예: " + ", ".join(rewake[:5]))
     server_side(R, env, led)
     s1, s2 = lat_stats(led)
     R.metrics["latency_send_to_exit_ms"] = {k: rx.f3(v) for k, v in s1.items()}
@@ -463,7 +521,7 @@ def c2_reload(env, R, a):
         if m < 0.15:
             mode = "재장전 틈에 미리 도착"
             post(random.randint(1, 3))
-        p = subprocess.Popen(argv, env=env.env(rcv), stdout=subprocess.PIPE, stderr=emp.log)
+        p = subprocess.Popen(argv, env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
         if m >= 0.15:
             if m < 0.35:
                 mode = "감시 시작 직후(첫 폴링 경합)"
@@ -497,12 +555,12 @@ def c2_reload(env, R, a):
             print(f"   재장전 {i + 1}/{a.reloads} · 보낸 {len(led.sent)} · 깸 {len(led.wakes)}", flush=True)
     # 마지막 묶음 일부는 감시가 끝난 뒤 도착할 수 있다 → 다음 재장전이 받아야 정상. 남은 게 있으면 한 번 더 띄운다.
     if {lid for lid in led.sent} - {k[0] for k in led.wakes}:
-        p = subprocess.run(emp.watch_argv(), env=env.env(rcv), capture_output=True, timeout=60)
+        p = subprocess.run(emp.watch_argv(), env=emp.penv(), capture_output=True, timeout=60)
         rows, emp.off = read_new_rows(emp.lat, emp.off)
         emp._record(rows, time.monotonic(), p.stdout.decode("utf-8", "replace"))
         modes["마지막 회수 재장전"] += 1
     # 그다음 아무것도 안 올 때 깨면 안 된다: --once 로 한 번 확인
-    p = subprocess.run(emp.watch_argv() + ["--once"], env=env.env(rcv), capture_output=True, text=True)
+    p = subprocess.run(emp.watch_argv() + ["--once"], env=emp.penv(), capture_output=True, text=True)
     rows, emp.off = read_new_rows(emp.lat, emp.off)
     R.check("끝난 뒤 --once: 새 편지 없음(남은 것으로 다시 깨지 않음)", "없음" if not rows else f"{len(rows)}통 다시 깸",
             "없음", not rows and p.returncode == 0)
@@ -532,7 +590,7 @@ def c3_latency(env, R, a):
         emp.off = os.path.getsize(emp.lat) if os.path.exists(emp.lat) else 0
         env.everyone = env.everyone_base | {rcv}
         for i in range(n):
-            p = subprocess.Popen(emp.watch_argv(), env=env.env(rcv), stdout=subprocess.PIPE, stderr=emp.log)
+            p = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
             time.sleep(random.uniform(*settle))   # 감시가 기다리는 중 아무 때나 도착
             lid = send_letter(env, led, frm, [rcv], [], "lat", f"지연 {i}", "1:1")
             try:
@@ -553,16 +611,178 @@ def c3_latency(env, R, a):
                 f"{ms(s1, 'median')} / {ms(s1, 'p95')} / {ms(s1, 'max')}", "기록", True, hard=False)
         R.check(f"[{label}] 서버 created_at→woke_at p50 / p95 / 최대",
                 f"{ms(s2, 'median')} / {ms(s2, 'p95')} / {ms(s2, 'max')}", "기록", True, hard=False)
-        R.check(f"[{label}] 누락", len(miss), "0", not miss)
+        R.check(f"[{label}] 보낸 {len(led.sent)}/{n} · 누락 · 보내기 실패", f"{len(miss)} · {len(led.send_fail)}", "n 전부 · 0 · 0",
+                not miss and not led.send_fail and len(led.sent) == n and s1["n"] == n)
         if label.startswith("긴"):
+            R.check("[긴 폴링] 생성→감시 종료 p50 / 최대", f"{ms(s1, 'median')} / {ms(s1, 'max')}",
+                    f"≤ {a.long_p50_ms:.0f}ms / ≤ {a.long_max_ms:.0f}ms (잠정)",
+                    s1["n"] and s1["median"] <= a.long_p50_ms and s1["max"] <= a.long_max_ms)
             R.check("[긴 폴링] 생성→감시 종료 p95", ms(s1, "p95"), f"≤ {a.long_p95_ms:.0f}ms (잠정)",
                     s1["n"] and s1["p95"] <= a.long_p95_ms)
+        else:
+            iv = float(args[args.index("--interval") + 1])
+            R.check(f"[{label}] 생성→감시 종료 최대", ms(s1, "max"), f"≤ 간격 {iv:g}s + 1s",
+                    s1["n"] and s1["max"] <= (iv + 1) * 1000)
         emp.log.close()
     R.metrics["latency"] = out
 
 
+# ───────────────────────── C4 제품 폴백 경로 ─────────────────────────
+
+def _wait_log(path, pat, timeout):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        try:
+            if re.search(pat, open(path, encoding="utf-8", errors="replace").read()):
+                return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def c4_fallback(env, R, a):
+    """제품 코드만으로: 서버 다운 → board_watch 가 inbox.py 폴백 → board_send 실패분을 볼트에 → 감시가 볼트로 깸
+    → 서버 복구 → server/vault.py import(같은 id) → 감시가 같은 편지로 다시 깨지 않음 → export·compare 바이트 일치."""
+    vault = os.path.join(env.dir, "vault-c4")
+    tools, box = os.path.join(vault, "_meta", "tools"), os.path.join(vault, "_meta", "handoffs")
+    os.makedirs(tools, exist_ok=True)
+    os.makedirs(box, exist_ok=True)
+    shutil.copy(os.path.join(bm.REPO, "reference", "inbox.py"), os.path.join(tools, "inbox.py"))
+    sv = os.path.join(os.path.abspath(a.wp1), "server", "vault.py")
+    venv = dict(env.env("proj:fb-send"), BOARD_MAIL_TOKEN=env.admin_token)
+
+    def vault_cmd(*args):
+        p = subprocess.run([sys.executable, sv, "--url", env.base] + list(args), env=venv, capture_output=True, text=True)
+        return p.returncode, (p.stdout + p.stderr).strip()
+
+    for variant, named_by_id in (("볼트 파일 이름 = 아무 이름(현행 손편지처럼)", False), ("볼트 파일 이름 = <id>.md", True)):
+        led = Ledger()
+        rcv, frm = "proj:fb-recv", "proj:fb-send"
+        emp = Employee(env, led, rcv, [], {"watch_args": ["--inbox-py", os.path.join(tools, "inbox.py"), "--fail-limit", "2",
+                                                          "--interval", "0.5", "--fallback-interval", "1", "--wait", "5"]})
+        shutil.rmtree(os.path.join(emp.home, "state"), ignore_errors=True)
+        emp.off = os.path.getsize(emp.lat) if os.path.exists(emp.lat) else 0
+        wlog = os.path.join(env.logs, f"c4-{int(named_by_id)}.log")
+        p = subprocess.Popen(emp.watch_argv() + ["--baseline"], env=emp.penv(), stdout=subprocess.PIPE,
+                             stderr=open(wlog, "w"), text=True)
+        time.sleep(1.0)
+        env.server.stop(signal.SIGTERM)
+        fell = _wait_log(wlog, "폴백", 20)
+        R.check(f"[{variant}] 서버 내림 → 감시가 inbox.py 폴백으로 전환", "전환" if fell else "안 함", "전환", fell)
+        holder = {}
+        t0 = time.monotonic()
+        send_letter(env, led, frm, [rcv], [], "폴백 편지", "서버가 없을 때 쓴 편지", "1:1", retry=False,
+                    path_cb=lambda x: holder.update(path=x))
+        src = holder.get("path")
+        lid = None
+        if src:
+            text = open(src, encoding="utf-8").read()
+            m = re.search(r"^id:\s*(\S+)\s*$", text, re.M)
+            lid = m.group(1) if m else None
+            name = (lid + ".md") if named_by_id else os.path.basename(src)
+            shutil.copy(src, os.path.join(box, name))            # 보낸 이가 볼트 편지로 보냄
+        R.check(f"[{variant}] board_send 불통 → 코드 1, 파일에 id 미리 적힘", lid or "없음", "id 있음", bool(lid))
+        try:
+            out, _ = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, _ = p.communicate()
+        dt = time.monotonic() - t0
+        woke_vault = "볼트 폴백" in out and (lid or "?") and (name.rsplit(".md", 1)[0] in out)
+        R.check(f"[{variant}] 감시가 볼트 편지로 깸 (현행 inbox_watch 방식)", f"{dt * 1000:.0f}ms" if woke_vault else "안 깸",
+                "깸", bool(woke_vault))
+        env.server.start()
+        rc, msg = vault_cmd("import", os.path.join(box, name))
+        R.check(f"[{variant}] 복구 뒤 server/vault.py import (같은 id)", msg.splitlines()[-1] if msg else rc, "새로 1",
+                rc == 0 and "새로 1" in msg)
+        srv = env.admin().get(lid) if lid else None
+        R.check(f"[{variant}] 서버에 같은 id", (srv or {}).get("id") == lid, "True", (srv or {}).get("id") == lid)
+        rc, msg = vault_cmd("import", os.path.join(box, name))
+        R.check(f"[{variant}] import 다시 → 중복으로 건너뜀(멱등)", msg.splitlines()[-1] if msg else rc, "새로 0 · 중복 1",
+                "새로 0" in msg and "중복 1" in msg)
+        # 재장전: 서버에 올라온 같은 편지로 다시 깨면 이중 깨움
+        q = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=open(wlog, "a"), text=True)
+        try:
+            out2, _ = q.communicate(timeout=4)
+            again = lid in out2
+        except subprocess.TimeoutExpired:
+            q.terminate()
+            out2, _ = q.communicate()
+            again = False
+        known = not named_by_id and not a.strict_known      # KD-1: README 「알려진 결함」
+        R.check(f"[{variant}] 복구 뒤 재장전: 같은 편지로 다시 깨지 않음 (SPEC 이중 깨움 방지)" + (" — 🟠 알려진 결함 KD-1" if known else ""),
+                "다시 깸" if again else "안 깸", "안 깸", not again, hard=not known)
+        if again:
+            R.notes.append(f"[{variant}] 이중 깨움: 볼트 폴백 때 감시는 파일 이름 `{name}` 을 알린 것으로 적고, 서버에는 id `{lid}` 로 올라와 "
+                           "다른 편지로 본다 — client/board_watch.py 폴백이 frontmatter id 를 읽어야 함")
+        # 볼트 사본 ↔ 서버: 바이트 대조 (전체를 export 한 폴더에 원본을 더해 compare)
+        exp = os.path.join(env.dir, f"vault-c4-export-{int(named_by_id)}")
+        rc1, m1 = vault_cmd("export", exp)
+        md = env.admin().req("GET", f"/v0/letters/{lid}/md")[1] if lid else ""
+        same = isinstance(md, str) and md == open(os.path.join(box, name), encoding="utf-8").read()
+        R.check(f"[{variant}] 서버 마크다운 = 볼트 원본(바이트)", same, "True", same)
+        rc2, m2 = vault_cmd("compare", exp)
+        R.check(f"[{variant}] vault export → compare 불일치 0", m2.splitlines()[0] if m2 else rc2, "서버에만 0 · 폴더에만 0 · 불일치 0",
+                rc2 == 0)
+        env.api(rcv).ack(lid) if lid else None
+
+
+# ───────────────────────── C5 같은 기기 · 초인종 · 토큰 파일 ─────────────────────────
+
+def c5_device(env, R, a):
+    """같은 기기(BOARD_MAIL_HOME 공유)의 두 세션: 토큰은 <home>/tokens/<주소__> 파일, board_send 가 초인종을 누른다."""
+    led = Ledger()
+    home = os.path.join(env.dir, "homes", "shared-device")
+    snd, rcv = "proj:dev-a", "proj:dev-b"
+    env.everyone = {snd, rcv}
+    cfg = {"home": home, "token_file": True, "watch_args": []}
+    emp = Employee(env, led, rcv, [], cfg)
+    env.env(snd, home=home, token_file=True)       # 보낸 이 토큰 파일도 만든다
+    srcs = collections.Counter()
+    n = a.device_n
+    for i in range(n + 1):
+        down = i == n                               # 마지막 한 번은 서버를 내리고(초인종만으로 깨야 함)
+        p = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log, text=True)
+        time.sleep(random.uniform(0.3, 1.0))
+        holder = {}
+        if down:
+            env.server.stop(signal.SIGTERM)
+            send_letter(env, led, snd, [rcv], [], "초인종 불통", "서버 없이", "bell", home=home, ring=True,
+                        token_file=True, retry=False, path_cb=lambda x: holder.update(path=x))
+        else:
+            send_letter(env, led, snd, [rcv], [], f"같은 기기 {i}", "초인종", "bell", home=home, ring=True, token_file=True)
+        try:
+            out, _ = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, _ = p.communicate()
+        t_exit = time.monotonic()
+        m = re.search(r"\((게시판[^)]*|초인종[^)]*)\)", out)
+        srcs[m.group(1) if m else "?"] += 1
+        rows, emp.off = read_new_rows(emp.lat, emp.off)
+        if down:
+            ok = "초인종" in out and os.path.basename(holder.get("path", "?")) in out
+            R.check("서버 불통 중 같은 기기 초인종으로 깸", "깸" if ok else out[-120:], "깸 (초인종 — 서버 불통)", ok)
+            env.server.start()
+        else:
+            emp._record(rows, t_exit, out)
+            for r in rows:
+                env.api(rcv).ack(r["id"])
+    R.metrics["sources"] = dict(srcs)
+    R.check(f"같은 기기 {n}통 깨움 출처", " · ".join(f"{k} {v}" for k, v in srcs.items()), "기록", True, hard=False)
+    p = subprocess.run(emp.watch_argv() + ["--once"], env=emp.penv(), capture_output=True, text=True)
+    rows, emp.off = read_new_rows(emp.lat, emp.off)
+    R.check("재장전 뒤 같은 편지로 다시 깨지 않음(초인종+서버 한 통)", f"{len(rows)}통", "0", not rows)
+    verify(R, led, env, "[같은 기기] ")
+    s1, _ = lat_stats(led)
+    R.check("[같은 기기] 생성→감시 종료 p50 / p95 / 최대", f"{ms(s1, 'median')} / {ms(s1, 'p95')} / {ms(s1, 'max')}", "기록", True, hard=False)
+    emp.log.close()
+
+
 SCEN = [("latency", "C3 지연 (생성→감시 종료)", c3_latency), ("reload", "C2 감시 재장전 반복", c2_reload),
-        ("conv", "C1 80주소 대화 시뮬레이션", c1_conv)]
+        ("conv", "C1 80주소 대화 시뮬레이션", c1_conv), ("fallback", "C4 제품 폴백 경로 (board_watch --inbox-py · server/vault.py)", c4_fallback),
+        ("device", "C5 같은 기기 · 초인종 · 토큰 파일", c5_device)]
 
 
 def main():
@@ -587,19 +807,26 @@ def main():
     ap.add_argument("--drain-secs", type=float, default=40)
     ap.add_argument("--conv-timeout", type=float, default=900)
     ap.add_argument("--reloads", type=int, default=1000)
+    ap.add_argument("--device-n", type=int, default=20)
+    ap.add_argument("--strict-known", action="store_true", help="알려진 결함(KD-*)도 불합격으로 친다")
     ap.add_argument("--lat-n", type=int, default=40)
     ap.add_argument("--lat-n-short", type=int, default=25)
     ap.add_argument("--long-p95-ms", type=float, default=1000)
+    ap.add_argument("--long-p50-ms", type=float, default=300)
+    ap.add_argument("--long-max-ms", type=float, default=2000)
     ap.add_argument("--watch-arg", action="append", default=[], help="board_watch 에 더 줄 인자(대화·재장전)")
     a = ap.parse_args()
     a.watch_args = a.watch_arg
     if a.quick:
-        a.people, a.letters, a.reloads, a.lat_n, a.lat_n_short = 20, 120, 100, 10, 5
-        a.offline_n, a.drain_secs = 4, 25
+        for k, v in dict(people=20, letters=120, reloads=100, lat_n=10, lat_n_short=5, offline_n=4, drain_secs=25,
+                         device_n=8).items():
+            if getattr(a, k) == ap.get_default(k):
+                setattr(a, k, v)
     if a.seed is not None:
         random.seed(a.seed)
     people = [f"proj:emp-{i:02d}" for i in range(a.people)]
-    extra = ["proj:rl-recv", "proj:rl-send", "proj:lat-recv", "proj:lat-send"]
+    extra = ["proj:rl-recv", "proj:rl-send", "proj:lat-recv", "proj:lat-send", "proj:fb-recv", "proj:fb-send",
+             "proj:dev-a", "proj:dev-b"]
     env = Env(a, people + extra)
     env.people = people
     env.everyone_base = set(people)

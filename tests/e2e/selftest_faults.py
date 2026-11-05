@@ -36,7 +36,7 @@ def main():
             good = not failed and not errored
             print(f"{'✅' if good else '🔴'} 정상 목 서버 → 합격이어야 함: 불합격 {failed} 오류 {errored}")
         else:
-            good = any(expect in f for f in failed) or bool(errored)
+            good = any(expect in f for f in failed) and not errored      # 실행 오류는 「잡음」이 아니다
             print(f"{'✅' if good else '🔴'} --fault {fault} → [{only}] 불합격이어야 함: 잡은 항목 {failed[:4]}"
                   + (f" · 실행오류 {errored}" if errored else ""))
         ok &= good

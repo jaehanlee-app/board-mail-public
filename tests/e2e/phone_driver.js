@@ -89,10 +89,16 @@ const [, , base, shotDir] = process.argv;
     },
     async board({ board, filter }) {
       await page.evaluate((b) => { for (const k of Object.keys(localStorage)) if (k.includes('board.') || k.includes('letters')) localStorage.removeItem(k); location.hash = '#/b/' + encodeURIComponent(b); }, board);
-      await page.waitForSelector('#view a.row[href^="#/l/"], #view .empty', { timeout: T });
+      // 목록 화면(거르기 단추)이 떠야 성공 — 「불러오지 못했습니다」도 .empty 라서 그것만으로는 안 된다
+      await page.waitForSelector('#view .seg [data-f]', { timeout: T });
+      const errText = await page.$eval('#view', (v) => v.textContent);
+      if (/불러오지 못했/.test(errText)) throw new Error('목록 불러오기 실패 화면');
       if (filter) {
         const seg = await page.$('[data-f="' + filter + '"]');
-        if (seg) { await seg.tap(); await page.waitForTimeout(300); }
+        if (!seg) throw new Error('거르기 단추 없음: ' + filter);
+        await seg.tap();
+        await page.waitForFunction((f) => document.querySelector('[data-f="' + f + '"]').getAttribute('aria-pressed') === 'true', filter, { timeout: T });
+        await page.waitForTimeout(200);
       }
       const rows = await page.$$eval('#view a.row[href^="#/l/"]', (as) => as.map((a) => ({ href: decodeURIComponent(a.getAttribute('href')), text: a.textContent })));
       return { rows, shot: await shot('board-' + board.replace(/[^a-z0-9]/gi, '_')) };

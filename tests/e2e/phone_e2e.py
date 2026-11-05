@@ -110,7 +110,10 @@ def run(env, R, a, out):
         R.check("P1 폰 본문 「확인」 칸에 직원이 보임", lv["meta"].get("확인", "")[:60], f"{emp} 포함", emp in lv["meta"].get("확인", ""))
         bd = ph("board", board=emp, filter="pending")
         pend = [x for x in bd["rows"] if lid in x["href"]]
-        R.check("P1 폰 직원 게시판 「미처리」에서 빠짐", f"{len(pend)}통", "0", not pend)
+        ball = ph("board", board=emp, filter="all")
+        shown = [x for x in ball["rows"] if lid in x["href"]]
+        R.check("P1 폰 직원 게시판: 「전체」엔 있고(양성 대조) 「미처리」에선 빠짐", f"전체 {len(shown)} · 미처리 {len(pend)}", "1 · 0",
+                len(shown) == 1 and not pend)
 
         # P2
         got_reply = rx.wait_until(lambda: bool(replies) and all(replies.values()), 20, 0.1)
@@ -128,8 +131,9 @@ def run(env, R, a, out):
             srv = [x.get("board") for x in (env.admin().get(rid) or {}).get("acks", [])]
             R.check("P2 서버 acks 에 user", srv, "user 포함", "user" in srv)
             ub2 = ph("board", board="user", filter="unread")
-            R.check("P2 확인 뒤 「안 읽음」에서 빠짐", f"{sum(rid in x['href'] for x in ub2['rows'])}통", "0",
-                    not any(rid in x["href"] for x in ub2["rows"]))
+            ua = ph("board", board="user", filter="all")
+            R.check("P2 확인 뒤: 「전체」엔 있고 「안 읽음」에선 빠짐", f"전체 {sum(rid in x['href'] for x in ua['rows'])} · 안 읽음 {sum(rid in x['href'] for x in ub2['rows'])}",
+                    "1 · 0", sum(rid in x["href"] for x in ua["rows"]) == 1 and not any(rid in x["href"] for x in ub2["rows"]))
 
         # P3
         before = len(led.wakes)

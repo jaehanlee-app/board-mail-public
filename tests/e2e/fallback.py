@@ -100,6 +100,28 @@ def read_vault(vault):
     return out, dup
 
 
+def mark_synced(path):
+    """볼트 원본은 건드리지 않고 `board_sync:` 한 줄만 synced 로 바꾼다(정본 보존 — 다른 frontmatter·본문 그대로)."""
+    with open(path, encoding="utf-8", newline="") as fh:
+        t = fh.read()
+    t2, n = re.subn(r"(?m)^board_sync:[ \t]*\S*[ \t]*$", "board_sync: synced", t, count=1)
+    if n and t2 != t:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(t2)
+        os.replace(tmp, path)
+
+
+def write_raw(vault, lid, text):
+    """서버 export 마크다운을 바이트 그대로 볼트에 쓴다(id 는 frontmatter 에 있음)."""
+    os.makedirs(box(vault), exist_ok=True)
+    p = os.path.join(box(vault), fname(lid))
+    with open(p + ".tmp", "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+    os.replace(p + ".tmp", p)
+    return p
+
+
 def write_vault(vault, d, sync):
     os.makedirs(box(vault), exist_ok=True)
     p = os.path.join(box(vault), fname(d["id"]))
