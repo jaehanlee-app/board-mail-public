@@ -305,6 +305,49 @@ class RoundTrip(unittest.TestCase):
         self.assertTrue((dest / (r1["id"].replace(":", "__") + ".md")).is_file())
         self.assertGreaterEqual(int(json.loads(state.read_text())["cursor"]), int(r2["cursor"]))
 
+    def test_c_moved_file_keeps_id_and_name_clashes(self):
+        """(검토 2) id 는 파일 이름에서만 — 볼트에서 archive/ 로 옮겨도 같은 id 라 내보내기가 되살리지 않고
+        다시 가져와도 중복. 같은 이름의 **다른** 편지는 어느 경로로 오든 따로 들어간다."""
+        d = pathlib.Path(self.tmp.name) / "mv"
+        d.mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        opened = src.replace("status: done", "status: open")
+        (d / "mvx.md").write_text(opened, encoding="utf-8")
+        state = str(pathlib.Path(self.tmp.name) / "mv-state.json")
+        rc, rep, out = self.report(vault_import, [str(d), "--recursive", "--state", state] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1)
+        cur = rep["results"][0]["cursor"]
+        # 사용자가 닫고 archive/ 로 옮김
+        (d / "archive" / "2611").mkdir(parents=True)
+        (d / "archive" / "2611" / "mvx.md").write_text(src, encoding="utf-8")
+        (d / "mvx.md").unlink()
+        rc, erep, out = self.report(vault_export, [str(d), "--since", str(int(cur) - 1)] + self.args)
+        self.assertEqual((erep["counts"]["new"], erep["counts"]["in_vault"]), (0, 1), out)
+        self.assertFalse((d / "mvx.md").exists(), "옮긴 편지를 맨 위에 되살렸다")
+        for extra in ([], ["--state", state]):
+            rc, rep, out = self.report(vault_import, [str(d), "--recursive"] + extra + self.args)
+            self.assertEqual(rep["counts"]["new"], 0, out)
+        # 같은 이름의 다른 편지: 이번 실행 안(하위 폴더), --state 로 나중에, 상태 없이 나중 실행 — 모두 따로 들어간다
+        (d / "k").mkdir()
+        (d / "clash.md").write_text(opened, encoding="utf-8")
+        (d / "k" / "clash.md").write_text(opened.replace("impact: high", "impact: low").replace("확정", "확정 2"),
+                                          encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--recursive", "--state", state] + self.args)
+        self.assertEqual(rep["counts"]["new"], 2, out)
+        (d / "k2").mkdir()
+        (d / "k2" / "clash.md").write_text(opened.replace("확정", "확정 3"), encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--recursive", "--state", state] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1, out)
+        (d / "k3").mkdir()
+        (d / "k3" / "clash.md").write_text(opened.replace("확정", "확정 4"), encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--recursive"] + self.args)          # 상태 없이
+        self.assertEqual(rep["counts"]["new"], 1, out)
+        # 모두 바이트 그대로 되살아난다
+        dest = pathlib.Path(self.tmp.name) / "mv-out"
+        self.report(vault_export, [str(dest), "--since", str(int(cur) - 1)] + self.args)
+        for rel in ("clash.md", "k/clash.md", "k2/clash.md", "k3/clash.md"):
+            self.assertEqual((dest / rel).read_bytes(), (d / rel).read_bytes(), rel)
+
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
         st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
