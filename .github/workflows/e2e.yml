@@ -1,0 +1,44 @@
+name: e2e
+
+on:
+  push:
+    branches: [e2e-tests, integration, main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "전체판(80명·600통·재장전 1000회·80게시판 부하)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 18 * * *"   # 매일 03:17 KST 전체판
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Playwright (Chromium)
+        run: |
+          npm install --no-save --prefix tests/e2e playwright@1.48.2
+          npx --prefix tests/e2e playwright install --with-deps chromium
+      - name: e2e
+        env:
+          E2E_FULL: ${{ (github.event_name == 'schedule' || inputs.full) && '1' || '0' }}
+          NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
+          PYTHONUNBUFFERED: "1"
+        run: bash tests/e2e/ci.sh
+      - name: 결과 올리기
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results-${{ github.run_id }}
+          path: tests/e2e/results/ci/
+          retention-days: 14
