@@ -179,7 +179,8 @@ class PlatformTest(unittest.TestCase):
         """표준 라이브러리 + 같은 폴더 모듈만 import 한다."""
         allowed = set(getattr(sys, "stdlib_module_names", ())) or {
             "argparse", "datetime", "json", "os", "random", "re", "socket", "threading", "urllib", "subprocess",
-            "sys", "time", "statistics", "shutil", "tempfile", "shlex", "fcntl", "msvcrt", "signal"}
+            "sys", "time", "statistics", "shutil", "tempfile", "shlex", "fcntl", "msvcrt", "signal", "copy", "ast",
+            "http", "io", "contextlib", "textwrap", "unittest"}
         local = {f[:-3] for f in self.FILES}
         for f in self.FILES:
             with open(os.path.join(CLIENT, f), encoding="utf-8") as fh:

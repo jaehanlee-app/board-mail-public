@@ -142,11 +142,20 @@ class ApiError(Exception):
         self.body = body
 
 
+def _opener():
+    """게시판 서버는 내부망(Tailscale·dev1)이다 — 기기에 HTTP(S)_PROXY 가 있어도 프록시를 타지 않게 직접 연결.
+    프록시를 꼭 써야 하면 BOARD_USE_PROXY=1 (E2E 세션 D 지적)."""
+    if os.environ.get("BOARD_USE_PROXY") == "1":
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Client:
     def __init__(self, server=None, token=None, timeout=TIMEOUT):
         self.server = server_url(server)
         self.token = token
         self.timeout = timeout
+        self.opener = _opener()
 
     def request(self, method, path, body=None, query=None, timeout=None):
         url = self.server + API + path
@@ -166,7 +175,7 @@ class Client:
             headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            with self.opener.open(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             text = e.read().decode("utf-8", "replace")
@@ -225,6 +234,30 @@ class Client:
     def post(self, letter):
         return self.request("POST", "/letters", body=letter)
 
+    def set_status(self, lid, status):
+        """⊕ API v1 변경점 20 — {"status": "done"} → {id, status, previous, changed, …}."""
+        return self.request("POST", f"/letters/{urllib.parse.quote(lid)}/status", body={"status": status})
+
+    def ack_many(self, addr, ids):
+        """⊕ API v1 변경점 21 — 한 요청으로 여러 통 확인. 옛 서버(404/405)면 한 통씩.
+        → 확인한 수(이미 확인한 것 포함)."""
+        ids = list(ids)
+        if not ids:
+            return 0
+        try:
+            done = 0
+            for i in range(0, len(ids), 5000):
+                r = self.request("POST", f"/boards/{urllib.parse.quote(url_addr(addr))}/ack",
+                                 body={"ids": ids[i:i + 5000]})
+                done += int(r.get("acked", 0)) + int(r.get("already", 0))
+            return done
+        except ApiError as e:
+            if e.status not in (404, 405):
+                raise
+        for lid in ids:
+            self.ack(lid)
+        return len(ids)
+
 
 def letter_list(r):
     """응답 모양에 너그럽게: `{letters:[..]}` · `{items:[..]}` · `[..]`."""
@@ -250,10 +283,44 @@ def bell_dir(addr):
     return os.path.join(config_dir(), "bell", url_addr(addr))
 
 
+BELL_STALE = 24 * 3600     # 감시가 이만큼 안 돈 초인종 폴더는 누르지 않는다(떠난 주소에 .ring 이 쌓이지 않게, 통합 F)
+_alive_at = {}
+
+
+def touch_alive(addr, every=0):
+    """감시가 살아 있다는 표시 bell/<주소>/.alive 시각 갱신(every 초에 한 번만)."""
+    import time
+    now = time.time()
+    if every and now - _alive_at.get(addr, 0) < every:
+        return
+    _alive_at[addr] = now
+    p = os.path.join(bell_dir(addr), ".alive")
+    try:
+        os.makedirs(bell_dir(addr), exist_ok=True)
+        with open(p, "a", encoding="utf-8"):
+            pass
+        os.utime(p, None)
+    except OSError:
+        pass
+
+
+def bell_alive(addr):
+    """그 주소 감시가 이 기기에서 최근(24시간) 돈 적이 있나. .alive 없는 옛 폴더는 폴더 시각으로."""
+    import time
+    d = bell_dir(addr)
+    for p in (os.path.join(d, ".alive"), d):
+        try:
+            return time.time() - os.path.getmtime(p) < BELL_STALE
+        except OSError:
+            continue
+    return False
+
+
 def bell_boards():
     root = os.path.join(config_dir(), "bell")
     try:
-        return [n.replace("__", ":", 1) for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
+        return [n.replace("__", ":", 1) for n in os.listdir(root)
+                if os.path.isdir(os.path.join(root, n)) and bell_alive(n.replace("__", ":", 1))]
     except OSError:
         return []
 
@@ -261,7 +328,7 @@ def bell_boards():
 def ring(addr, name, key=None):
     """addr 의 이 기기 초인종을 누른다. 감시 폴더가 없으면 False."""
     d = bell_dir(addr)
-    if not os.path.isdir(d):
+    if not os.path.isdir(d) or not bell_alive(addr):
         return False
     # ':' 는 감시의 key() 와 같은 규칙(`__`)으로 — `_` 로 바꾸면 옛 `role:x` id 와 안 맞아 두 번 깼다(통합 F 2라운드)
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", (key or name).replace(":", "__"))
@@ -276,7 +343,7 @@ BELL_MAX_AGE = 24 * 3600     # 이보다 오래된 초인종은 버린다(감시
 
 
 def peek_bells(addr, max_age=BELL_MAX_AGE):
-    """초인종을 **지우지 않고** 읽는다 → [(경로, 파일명)]. 깨움을 저장한 뒤 drop_bells 로 지운다
+    """초인종을 **지우지 않고** 읽는다 → [(경로, 파일명)]. 열쇠(누른 쪽이 준 key = 보통 편지 id)는 bell_key(경로). 깨움을 저장한 뒤 drop_bells 로 지운다
     (읽자마자 지우면 그 사이 죽을 때 초인종을 잃는다). 너무 오래된 것은 여기서 지운다."""
     import time
     d = bell_dir(addr)
@@ -299,6 +366,12 @@ def peek_bells(addr, max_age=BELL_MAX_AGE):
         for name in (found or [n[:-5]]):
             out.append((p, name))
     return out
+
+
+def bell_key(path):
+    """.ring 파일 이름 = 누른 쪽이 준 열쇠(board_send 는 편지 id). 서버 불통 때 파일명은 볼트 이름이라 id 와 다르다."""
+    n = os.path.basename(path)
+    return n[:-5] if n.endswith(".ring") else n
 
 
 def drop_bells(paths):

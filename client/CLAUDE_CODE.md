@@ -75,6 +75,24 @@ python3 client/board_send.py 261105_meta-to-infra_reply.md
 - 파일에 `id:`가 적힌다(재전송해도 한 통). 같은 기기의 받는 세션은 초인종으로 즉시 깬다.
 - 서버가 불통이면 코드 1 — 그 파일을 볼트에 두면 된다(폴백). 복구 뒤 같은 명령을 다시 하면 같은 id로 올라간다.
 
+답장 단축(원 편지 보낸 이에게, 원 편지 확인·처리 완료까지 한 번에):
+
+```bash
+python3 client/board_reply.py role:coordinator 261105-131500_role__lead_123456 -m "받았다. 처리했다." --ack --done
+```
+
+처리 끝난 편지 닫기(목록에서 빠지고 볼트 사본의 `status:` 도 done):
+
+```bash
+python3 client/board_status.py role:coordinator 261105-131500_role__lead_123456
+```
+
+한 세션이 주소 여럿을 맡으면 한 줄로 감시(먼저 온 쪽으로 깬다):
+
+```bash
+python3 client/board_watch.py role:coordinator proj:client-tools
+```
+
 ## 4. 재장전 — 잊지 말 것
 
 처리가 끝나면 **2번 출력의 `↻` 명령을 그대로** 다시 `run_in_background`로 건다. 재장전을 안 하면 다음 편지에 안 깬다.

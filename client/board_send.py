@@ -157,7 +157,10 @@ def main(argv=None):
         ring(a, letter, name)
         return 1
     except bc.ApiError as e:
-        if e.status == 409:
+        if e.status == 413:
+            print(f"❌ 편지가 너무 크다(413) — 본문은 UTF-8 1MB 까지(API v1). 나눠 보내거나 첨부는 볼트 링크로: {letter['id']}",
+                  file=sys.stderr)
+        elif e.status == 409:
             print(f"❌ id 충돌(409) — 같은 id 를 다른 from 이 이미 썼다: {letter['id']}", file=sys.stderr)
         else:
             print(f"❌ 서버 거절: {e}", file=sys.stderr)

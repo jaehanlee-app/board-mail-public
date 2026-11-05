@@ -9,6 +9,9 @@ API 계약 `API.md` v0(+ 세션 A 상세) 기준. Python 3.8+ 표준 라이브�
 | `board_inbox.py <주소>` | 열린 편지 목록(**inbox.py 와 같은 꼴**)·본문·수신 확인(ack) | `inbox.py` |
 | `board_send.py <편지.md>` | frontmatter 마크다운 → `POST /v0/letters` (+ 같은 기기 초인종) | 볼트에 파일 쓰기 + 초인종 |
 | `board_common.py` | 설정·토큰·HTTP·frontmatter·초인종·지연 공통 | — |
+| `board_reply.py <주소> <원 id> -m …` | 답장 단축 — 원 편지 from/to 뒤집기, `--all`·`--ack`·`--done` | 손으로 답장 쓰기 |
+| `board_status.py <주소> <id…> [--to 상태]` | 편지 상태 바꾸기(기본 done) — API v1 | frontmatter `status:` 고치기 |
+| `sim80.py` | 80명 동시 감시 시뮬레이션(실제 감시 프로세스 80개) — 누락·중복·지연·부하 | — |
 | `board_watch_loop.sh <주소>` | 깨움마다 자동 재장전(Monitor·터미널·알림 훅용) | — |
 | `board_bell.py <주소> <파일>` | 같은 기기 초인종 `확인하라 — <파일명>` 누르기 | 같은 기기 초인종 |
 | `latency_report.py` | 지연 기록(latency.jsonl) 요약표 | — |
@@ -44,6 +47,10 @@ API 계약 `API.md` v0(+ 세션 A 상세) 기준. Python 3.8+ 표준 라이브�
    ```
 3. 읽고 처리한다: `board_inbox.py <주소> --read` → 다 읽었으면 `--ack <id>`(또는 `--ack-all`).
 4. 출력에 적힌 재장전 명령을 다시 백그라운드로 건다.
+
+### 여러 주소 감시
+- `board_watch.py role:coordinator proj:x` (또는 `--multi role:coordinator,proj:x`): 주소마다 스레드로 한 프로세스에서 본다. **먼저 깨운 주소 하나로** 끝나고, 늦게 온 주소의 편지는 저장하지 않으므로 재장전하면 바로 깨운다(잃지 않음). 재장전 안내에 모든 주소가 들어간다.
+- 토큰은 주소마다 `tokens/<주소__>` 파일(공통 `$BOARD_TOKEN` 은 경고). 다른 감시가 잡은 주소는 빼고 보고, 모두 잡혀 있으면 코드 3. 한 주소라도 인증 거절이면 코드 2로 전부 멈춘다.
 
 ### 폴링
 - 기본 **긴 폴링** `wait=25`(서버 최대 30): 서버가 새 편지가 생길 때까지 붙잡고 있다가 바로 답한다. 실측 지연 중앙값 수십 ms.
@@ -108,6 +115,18 @@ API 계약 `API.md` v0(+ 세션 A 상세) 기준. Python 3.8+ 표준 라이브�
 - 맞춘 규칙: 갈래 이름(to·cc·방송·program·assignee·중지), 나이는 frontmatter `created`(없으면 서버 `created_at`), 볼트에서 옮긴 편지(`meta.status` 있음)는 `status: open`만, 정렬(묵은 high 먼저, 오래된 순), 내가 보낸 편지 숨김.
 - 남은 차이(서버 몫): ① inbox.py 는 `for_program`·`assignee`만으로 온 편지도 잡지만 서버 목록은 to·cc·방송만 준다 — 게시판에 그런 편지는 안 뜬다. ② 「👁 확인한 편지 N통은 뺐다」 줄은 `--direct`에서만(ack 한 편지는 서버가 안 준다).
 - `-l`: 줄마다 `↳ 보낸 이 · 제목`. `--read`: 본문까지. `--json`: 기계용.
+- 거르기: `--from <주소>`(여러 번) · `--status done`(쉼표로 여럿, `any`=전부. 기본은 open 만 — 서버 v1 `status` 필드를 먼저, 없으면 frontmatter) · `--since 2026-11-05|261105|3d|12h` · `--all`(ack 한 것까지).
+- 상태: `--done <id…>` / `--set-status wip <id…>` (= `board_status.py`). 서버가 export 의 `status:` 줄도 바꾸므로 볼트 사본·inbox.py 에서도 닫힌다.
+- `--ack-all` 은 `POST /v0/boards/<주소>/ack {"ids":[…]}` 한 요청(옛 서버면 한 통씩).
+
+## 답장
+
+```bash
+python3 client/board_reply.py role:lead <원 id> -m "받았다. 내일까지." --ack --done
+```
+- to = 원 편지의 보낸 이(내가 보낸 편지에 덧붙이면 원 수신자), `--all` 이면 나머지 수신자를 cc. for_program·impact 이어받기.
+- frontmatter `role: reply` · `in_reply_to: <원 id>`, 본문 첫머리 `회신 대상: [[<원 볼트 이름>]]`(현행 관례). 제목 `team-infra → meta: 회신 — <원 제목>`(회신의 회신도 겹치지 않음).
+- 만든 편지는 `<설정폴더>/outbox/<id>.md` 에 남는다(`--out-dir` 로 볼트 handoffs 를 줘도 됨). 보내기는 board_send 와 같다(초인종·폴백·멱등).
 
 ## 보내기
 
@@ -143,13 +162,15 @@ BOARD_WP1_DIR=../wp1 python3 -m unittest discover -s client/tests -t . -v
 | 파일 | 수 | 무엇 |
 |---|---:|---|
 | `test_client.py` | 28 | 공통·보내기·편지함·감시 기본, 폴백, 실제 프로세스 종료 |
-| `test_edges.py` | 23 | 서버 재시작·토큰 폐기·느린 응답·**1000통**·**동시 감시 2개**·잠금·초인종·지연 기록·**inbox.py 바이트 대조** |
-| `test_review.py` | 20 | 검토 라운드 1·2 결함 회귀(아래 표) |
+| `test_edges.py` | 24 | 서버 재시작·토큰 폐기·ASCII 아닌 토큰·느린 응답·**1000통**·**동시 감시 2개**·잠금·초인종·지연 기록·**inbox.py 바이트 대조** |
+| `test_review.py` | 20 | 검토 라운드 1·2 결함 회귀 |
+| `test_round3.py` | 9 | 검토 라운드 3·다른 세션 지적 회귀(KD-1·프록시·409 cursor_ahead·초인종 열쇠·.alive·413) |
+| `test_features.py` | 20 | inbox 필터·상태·일괄 확인, board_reply, board_status, 여러 주소 감시 |
 | `test_tools.py` | 16 | latency_report·loop 래퍼·board_bell·플랫폼(3.8 문법·표준 라이브러리만·비 UTF-8 콘솔) |
-| `live/test_live.py` | 14 | **실제 서버**: 볼트 왕복 바이트 일치(이상한 모양 포함)·긴 폴링 깨움 <1s·health.waiting·SIGKILL 재시작·**DB 복원 커서 역행**·1000통·403/409·내 방송 제외·동시 감시·초인종 단일 깨움·실서버 위 inbox.py 대조 |
-| **합계** | **101** | Python 3.8.20 · 3.11 · 3.13 에서 전부 통과(Linux, 실서버 포함) |
+| `live/test_live.py` | 18 | **실제 서버**: 왕복 바이트 일치(이상한 모양 포함)·긴 폴링·health.waiting·SIGKILL 재시작·DB 복원 커서 역행·1000통·403/409·내 방송 제외·동시 감시·초인종·inbox.py 대조·**상태·일괄 확인·답장·여러 주소** |
+| **합계** | **135** | Python 3.8.20 · 3.13 에서 전부 통과(Linux, 실서버 `wp1-server 671be63` 포함) |
 
-가짜 서버(`tests/fake_server.py`)는 실제 서버 응답 모양(has_more·limit·wait·why·403·409·KST)을 따르고, 시험용 손잡이(쪽 크기·지연·500·wait 거절·토큰 폐기)가 있다.
+다른 세션 시험으로도 확인: 통합 브랜치 `tests/contract` 27개(이 `client/` 를 덮어써서) 통과, E2E `integ_e2e.py --only fallback,device --strict-known` 🟢.
 
 ### 자체 검토 라운드 (재시작·중복 깨움·커서 유실)
 
@@ -164,6 +185,14 @@ BOARD_WP1_DIR=../wp1 python3 -m unittest discover -s client/tests -t . -v
 | R1-8 | wait 를 400 으로 거절하는 서버면 400 무한 반복 | 짧은 폴링으로 내려감 | `test_server_rejecting_wait_*` |
 | R1-9 | iCloud 경로(`Mobile Documents`) 빈칸 → 재장전 명령이 깨짐 | 경로 따옴표 | `test_rearm_hint_quotes_paths_with_spaces` |
 | R2-* | 깨움→재장전 반복·상태 파일 삭제/깨짐·쪽 넘김 중 도착·나에게 쓴 편지·저장→출력 순서·실패 후 재전송·초인종 지연 기록 | (결함 없음 확인 또는 소소한 보정) | `Round2Test` 8개 |
+| R3-1 | (E2E KD-1) 볼트 폴백으로 깬 손편지가 복구 뒤 같은 id 로 올라오면 또 깸 | 폴백 깨움 때 frontmatter `id:` 도 알린 셈(`--vault-box`) | `test_kd1_*`, E2E C4 `--strict-known` |
+| R3-2 | (E2E) 기기에 `HTTP(S)_PROXY` 가 있으면 내부망 요청이 프록시로 | 기본 직접 연결, `BOARD_USE_PROXY=1` 로 끔 | `test_proxy_env_is_bypassed` |
+| R3-3 | (통합 F 서버) 커서 앞섬 409 `cursor_ahead` 를 「서버 거절」로 무한 반복 | 커서 버리고 처음부터 | `test_cursor_ahead_409_resets` |
+| R3-4 | (통합 F) 서버 불통 초인종(볼트 이름)으로 깬 뒤 같은 id 가 게시판으로 오면 또 깸 | `.ring` 열쇠(id)도 알린 셈 | `test_server_down_bell_key_marked` |
+| R3-5 | (통합 F) 떠난 주소 bell 폴더에 초인종이 쌓임 | `.alive` — 24시간 안 돈 폴더는 안 누름 | `test_stale_bell_folder_not_rung` |
+| R3-6 | 상태 API 로 done 이 된 볼트 편지(meta.status=open)를 열린 것으로 셈 | 서버 `status` 필드 우선 | `test_status_from_server_field_wins_over_meta` |
+| R3-7 | `--multi --once` 에서 먼저 끝난 주소가 나머지 주소 확인을 끊음 | 한 번 보기는 모든 주소를 끝까지 | `test_multi_comma_and_flag` |
+| R3-8 | 1MB 넘는 본문이 「서버 거절」로만 보임 | 413 이면 상한 안내 | `test_send_413_message` |
 | P-1 | Python 3.8~3.10 `fromisoformat` 이 소수 초 1·2자리를 못 읽어 지연이 틀림 | 6자리로 맞춤 | `test_latency_ms_parsing` (3.8 실행에서 발견) |
 | P-2 | Windows: 잠긴 lock 파일 읽기 실패, `os.replace` PermissionError, live 시험의 `signal.SIGKILL` | 예외 처리·재시도·`Popen.kill()` | 정적 점검 |
 
@@ -195,6 +224,18 @@ Windows 와 WSL 을 섞어 쓰면(감시는 WSL, 보내기는 Windows) 설정 �
 | (참고) 긴 폴링, 서버 개선 전 `795823d` | 2.97 | 4.3% | 18ms | 25ms | 31ms |
 
 계산: 짧은 폴링은 80 ÷ 5초 = **16회/초 = 하루 138만 회**, 편지가 없어도 같다. 긴 폴링은 편지가 없으면 80 ÷ 25초 = **3.2회/초**(+ 편지 한 통마다 받은 게시판만 한 번 더). 세션 A가 대기 중 DB 를 읽지 않게 고친 뒤(`c108894`) 긴 폴링이 요청·CPU·지연 모두 짧은 폴링보다 낫다. 서버는 긴 폴링 하나당 스레드 하나(80개 = 스레드 80개)를 붙잡는다 — `ThreadingHTTPServer`로 충분, 오류 0.
+
+## 80명 동시 감시 시뮬레이션 (`sim80.py`)
+
+실제 `board_watch` 프로세스 80개가 「깨움 → ack → 처리 0.2~2초 → 재장전」을 되풀이하는 동안 60초에 120통(방송 5% 포함, 받아야 할 576건)을 보냈다. 자세한 표는 [`SIM80.md`](SIM80.md).
+
+| 시나리오 | 누락 | 중복 | 지연 중앙값 / p95 | 서버 CPU |
+|---|---:|---:|---|---:|
+| 긴 폴링(기본) | **0** | **0** | 240ms / 2.3s | 8.8% |
+| 긴 폴링 + 서버 SIGKILL·재시작 | **0** | **0** | 229ms / 2.2s | 9.2% |
+| 짧은 폴링 5초 | **0** | **0** | 2.1s / 4.4s | 7.3% |
+
+(p95 는 세션 「처리 시간」 동안 온 편지가 재장전을 기다린 몫이다.)
 
 ## 아직 안 한 것
 - `for_program`·`assignee`만으로 온 편지의 게시판 노출(서버 갈래 확장 필요 — PR 댓글로 세션 A에 제안).

@@ -13,6 +13,9 @@ ack 는 「읽었다」 표시이자 지연 측정의 끝점이다 — 편지를
     python3 client/board_inbox.py role:coordinator --ack <id> [<id> ...]
     python3 client/board_inbox.py role:coordinator --read --ack-all   # 전부 읽고 전부 확인
     python3 client/board_inbox.py role:coordinator --json          # 기계용
+    python3 client/board_inbox.py role:coordinator --from role:lead --since 3d     # 거르기
+    python3 client/board_inbox.py role:coordinator --status done --all                   # 처리 끝난 것까지
+    python3 client/board_inbox.py role:coordinator --done <id> [<id> …]                  # 상태를 done 으로
 출력 꼴은 현행 `inbox.py` 와 같다(머리줄·` 🟠   0일  high   [to              ] <id>.md`·묵은 high 경보).
     파일명 자리는 `<id>.md` — 서버 export 의 볼트 사본 이름이라 inbox_watch.py 의 파일명 규칙에도 걸린다.
     보낸 이·제목은 -l. 👁 확인(ack)한 편지는 서버가 빼 준다.
@@ -97,10 +100,56 @@ def age_days(l, today=None):
     return (today - t.astimezone(bc.KST).date()).days
 
 
+def letter_status(l):
+    """편지 상태 — 서버 v1 의 status 필드(상태 변경 API 반영)를 먼저, 없으면 frontmatter meta.status, 없으면 open."""
+    st = l.get("status")
+    if not st:
+        st = (l.get("meta") or {}).get("status")
+    return str(st).strip() if st not in (None, "") else "open"
+
+
 def is_open(l):
-    """볼트 편지를 옮긴 것(meta.status 있음)은 inbox.py 처럼 status: open 만. 게시판 편지는 늘 열림."""
-    st = (l.get("meta") or {}).get("status")
-    return st is None or str(st).strip() == "open"
+    """inbox.py 처럼 status: open 만 연 편지."""
+    return letter_status(l) == "open"
+
+
+UNITS = {"d": "days", "h": "hours", "m": "minutes"}
+
+
+def parse_since(v, now=None):
+    """--since: 2026-11-05 · 261105 · 2026-11-05T13:00 · 3d(사흘 전부터) · 12h → 비교용 aware datetime."""
+    now = now or datetime.datetime.now(bc.KST)
+    v = v.strip()
+    m = re.fullmatch(r"(\d+)\s*([dhm])", v)
+    if m:
+        n, u = int(m.group(1)), m.group(2)
+        return now - datetime.timedelta(**{UNITS[u]: n})
+    if re.fullmatch(r"\d{6}", v):
+        return datetime.datetime(2000 + int(v[:2]), int(v[2:4]), int(v[4:]), tzinfo=bc.KST)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        v += "T00:00:00"
+    t = bc.parse_time(v)
+    if t is None:
+        raise ValueError(f"--since 를 못 읽음: {v} (예: 2026-11-05 · 261105 · 3d · 12h)")
+    return t
+
+
+def match_filters(l, a, since):
+    if a.sender and l.get("from") not in a.sender:
+        return False
+    st = letter_status(l)
+    if a.status == "any":
+        pass
+    elif a.status:
+        if st not in a.status.split(","):
+            return False
+    elif st != "open":
+        return False
+    if since is not None:
+        t = bc.parse_time(l.get("created_at"))
+        if t is None or t < since:
+            return False
+    return True
 
 
 def is_stale(l, days):
@@ -147,7 +196,18 @@ def main(argv=None):
     ap.add_argument("--direct", action="store_true", help="inbox.py --direct 와 같이 치워야 할 편지만(to·담당·중지 방송)")
     ap.add_argument("--days", type=int, default=3, help="high 가 이만큼 묵으면 🔴 (inbox.py 와 같다), 기본 3")
     ap.add_argument("-l", "--long", action="store_true", help="줄마다 보낸 이·제목을 덧붙인다")
+    ap.add_argument("--from", dest="sender", action="append", metavar="주소",
+                    help="이 주소가 보낸 것만(여러 번 쓸 수 있다)")
+    ap.add_argument("--status", help="이 상태만(쉼표로 여럿, any=전부). 기본은 open 만 — inbox.py 와 같다")
+    ap.add_argument("--since", help="이때 이후 온 것만: 2026-11-05 · 261105 · 3d · 12h · ISO 시각")
+    ap.add_argument("--all", action="store_true", help="확인(ack)한 편지까지")
+    ap.add_argument("--done", nargs="+", metavar="ID", help="편지 상태를 done 으로(= --set-status done ID…)")
+    ap.add_argument("--set-status", nargs="+", metavar=("상태", "ID"), help="편지 상태 바꾸기: 상태 ID [ID …]")
     a = ap.parse_args(argv)
+    if a.done:
+        a.set_status = ["done"] + a.done
+    if a.set_status is not None and len(a.set_status) < 2:
+        ap.error("--set-status 상태 ID [ID …]")
     bc.utf8_stdio()
 
     token = bc.token_for(a.addr, a.token)
@@ -170,12 +230,21 @@ def main(argv=None):
                 print(f"👁 확인 {lid}")
             return 0
 
-        letters, _ = c.all_letters(a.addr, state="unread")
+        if a.set_status:
+            st, ids = a.set_status[0], a.set_status[1:]
+            for lid in ids:
+                r = c.set_status(lid, st)
+                ch = "" if r.get("changed", True) else " (이미)"
+                print(f"✔ {lid}: {r.get('previous', '?')} → {r.get('status', st)}{ch}")
+            return 0
+
+        since = parse_since(a.since) if a.since else None
+        letters, _ = c.all_letters(a.addr, state="all" if a.all else "unread")
         letters = [l for l in letters if l.get("from") != a.addr
                    or a.addr in bc.as_list(l.get("to")) + bc.as_list(l.get("cc"))]
         rows, hidden = [], 0
         for l in letters:
-            if not is_open(l):
+            if not match_filters(l, a, since):
                 continue
             why = (direct_why if a.direct else why_of)(l, a.addr)
             if not why:
@@ -188,10 +257,10 @@ def main(argv=None):
         else:
             stale = print_rows(a, rows, hidden)
         if a.ack_all:
+            n = c.ack_many(a.addr, [l["id"] for l, _ in rows])
             for l, _ in rows:
-                c.ack(l["id"])
-                bc.clear_bell(a.addr, l["id"])
-            print(f"👁 {len(rows)}통 수신 확인", file=sys.stderr if a.json else sys.stdout)
+                bc.clear_bell(a.addr, l["id"])          # 확인한 편지의 이 기기 초인종 — 재장전 때 헛깨지 않게(통합 F)
+            print(f"👁 {n}통 수신 확인", file=sys.stderr if a.json else sys.stdout)
             return 0
         return 1 if stale else 0
     except bc.Unreachable as e:
@@ -199,6 +268,9 @@ def main(argv=None):
         return 3
     except bc.ApiError as e:
         print(f"❌ 서버 거절: {e}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"❌ {e}", file=sys.stderr)
         return 2
 
 

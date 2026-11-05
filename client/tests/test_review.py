@@ -112,7 +112,7 @@ class Round1Test(Base):
             bc.ring(ME, bc.vault_name(l["id"]))
             code, out, _ = call(board_watch.main, [ME, "--once"])
         self.assertIn("새 편지 없음", out)
-        self.assertEqual(os.listdir(bc.bell_dir(ME)), [])
+        self.assertEqual([n for n in os.listdir(bc.bell_dir(ME)) if n.endswith(".ring")], [])
 
     def test_colon_id_bell_and_board_wake_once(self):
         """R1-6 id 에 `:` 가 있으면 초인종 파일명은 `__` 꼴 — 같은 편지인데 두 통으로 세던 것 → key() 로 맞춤."""

@@ -81,7 +81,7 @@ def rearm_hint(a):
         extra += f" --state {q(a.state)}"
     py = "python" if os.name == "nt" else "python3"
     return (f"↻ 처리 뒤 재장전하라 (run_in_background):\n"
-            f"    {py} {q(os.path.abspath(__file__))} {q(a.addr)}{extra}")
+            f"    {py} {q(os.path.abspath(__file__))} {' '.join(q(x) for x in getattr(a, 'addrs', [a.addr]))}{extra}")
 
 
 def stem(name):
@@ -149,7 +149,7 @@ class Watch:
         self.fresh = st is None
         st = st or {}
         cur = st.get("cursor")
-        # 꼴이 틀린 값은 버린다(통합 F 2라운드 — `"abc"` 커서로 400 을 끝없이 받거나 null 로 죽던 것)
+        # 꼴이 틀린 값은 버린다(통합 F 2라운드 — "abc" 커서로 400 을 끝없이 받거나 null 로 죽던 것)
         self.cursor = str(cur) if isinstance(cur, (str, int)) and str(cur).isdigit() else None
         seen = st.get("seen")
         self.seen = [str(x) for x in seen] if isinstance(seen, list) else []
@@ -270,6 +270,22 @@ def vault_letters(inbox_py, addr):
     return {m.group(1) for line in out.splitlines() if (m := NAME.search(line))}
 
 
+def vault_ids(inbox_py, names, box=None):
+    """볼트 편지 파일들의 frontmatter `id:` — 볼트 handoffs 폴더(inbox.py 와 같은 규칙: <볼트>/_meta/handoffs)에서 읽는다."""
+    box = box or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(inbox_py))), "handoffs")
+    out = []
+    for n in names:
+        try:
+            with open(os.path.join(box, n), encoding="utf-8") as fh:
+                head = fh.read(8192)
+        except OSError:
+            continue
+        fm, _ = bc.parse_frontmatter(head)
+        if fm.get("id"):
+            out.append(str(fm["id"]))
+    return out
+
+
 # ── 기다리기 (초인종을 보며) ─────────────────────────────────────────────────
 class Bells:
     """초인종 — 읽기만 하고, 깨움을 저장한 뒤(done) 지운다."""
@@ -278,23 +294,21 @@ class Bells:
         self.a, self.w = a, w
         self.pending = []        # 파일명
         self.paths = []          # 지울 .ring 경로
-        self.keys = {}           # 파일명 → .ring 열쇠(누른 쪽이 준 key = 편지 id)
+        self.keys = {}           # 파일명 → 열쇠(편지 id) — 서버 불통 때 볼트 이름으로 울린 것도 id 로 알린 셈
 
     def check(self):
         seen = {key(i) for i in self.w.seen}
         stale = []
         for path, n in bc.peek_bells(self.a.addr):
-            # 서버 불통 때 초인종의 파일명은 볼트 파일 이름이라 편지 id 와 다르다 — .ring 열쇠(편지 id)로도 본다.
-            # 안 그러면 나중에 같은 id 가 게시판으로 와서 같은 편지로 두 번 깬다(통합 F 검토)
-            rk = os.path.basename(path)[:-5]
-            if key(n) in seen or key(rk) in seen:
+            k = bc.bell_key(path)
+            if key(n) in seen or key(k) in seen:
                 stale.append(path)                      # 이미 알린 편지의 초인종
                 continue
             if path not in self.paths:
                 self.paths.append(path)
             if n not in self.pending:
                 self.pending.append(n)
-                self.keys[n] = rk
+                self.keys[n] = k
         bc.drop_bells(stale)
         return bool(self.pending)
 
@@ -351,22 +365,72 @@ def rewake(a, c, w):
     return 0
 
 
-def vault_ids(inbox_py, names):
-    """inbox.py 가 보는 볼트 편지들(<볼트>/_meta/handoffs/<이름>)의 frontmatter id (없으면 빈 목록)."""
-    box = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(inbox_py))), "handoffs")
-    out = []
-    for n in names:
-        try:
-            with open(os.path.join(box, n), encoding="utf-8") as fh:
-                fm, _ = bc.parse_frontmatter(fh.read())
-        except OSError:
+def run_multi(a):
+    """여러 주소를 한 프로세스로 감시 — 주소마다 스레드, 먼저 깨운 주소 하나로 끝난다."""
+    import copy
+    if a.state:
+        log("❌ 여러 주소 감시에는 --state 를 못 쓴다(주소마다 기본 상태 파일)")
+        return 2
+    if a.token or os.environ.get("BOARD_TOKEN") or os.environ.get("BOARD_MAIL_TOKEN"):
+        log("⚠️ --token/$BOARD_TOKEN 은 모든 주소에 같은 토큰을 쓴다 — 주소마다 tokens/<주소__> 파일을 권한다")
+    gate = Gate(solo=False)
+    locks, threads = [], []
+    for addr in a.addrs:
+        b = copy.copy(a)
+        b.addr = addr
+        token = bc.token_for(addr, a.token)
+        if not token:
+            print(f"❌ {addr} 토큰 없음 — {os.path.join(bc.config_dir(), 'tokens', bc.url_addr(addr))}")
+            return 2
+        c = bc.Client(a.server, token, timeout=a.timeout)
+        w = Watch(b, c)
+        lock = Lock(bc.state_path(addr) + ".lock")
+        other = lock.acquire()
+        if other:
+            log(f"⚠️ {addr} 는 다른 감시(pid {other})가 돌고 있다 — 이 주소는 빼고 본다")
             continue
-        if isinstance(fm.get("id"), str) and fm["id"].strip():
-            out.append(fm["id"].strip())
-    return out
+        locks.append(lock)
+        os.makedirs(bc.bell_dir(addr), exist_ok=True)
+
+        def go(b=b, c=c, w=w):
+            try:
+                code = loop(b, c, w, gate)
+            except Exception as e:  # noqa: BLE001
+                log(f"❌ {b.addr} 감시 오류: {e!r}")
+                code = 1
+            if code == STOP:
+                return
+            if code == 0 and b.once and not gate.won:
+                return                                   # 한 번 보기: 새 편지 없음 — 다른 주소도 끝까지 보게 둔다
+            if code == 2:
+                if not gate.claim():
+                    return
+                print(f"❌ {b.addr} 인증 거절 — 그 주소 토큰을 확인하라(다른 주소 감시도 멈춘다)")
+            gate.finish(code)
+        threads.append(threading.Thread(target=go, daemon=True))
+    if not threads:
+        print(f"⚠️ {', '.join(a.addrs)} 모두 다른 감시가 돌고 있다 — 재장전하지 마라.")
+        return 3
+    try:
+        for t in threads:
+            t.start()
+        if a.once:                                       # 한 번 보기는 모든 주소를 다 본다
+            for t in threads:
+                t.join()
+            return gate.code if gate.code is not None else 0
+        while not gate.done.wait(0.5):
+            if not any(t.is_alive() for t in threads):
+                break
+        return gate.code if gate.code is not None else 1
+    finally:
+        sys.stdout.flush()
+        for lk in locks:
+            lk.release()
 
 
 def run(a):
+    if len(a.addrs) > 1:
+        return run_multi(a)
     token = bc.token_for(a.addr, a.token)
     if not token:
         log(f"❌ 토큰 없음 — $BOARD_TOKEN 또는 {os.path.join(bc.config_dir(), 'token')} 에 두라")
@@ -386,7 +450,38 @@ def run(a):
         lock.release()
 
 
-def loop(a, c, w):
+class Gate:
+    """여러 주소 감시에서 깨움은 한 번만 — 먼저 claim 한 주소만 상태를 저장하고 출력한다.
+    (늦은 주소는 아무것도 저장하지 않으므로 그 편지는 재장전 뒤 바로 깨운다 — 잃지 않는다.)"""
+
+    def __init__(self, solo=True):
+        self.solo = solo
+        self.lock = threading.Lock()
+        self.won = False
+        self.done = threading.Event()
+        self.code = None
+
+    def claim(self):
+        if self.solo:
+            return True
+        with self.lock:
+            if self.won:
+                return False
+            self.won = True
+            return True
+
+    def finish(self, code):
+        with self.lock:
+            if self.code is None:
+                self.code = code
+        self.done.set()
+
+
+STOP = -1
+
+
+def loop(a, c, w, gate=None):
+    gate = gate or Gate()
     inbox_py = inbox_py_path(a)
     bells = Bells(a, w)
     fails = 0
@@ -397,11 +492,17 @@ def loop(a, c, w):
     mode = f"긴 폴링 wait={a.wait:g}초" if a.wait else f"{a.interval:g}초 간격"
     log(f"👀 {a.addr} 감시 시작 — {c.server} · {mode} · 상태 {w.path}")
     if w.pending:
+        if not gate.claim():
+            return STOP
         return rewake(a, c, w)
     w.check_cursor()
     bells.check()            # 꺼져 있던 동안 눌린 초인종
 
+    bc.touch_alive(a.addr)
     while True:
+        if gate.done.is_set():
+            return STOP                                  # 여러 주소 감시: 다른 주소가 끝냈다
+        bc.touch_alive(a.addr, every=600)               # 이 기기에서 감시 중 표시(오래된 초인종 폴더는 안 누름)
         if not first and not bells.pending:
             if fallback is not None:
                 sleep_or_bell(a.fallback_interval, bells)
@@ -411,6 +512,8 @@ def loop(a, c, w):
                               and not need_base and not a.once) else None
         started = time.monotonic()
         kind, val = poll_or_bell(w, use_wait, bells, a.bell_grace)
+        if gate.done.is_set():
+            return STOP
         new = nxt = None
         quick = False        # 서버가 wait 를 무시하고 바로 빈 답을 줬나
         if kind == "error" and isinstance(val, bc.ApiError):
@@ -419,9 +522,10 @@ def loop(a, c, w):
                 return 2
             if val.status == 409 and "cursor_ahead" in val.body:
                 # 서버 DB 가 바뀌었다(새 DB·복원) — 커서를 버리고 처음부터. 이미 알린 편지는 seen 으로 거른다(통합 F)
-                log(f"↺ 커서가 서버보다 앞({w.cursor}) — 처음부터 다시 받는다")
+                log(f"↺ 커서가 서버보다 앞({w.cursor}) — 서버가 복원된 듯. 처음부터 다시 받는다")
                 w.cursor = None
                 w.save()
+                first = True
                 continue
             if val.status == 400 and use_wait:
                 log(f"⚠️ 서버가 wait 를 거절 — 짧은 폴링({a.interval:g}초)으로 바꾼다: {val}")
@@ -446,7 +550,7 @@ def loop(a, c, w):
             new, nxt = val
             if fallback is not None:
                 log("✅ 서버 복구 — 게시판 감시로 돌아간다")
-                last_fb = fallback                       # 복구 직전 볼트를 한 번 더 본다(사이에 생긴 편지 누락 방지)
+                last_fb = fallback                       # 복구 직전 볼트를 한 번 더 본다(사이에 생긴 편지 누락 방지, 통합 F)
             if fails:
                 w.check_cursor()                          # 불통 뒤 — 서버가 복원됐을 수 있다
             fails, fallback = 0, None
@@ -463,6 +567,7 @@ def loop(a, c, w):
         got = [l["id"] for l in (new or [])]
         gotk = {key(i) for i in got}
         ring = [b for b in bells.pending if key(b) not in gotk and key(bells.keys.get(b, b)) not in gotk]
+        bkeys = [bells.keys[b] for b in ring if bells.keys.get(b) and key(bells.keys[b]) != key(b)]
         rang = bool(bells.pending)
 
         if (new or ring) and a.check:
@@ -472,9 +577,10 @@ def loop(a, c, w):
             for l in new or []:
                 print("   " + bc.summary_line(l))
             return 0
+        if (new or ring) and not gate.claim():
+            return STOP                                  # 여러 주소 감시: 다른 주소가 먼저 깨웠다 — 이건 표시 안 함(다음에)
         if new or ring:
-            ids = got + [stem(b) for b in ring] + [bells.keys[b] for b in ring
-                                                   if bells.keys.get(b) and key(bells.keys[b]) != key(b)]
+            ids = got + [stem(b) for b in ring] + bkeys
             w.mark(ids, nxt, pending=True)               # 먼저 저장 → 깨움 출력 (중복 깨움 방지)
             bells.done()
             src = "게시판" if not ring else ("초인종" if not new else "게시판+초인종")
@@ -495,9 +601,11 @@ def loop(a, c, w):
         if fb_base is not None and inbox_py:
             now = vault_letters(inbox_py, a.addr)
             added = sorted((now or set()) - fb_base)
+            if added and not gate.claim():
+                return STOP
             if added:
-                # 볼트 파일 이름과 함께 frontmatter id 도 알린 것으로 — 같은 편지가 나중에 게시판으로 와도 다시 안 깬다
-                w.mark([stem(n) for n in added] + vault_ids(inbox_py, added))   # 볼트 폴백은 inbox.py 가 정본
+                # KD-1(E2E 세션 D): 파일 이름만 적으면 서버 복구 뒤 같은 편지(같은 id)로 또 깬다 → frontmatter id 도
+                w.mark([stem(n) for n in added] + vault_ids(inbox_py, added, a.vault_box))
                 print(f"📬 {a.addr} 앞 새 편지 {len(added)}통 (볼트 폴백 — 서버 불통)")
                 for n in added:
                     print("    ", n)
@@ -520,7 +628,8 @@ def loop(a, c, w):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="board-mail 감시 — 새 편지 오면 요약 출력 후 종료")
-    ap.add_argument("addr", help="내 주소, 예: role:coordinator")
+    ap.add_argument("addr", nargs="+", help="내 주소, 예: role:coordinator (여럿이면 한 프로세스로 함께 감시)")
+    ap.add_argument("--multi", help="쉼표로 더할 주소들(예: role:coordinator,proj:x) — 위치 인자와 합친다")
     ap.add_argument("--wait", type=float, default=WAIT_DEFAULT, help="긴 폴링 대기(초, 서버 최대 30), 0 이면 짧은 폴링. 기본 25")
     ap.add_argument("--interval", type=float, default=5, help="짧은 폴링 간격·오류 뒤 쉬는 시간(초), 기본 5")
     ap.add_argument("--server", help="서버 주소 (기본 $BOARD_URL)")
@@ -534,12 +643,19 @@ def main(argv=None):
     ap.add_argument("--fail-limit", type=int, default=3, help="연속 불통 몇 번에 폴백할지, 기본 3")
     ap.add_argument("--fallback-interval", type=float, default=60, help="폴백 중 간격(초), 기본 60")
     ap.add_argument("--inbox-py", help="폴백용 현행 inbox.py 경로 (기본 $BOARD_INBOX_PY)")
+    ap.add_argument("--vault-box", help="볼트 편지 폴더(기본: inbox.py 기준 <볼트>/_meta/handoffs) — 폴백 때 id 읽기")
     ap.add_argument("--bell-grace", type=float, default=2, help="초인종 뒤 서버를 기다릴 시간(초), 기본 2")
     ap.add_argument("--latency-log", help="지연 기록 파일 (기본 <설정폴더>/latency.jsonl, - 면 끔)")
     ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초, 긴 폴링은 wait 를 더함)")
     a = ap.parse_args(argv)
     if a.check:
         a.once = True                # --check 는 --once 처럼 한 번만, 다만 아무것도 적지 않는다
+    addrs = []
+    for x in a.addr + (a.multi.split(",") if a.multi else []):
+        for y in x.split(","):
+            if y.strip() and y.strip() not in addrs:
+                addrs.append(y.strip())
+    a.addrs, a.addr = addrs, addrs[0]
     a.wait_default = WAIT_DEFAULT
     a.wait_cli = a.wait              # 재장전 안내용(서버가 wait 를 거절해 끈 것은 안내에 안 넣는다)
     bc.utf8_stdio()
