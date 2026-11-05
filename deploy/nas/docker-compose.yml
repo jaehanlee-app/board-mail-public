@@ -1,0 +1,57 @@
+# board-mail on Synology (Container Manager → 프로젝트 → 이 파일) — 자세한 것은 deploy/nas/README.md
+#
+# 방식 A (기본, 권장): Tailscale 사이드카. board-mail 은 tailscale 컨테이너의 네트워크를 같이 쓴다.
+#   - 포트를 NAS 바깥(LAN)에 publish 하지 않는다 → LAN 기기에서는 안 닿고, tailnet 기기에서
+#     http://board-mail:8787 (MagicDNS 이름 = TS_HOSTNAME) 로 닿는다. (NAS 자신·같은 도커 브리지에서도 닿는다.)
+#   - TS_AUTHKEY 는 .env 파일에 둔다(이 파일·저장소에 넣지 않는다).
+# 방식 B: DSM 패키지 센터의 Tailscale + 호스트 네트워크 → README 의 「방식 B」.
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: ${TS_HOSTNAME:-board-mail}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?TS_AUTHKEY 를 .env 에}
+      TS_HOSTNAME: ${TS_HOSTNAME:-board-mail}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+    volumes:
+      - ./tailscale-state:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add: [NET_ADMIN, NET_RAW]
+    restart: unless-stopped
+
+  board-mail:
+    build:
+      context: ../..
+      dockerfile: deploy/nas/Dockerfile
+    image: board-mail:local
+    # 레지스트리 제한 시: args: {BASE: public.ecr.aws/docker/library/python:3.12-slim}
+    network_mode: service:tailscale     # tailnet 에만 보인다 (ports: 를 쓰지 않는다)
+    environment:
+      BOARD_MAIL_HOST: 0.0.0.0           # 사이드카 네트워크 공간 안 — tailnet·lo·도커 브리지. LAN 에는 publish 안 함
+      BOARD_MAIL_PORT: "8787"
+      TZ: Asia/Seoul
+    volumes:
+      - ./data:/data
+    depends_on: [tailscale]
+    restart: unless-stopped             # 재시작 = launchd KeepAlive 와 같은 역할
+    logging:                            # 로그 회전 = 도커 json-file 크기 제한
+      driver: json-file
+      options: {max-size: "10m", max-file: "7"}
+
+  backup:
+    image: board-mail:local
+    command: ["backup"]
+    network_mode: none
+    environment:
+      BOARD_MAIL_BACKUP_KEEP: "48"
+      TZ: Asia/Seoul
+    volumes:
+      - ./data:/data
+    depends_on: [board-mail]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "2m", max-file: "3"}
