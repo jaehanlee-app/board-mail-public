@@ -554,12 +554,13 @@ class Store:
         direct = {}
         for a, n, mx, unread, open_n in c.execute(
                 "SELECT r.address, COUNT(*), MAX(r.letter_seq),"
-                " SUM(CASE WHEN a.letter_seq IS NULL THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN a.letter_seq IS NULL"
+                "  AND (? IS NULL OR r.address = ? OR l.from_addr != ?) THEN 1 ELSE 0 END),"   # 읽는 이가 보낸 편지 빼기(통합 F)
                 " SUM(CASE WHEN l.status = 'open' THEN 1 ELSE 0 END)"
                 " FROM recipients r JOIN letters l ON l.seq = r.letter_seq"
                 " LEFT JOIN acks a ON a.letter_seq = r.letter_seq"
                 "  AND a.address = COALESCE(?, r.address)"
-                " WHERE r.address != 'all' GROUP BY r.address", (reader,)):
+                " WHERE r.address != 'all' GROUP BY r.address", (reader, reader, reader, reader)):
             direct[a] = (n, mx, unread or 0, open_n or 0)
         # 방송 — 몇 안 되니 파이썬에서 게시판마다 bisect 로 센다
         bseqs, bopen, own, own_open = [], [], {}, {}
@@ -609,6 +610,8 @@ class Store:
             else:
                 acked_vis = after(racked, f) - sum(1 for x in mine_own if x > f and x in racked_set)
                 bun = vis - acked_vis
+                if b != reader:              # 읽는 이(폰)가 보낸 방송은 그에게 안 읽음이 아니다(통합 F 2라운드)
+                    bun -= sum(1 for x in own.get(reader, []) if x > f and x not in racked_set)
             bmax = None
             if vis:
                 i = len(bseqs) - 1
