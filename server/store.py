@@ -968,6 +968,16 @@ class Store:
         self._local.truncated = False
         if not max_bytes or not seqs:
             return seqs
+        # 빠른 길(부하 시험 cold, G): 보통 쪽(100통 × ~1KB)은 상한 8MB 의 1/80 이다. 아래 정밀 어림은
+        # 본문마다 REPLACE 를 15번 돌려 쪽 하나에 서버 CPU 를 ~40% 더 썼다(80개 동시 다 받기 11.8 → 16.9s).
+        # 이스케이프는 글자 하나를 많아야 2바이트로 늘리므로(", \, \n, \r, \t) 날 바이트의 2배 + 통당 512 가
+        # 상한 안이면 자를 일이 없다.
+        raw = self.conn.execute(
+            "SELECT COALESCE(SUM(LENGTH(CAST(body_md AS BLOB)) + 2 * LENGTH(CAST(meta_json AS BLOB))"
+            " + LENGTH(CAST(subject AS BLOB))), 0) FROM letters WHERE seq IN (%s)"
+            % ",".join("?" * len(seqs)), seqs).fetchone()[0]
+        if 2 * raw + 512 * len(seqs) <= max_bytes:
+            return seqs
         # JSON 으로 나갈 크기를 어림한다: UTF-8 바이트 + `"`·`\`·줄바꿈 등 이스케이프 몫(검토 1:
         # 따옴표·줄바꿈 1MB 본문 8통이 8MB 상한에서 14MB 로 나갔다). meta_json 은 다시 한 번 이스케이프된다.
         esc = lambda col: ("(LENGTH(CAST({c} AS BLOB)) + 1 * (LENGTH({c}) - LENGTH(REPLACE({c}, '\"', '')))"
