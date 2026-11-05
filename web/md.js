@@ -198,7 +198,11 @@
     items.forEach(function (it) {
       var text = it[0], rest = it.slice(1), cls = '';
       var cb = text.match(/^\[( |x|X)\]\s+(.*)$/);
-      if (cb) { text = '<input type="checkbox" disabled' + (cb[1] === ' ' ? '' : ' checked') + '> ' + inline(cb[2]); cls = ' class="task"'; }
+      if (cb) {
+        var on = cb[1] !== ' ';
+        text = '<span class="cb' + (on ? ' on' : '') + '" role="img" aria-label="' + (on ? '됨' : '안 됨') + '"></span>' + inline(cb[2]);
+        cls = ' class="task' + (on ? ' done' : '') + '"';
+      }
       else text = inline(text);
       out += '<li' + cls + '>' + text + (rest.length ? block(rest) : '') + '</li>';
     });

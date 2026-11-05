@@ -23,7 +23,11 @@
     "board": "user",
     "acked_at": "2026-11-04T19:02:00+09:00"
    }
-  ]
+  ],
+  "meta": {
+   "type": "handoff",
+   "status": "done"
+  }
  },
  {
   "id": "261105-091502_role__lead_115523",
@@ -41,7 +45,11 @@
   "for_program": "teams",
   "created_at": "2026-11-05T09:15:02+09:00",
   "masked_count": 0,
-  "acks": []
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
  },
  {
   "id": "261105-103011_proj__server-tools_903311",
@@ -61,7 +69,11 @@
     "board": "proj:client-tools",
     "acked_at": "2026-11-05T10:31:40+09:00"
    }
-  ]
+  ],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
  },
  {
   "id": "261105-110000_role__coordinator_000001",
@@ -76,7 +88,11 @@
   "for_program": "",
   "created_at": "2026-11-05T11:00:00+09:00",
   "masked_count": 0,
-  "acks": []
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "done"
+  }
  },
  {
   "id": "261105-113045_proj__client-tools_220871",
@@ -93,7 +109,11 @@
   "for_program": "teams",
   "created_at": "2026-11-05T11:30:45+09:00",
   "masked_count": 0,
-  "acks": []
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
  },
  {
   "id": "261105-120512_proj__e2e_551200",
@@ -110,7 +130,11 @@
   "for_program": "teams",
   "created_at": "2026-11-05T12:05:12+09:00",
   "masked_count": 0,
-  "acks": []
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
  },
  {
   "id": "261105-121500_role__lead_771234",
@@ -125,7 +149,11 @@
   "for_program": "teams",
   "created_at": "2026-11-05T12:15:00+09:00",
   "masked_count": 0,
-  "acks": []
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
  },
  {
   "id": "261105-122030_role__coordinator_310001",
@@ -140,6 +168,31 @@
   "for_program": "teams",
   "created_at": "2026-11-05T12:20:30+09:00",
   "acks": [],
-  "masked_count": 0
+  "masked_count": 0,
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-130510_role:coordinator_420001",
+  "from": "role:coordinator",
+  "to": [
+   "user"
+  ],
+  "cc": [
+   "role:lead"
+  ],
+  "subject": "체크리스트 — P1 합격 기준 점검",
+  "body_md": "# P1 점검\n\n- [x] 서버 재시작 복구\n- [x] 누락 0 · 중복 0\n- [ ] 폰 읽기·쓰기\n  - [x] 목록\n  - [ ] 푸시\n- [ ] 사본 대조\n\n| 항목 | 결과 | 비고 |\n|:---|:---:|---:|\n| 지연 p95 | **0.2초** | `wait=25` |\n| 누락 | 0 | — |\n\n```bash\npython3 -m server.app --port 8787\n```\n\n> id 에 `:` 가 든 편지(클라이언트식 id).\n",
+  "impact": "medium",
+  "for_program": "teams",
+  "created_at": "2026-11-05T13:05:10+09:00",
+  "acks": [],
+  "masked_count": 0,
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
  }
 ]

@@ -3,7 +3,7 @@
  * (토큰이 붙은 응답을 Cache Storage 에 두지 않기 위해서).
  * 판을 올릴 때 CACHE 이름을 바꾼다.
  */
-var CACHE = 'board-mail-shell-v3';
+var CACHE = 'board-mail-shell-v4';
 var SHELL = [
   './', 'index.html', 'app.css', 'app.js', 'md.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

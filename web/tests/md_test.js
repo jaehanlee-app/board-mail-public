@@ -43,7 +43,7 @@ t('제목 단계', '# 1\n## 2\n###### 6', [['has', '<h1>1</h1>'], ['has', '<h2>2
 t('인용 안 목록', '> - a\n> - b', [['has', '<blockquote><ul><li>a</li><li>b</li></ul></blockquote>']]);
 t('번호 목록 시작', '3. 셋\n4. 넷', [['has', '<ol start="3">']]);
 t('중첩 목록', '- a\n  - b\n- c', [['has', '<li>a<ul><li>b</li></ul></li><li>c</li>']]);
-t('체크박스', '- [x] 됨\n- [ ] 안 됨', [['has', 'checked'], ['has', 'class="task"']]);
+t('체크박스', '- [x] 됨\n- [ ] 안 됨', [['has', 'class="cb on"'], ['has', 'class="task done"'], ['has', 'aria-label="안 됨"']]);
 t('가로줄', 'a\n\n---\n\nb', [['has', '<hr>']]);
 t('위키링크', '[[team-infra/board-mail-work-spec]]', [['has', 'class="wikilink"'], ['has', 'team-infra/board-mail-work-spec']]);
 t('확인 표식 줄(👁)', '## 👁 확인 — `role:x` (261105)', [['has', '<h2>👁 확인 — <code>role:x</code> (261105)</h2>']]);
