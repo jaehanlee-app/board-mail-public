@@ -218,7 +218,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 python3 tools/provision.py run roster.csv --stage P3 --out ~/board-mail-tokens --url http://dev1:8787 --verify http://dev1:8787
 ```
 - 이미 토큰이 있는 주소는 건너뛴다(다시 돌려도 안전). `--only-device dev2` 로 기기 하나만.
-- `~/board-mail-tokens/<기기>/` 를 그 기기로 옮긴다(AirDrop·USB·Tailscale `tailscale file cp` — 볼트·편지·채팅에는 올리지 않는다) → `sh install.sh` → 폴더 삭제.
+- `~/board-mail-tokens/devices/<기기>/` 를 그 기기로 옮긴다(AirDrop·USB·Tailscale `tailscale file cp` — 볼트·편지·채팅에는 올리지 않는다) → `sh install.sh` → 폴더 삭제.
 - `manifest.csv` 는 주소·팀·기기·토큰 id·결과만 있다(원문 없음). 볼트 명단 옆에 둔다. 직원 한 명분은 `staff/<주소url>/.config/…`(그 사람 집 폴더에 그대로 푼다), 기기 한 대분은 `devices/<기기>/`.
 
 ### 6.4 바뀔 때

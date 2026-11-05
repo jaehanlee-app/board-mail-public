@@ -138,6 +138,23 @@ class Wrapper(unittest.TestCase):
         p.communicate(timeout=20)
         self.assertEqual(p.returncode, 0)
 
+    @unittest.skipIf(os.name == "nt", "ps 없음")
+    def test_reused_pid_is_not_a_watcher(self):
+        """(검토) pid 파일의 pid 가 살아 있어도 그게 래퍼가 아니면(재사용된 pid) 감시 중으로 보지 않는다."""
+        sd = self.d / "cfg" / "session"
+        sd.mkdir(parents=True)
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            (sd / "role__coordinator.pid").write_text("%d\n" % other.pid)
+            self.assertEqual(self.run_("status", "role:coordinator").returncode, 1)
+            p = self.start("role:coordinator")                       # 넘겨받아 감시가 선다
+            self.go.touch()
+            p.communicate(timeout=20)
+            self.assertEqual(p.returncode, 0)
+        finally:
+            other.kill()
+            other.wait()
+
     @unittest.skipUnless((ROOT / "client" / "board_watch.py").is_file(), "client/ 없음 (PR #1 합쳐진 뒤)")
     def test_real_client(self):
         sys.path.insert(0, str(ROOT))

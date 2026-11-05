@@ -62,15 +62,38 @@ def parse_fm(fm_body):
 
 
 def derive_id(rel_path):
-    """frontmatter 에 id 가 없을 때 — 파일 이름(확장자 뺀 것)을 id 로. 못 쓰는 글자면 바꾸고 해시를 붙인다."""
-    stem = pathlib.PurePosixPath(rel_path).name
-    if stem.endswith(".md"):
-        stem = stem[:-3]
-    if ID_RE.match(stem):
-        return stem
-    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "-", stem).strip("-._")[:150]
+    """frontmatter 에 id 가 없을 때 — 파일 이름(확장자 뺀 것)을 id 로. 못 쓰는 글자면 바꾸고 해시를 붙인다.
+
+    하위 폴더의 파일은 폴더 경로를 앞에 붙인다(`a/b/note.md` → `a.b.note`): `--recursive` 로 읽을 때
+    `a/note.md` 와 `b/note.md` 가 같은 id 가 되어 하나가 「폴더 안 같은 id」로 사라지지 않게.
+    맨 위 폴더의 파일은 예전과 같이 파일 이름 그대로다."""
+    pp = pathlib.PurePosixPath(rel_path)
+    stem = pp.name[:-3] if pp.name.endswith(".md") else pp.name
+    parts = [x for x in pp.parent.parts if x not in ("", ".")]
+    cand = ".".join(parts + [stem])
+    if ID_RE.match(cand):
+        return cand
+    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "-", cand).strip("-._")[:150]
     h = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:10]
     return ("%s-%s" % (safe, h)) if safe else ("v-" + h)
+
+
+def mask_head(head):
+    """frontmatter 원문을 서버와 같은 범위로 가린다 — 줄마다 값(`:` 뒤)만. 서버는 meta 값만 가리므로
+    `token_budget: 20000000` 같은 줄을 키까지 묶어 가리면(kv 패턴) 서버보다 더 가려 왕복이 깨진다."""
+    out, n = [], 0
+    for line in head.splitlines(True):
+        body = line.rstrip("\r\n")
+        end = line[len(body):]
+        if ":" in body and not body.startswith((" ", "\t", "#", "---")):
+            k, v = body.split(":", 1)
+            mv, c = masking.mask_text(v)
+            out.append(k + ":" + mv + end)
+        else:
+            mv, c = masking.mask_text(body)
+            out.append(mv + end)
+        n += c
+    return "".join(out), n
 
 
 def _as_str(v):
@@ -162,7 +185,7 @@ def build_post(text, rel_path, from_prefix="role", orphan_to="user"):
         masked += masking.mask_text(post[key])[1]
     _, n = masking.mask_value(meta)
     masked += n
-    head_masked, n = masking.mask_text(head)
+    head_masked, n = mask_head(head)
     masked_head = n
 
     stored = dict(post)

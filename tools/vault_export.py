@@ -82,6 +82,7 @@ def export(cli, out, since="0", check=False, overwrite=False):
     rows = []
     cursor = since
     idx = index_ids(out)
+    hold = None          # 실패한 편지 바로 앞 커서 — 상태 파일은 여기서 멈춰 다음 실행이 다시 시도한다
     for lt, cur in cli.paged("/v0/letters", since):
         cursor = str(lt.get("cursor") or lt.get("seq") or cur)
         try:
@@ -90,6 +91,7 @@ def export(cli, out, since="0", check=False, overwrite=False):
         except Exception as e:  # noqa: BLE001
             counts["error"] += 1
             rows.append({"id": lt.get("id"), "result": "error", "error": str(e)})
+            hold = _hold(hold, lt)
             continue
         other = idx.get(lt["id"])
         if other is not None and other != rel and not path.exists():
@@ -97,25 +99,39 @@ def export(cli, out, since="0", check=False, overwrite=False):
             counts["in_vault"] += 1
             rows.append({"id": lt["id"], "file": other, "result": "in_vault"})
             continue
-        if path.exists():
-            with open(path, encoding="utf-8", newline="") as f:
-                old = f.read()
-            if old == text:
-                res = "same"
-            elif check or not overwrite:
-                res = "different"
+        try:
+            if path.exists():
+                with open(path, encoding="utf-8", newline="") as f:
+                    old = f.read()
+                if old == text:
+                    res = "same"
+                elif check or not overwrite:
+                    res = "different"
+                else:
+                    write_atomic(path, text)
+                    res = "overwritten"
+            elif check:
+                res = "missing"
             else:
                 write_atomic(path, text)
-                res = "overwritten"
-        elif check:
-            res = "missing"
-        else:
-            write_atomic(path, text)
-            res = "new"
+                res = "new"
+        except (OSError, UnicodeDecodeError) as e:
+            counts["error"] += 1
+            rows.append({"id": lt["id"], "file": rel, "result": "error", "error": str(e)})
+            hold = _hold(hold, lt)
+            continue
         counts[res] += 1
         rows.append({"id": lt["id"], "file": rel, "result": res})
     cursor = getattr(cli, "last_cursor", cursor) or cursor
+    if hold is not None and int(hold) < int(cursor or 0):
+        cursor = hold
     return counts, rows, cursor
+
+
+def _hold(hold, lt):
+    seq = int(lt.get("seq") or lt.get("cursor") or 0)
+    h = str(max(seq - 1, 0))
+    return h if hold is None or int(h) < int(hold) else hold
 
 
 def main(argv=None):

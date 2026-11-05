@@ -75,7 +75,25 @@ def watcher_pid(addr):
         pid = int(pidf.read_text().split()[0])
     except (OSError, ValueError, IndexError):
         return None
-    return pid if pid_alive(pid) else None
+    if not pid_alive(pid):
+        return None
+    if not is_our_process(pid):          # 래퍼가 SIGKILL 로 죽고 그 pid 를 다른 프로세스가 물려받은 경우
+        return None
+    return pid
+
+
+def is_our_process(pid):
+    """그 pid 가 정말 board_session.py watch 인가 (posix ps). 확인할 수 없으면 True(보수적으로 살아 있다고 본다)."""
+    if os.name == "nt":
+        return True
+    try:
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if r.returncode != 0:               # ps -p 가 그 pid 를 못 찾음 = 이미 없다
+        return False
+    cmd = r.stdout.strip()
+    return "board_session.py" in cmd and " watch" in cmd
 
 
 def raw_watcher(addr):

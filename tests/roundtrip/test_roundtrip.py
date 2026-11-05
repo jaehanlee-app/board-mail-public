@@ -266,6 +266,47 @@ class RoundTrip(unittest.TestCase):
                                                                       "ack_for": ["role:x"]})
         self.assertEqual(st, 403)
 
+    def test_a_same_name_in_subfolders_and_value_masking(self):
+        """(검토) --recursive 에서 a/note.md·b/note.md 가 둘 다 들어가고, frontmatter 원문은 서버와 같은 범위로만 가린다."""
+        d = pathlib.Path(self.tmp.name) / "sub"
+        (d / "a").mkdir(parents=True)
+        (d / "b").mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        (d / "a" / "note.md").write_text(src, encoding="utf-8")
+        (d / "b" / "note.md").write_text(src.replace("impact: high", "impact: low"), encoding="utf-8")
+        # created 가 없어 원문을 보존하는 꼴 + 키 이름에 token 이 든 평범한 값
+        (d / "budget.md").write_text("---\nfrom: role:coordinator\nto: role:r46\ntoken_budget: 20000000\n---\n\n# 예산\n",
+                                      encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--recursive"] + self.args)
+        c = rep["counts"]
+        self.assertEqual((c["new"], c["same_id_in_folder"], c["masked"]), (3, 0, 0), out)
+        dest = pathlib.Path(self.tmp.name) / "sub-out"
+        since = str(min(int(r["cursor"]) for r in rep["results"]) - 1)
+        rc, erep, out = self.report(vault_export, [str(dest), "--since", since] + self.args)
+        for rel in ("a/note.md", "b/note.md", "budget.md"):
+            self.assertEqual((dest / rel).read_bytes(), (d / rel).read_bytes(), rel)
+
+    def test_b_export_state_retries_failed_letter(self):
+        """(검토) 쓰지 못한 편지가 있으면 --state 커서가 그 앞에서 멈춰 다음 실행이 다시 시도한다."""
+        dest = pathlib.Path(self.tmp.name) / "retry"
+        dest.mkdir()
+        state = pathlib.Path(self.tmp.name) / "retry-state.json"
+        st, r1 = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "role:coordinator", "to": ["role:r46"], "subject": "하나", "body_md": "1"})
+        st, r2 = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "role:coordinator", "to": ["role:r46"], "subject": "둘", "body_md": "2"})
+        since = str(int(r1["cursor"]) - 1)
+        blocker = dest / (r1["id"].replace(":", "__") + ".md")
+        blocker.mkdir()                                       # 파일 자리에 폴더 → 쓰기 실패
+        rc, rep, out = self.report(vault_export, [str(dest), "--since", since, "--state", str(state)] + self.args)
+        self.assertEqual(rep["counts"]["error"], 1, out)
+        self.assertEqual(json.loads(state.read_text())["cursor"], since)
+        blocker.rmdir()
+        rc, rep, out = self.report(vault_export, [str(dest), "--state", str(state)] + self.args)
+        self.assertEqual(rep["counts"]["error"], 0, out)
+        self.assertTrue((dest / (r1["id"].replace(":", "__") + ".md")).is_file())
+        self.assertGreaterEqual(int(json.loads(state.read_text())["cursor"]), int(r2["cursor"]))
+
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
         st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
