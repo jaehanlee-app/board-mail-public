@@ -752,12 +752,25 @@ def main(argv=None):
               srv.push.cfg["server"] if srv.push else "꺼짐", a.log_file or "stderr"))
     print(msg, flush=True)
     log.info(msg)
+    import signal
+    import threading
+
+    def on_term(signum, frame):
+        # launchctl stop·kill 은 SIGTERM — 기본 동작(바로 끝)은 DB 연결을 안 닫아 `-shm` 이 남고
+        # 백업 복원이 「쓰는 중」으로 막혔다(세션 G 훈련). 받던 요청을 끝내고 닫는다.
+        log.info("신호 %d — 멈춘다", signum)
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, on_term)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        if srv.push:
+            srv.push.stop()
+        srv.store.close()
+        log.info("멈춤")
     return 0
 
 

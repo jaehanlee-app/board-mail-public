@@ -137,20 +137,42 @@ class Round1Test(unittest.TestCase):
         self.assertTrue(st.truncated())
         st.close()
 
-    def test_restore_refuses_while_server_running(self):
+    def test_restore_refuses_while_server_process_running(self):
+        """다른 프로세스의 서버가 DB 를 열고 있으면 복원 거부, SIGTERM 으로 멈추면 된다(세션 G 훈련)."""
+        import signal
         from server import backup
+        from server.loadtest import ServerProc, free_port
         tmp = tempfile.TemporaryDirectory()
         db = pathlib.Path(tmp.name) / "live.sqlite3"
-        s = LiveServer(str(db))
+        st = Store(db)
+        st.post_letter({"from": "role:a", "to": ["role:b"]}, ADMIN)
+        st.close()
+        bk, _ = backup.backup(db, pathlib.Path(tmp.name) / "bk")
+        srv = ServerProc(db, free_port(), pathlib.Path(tmp.name) / "s.log")
+        srv.start()
         try:
-            s.store.post_letter({"from": "role:a", "to": ["role:b"]}, ADMIN)
-            bk, _ = backup.backup(db, pathlib.Path(tmp.name) / "bk")
             with self.assertRaises(SystemExit):
                 backup.restore(bk, db)                  # 서버가 돌고 있다 — 거부
         finally:
-            s.stop()
-        backup.restore(bk, db)                          # 멈춘 뒤에는 된다
-        s.tmp.cleanup()
+            srv.stop(signal.SIGTERM)
+        self.assertEqual(srv.p.returncode, 0)          # 깨끗이 끝났다
+        self.assertFalse(pathlib.Path(str(db) + "-shm").exists())
+        backup.restore(bk, db)
+        tmp.cleanup()
+
+    def test_restore_ignores_stale_shm_after_kill(self):
+        import signal
+        from server import backup
+        from server.loadtest import ServerProc, free_port
+        tmp = tempfile.TemporaryDirectory()
+        db = pathlib.Path(tmp.name) / "live.sqlite3"
+        Store(db).close()
+        bk, _ = backup.backup(db, pathlib.Path(tmp.name) / "bk")
+        srv = ServerProc(db, free_port(), pathlib.Path(tmp.name) / "s.log")
+        srv.start()
+        srv.stop(signal.SIGKILL)
+        self.assertTrue(pathlib.Path(str(db) + "-shm").exists())   # 죽은 서버의 찌꺼기
+        backup.restore(bk, db)                          # 아무도 안 쥐었으니 막지 않는다
         tmp.cleanup()
 
     # 7. 줄 끝이 섞인 파일·BOM 왕복
