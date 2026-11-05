@@ -1,0 +1,329 @@
+# -*- coding: utf-8 -*-
+"""계약 시험 — 실제 서버 × 클라이언트(board_send·board_inbox·board_watch) × API.md v1.
+
+실행:  python3 -m unittest discover -s tests/contract -t . -v
+폰 웹은 test_web.py (Playwright 가 있을 때).
+"""
+import json
+import pathlib
+import re
+import tempfile
+import time
+import unittest
+import urllib.parse
+
+from tests.contract.harness import TOKENS, LiveServer, run_client, spawn_client, tok
+
+ADMIN = TOKENS["admin"]
+
+
+def letter(**kw):
+    d = {"from": "role:lead", "to": ["role:coordinator"], "subject": "시험", "body_md": "# 시험\n\n본문",
+         "impact": "medium", "for_program": "teams"}
+    d.update(kw)
+    return d
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = LiveServer().start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="bm-home-")
+        self.home = pathlib.Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def client(self, script, *args, token=None, **kw):
+        return run_client(script, *args, server=self.srv.url, token=token, home=self.home, **kw)
+
+    def write_letter(self, name, fm, body="# 제목\n\n본문\n"):
+        p = self.home / name
+        lines = ["---"] + ["%s: %s" % kv for kv in fm.items()] + ["---", "", body]
+        p.write_text("\n".join(lines), encoding="utf-8")
+        return p
+
+    def unread(self, addr, token=None):
+        st, r = self.srv.call("GET", "/v0/boards/%s/letters?state=unread&limit=500"
+                              % addr.replace(":", "__"), token=token or ADMIN)
+        self.assertEqual(st, 200, r)
+        return r["letters"]
+
+
+# ── 1. 편지 목록 응답 {letters, next_cursor} ────────────────────────────────
+class ListShape(Base):
+    def test_shape_and_cursor(self):
+        ids = []
+        for i in range(5):
+            st, r = self.srv.post(letter(subject="목록 %d" % i, to=["proj:client-tools"]),
+                                  token=tok("role:lead"))
+            self.assertEqual(st, 201, r)
+            ids.append(r["id"])
+        st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters?limit=2",
+                              token=tok("proj:client-tools"))
+        self.assertEqual(st, 200)
+        self.assertIsInstance(r["letters"], list)
+        self.assertIsInstance(r["next_cursor"], str)          # 커서는 문자열
+        self.assertTrue(r["has_more"])
+        self.assertEqual([l["id"] for l in r["letters"]], ids[:2])   # 오래된 순
+        for k in ("id", "from", "to", "cc", "subject", "body_md", "impact", "for_program",
+                  "created_at", "why", "acked_at", "acks"):
+            self.assertIn(k, r["letters"][0])
+        self.assertIsInstance(r["letters"][0]["to"], list)
+        # 커서를 이어 받으면 나머지 — 겹침·빠짐 없음
+        got, cur = [l["id"] for l in r["letters"]], r["next_cursor"]
+        while True:
+            st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters?limit=2&since=" + cur,
+                                  token=tok("proj:client-tools"))
+            got += [l["id"] for l in r["letters"]]
+            if not r["letters"]:
+                self.assertEqual(r["next_cursor"], cur)        # 빈 쪽이면 since 그대로
+                break
+            cur = r["next_cursor"]
+        self.assertEqual(got, ids)
+
+    def test_client_reads_all_pages(self):
+        for i in range(3):
+            self.srv.post(letter(subject="쪽 %d" % i, to=["role:coordinator"], impact="low"))
+        p = self.client("board_inbox", "role:coordinator", "--json", token=tok("role:coordinator"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        subjects = [l["subject"] for l in json.loads(p.stdout)]
+        for i in range(3):
+            self.assertIn("쪽 %d" % i, subjects)
+
+
+# ── 2. 같은 id 재전송 → 200 + duplicate ────────────────────────────────────
+class Idempotent(Base):
+    def test_raw_duplicate(self):
+        lid = "261105-120000_role__lead_000001"
+        st1, r1 = self.srv.post(letter(id=lid), token=tok("role:lead"))
+        st2, r2 = self.srv.post(letter(id=lid, body_md="다른 본문"), token=tok("role:lead"))
+        self.assertEqual((st1, r1["duplicate"]), (201, False))
+        self.assertEqual((st2, r2["duplicate"]), (200, True))
+        self.assertEqual(r1["created_at"], r2["created_at"])
+        st, l = self.srv.call("GET", "/v0/letters/" + lid, token=ADMIN)
+        self.assertEqual(l["body_md"], "# 시험\n\n본문")         # 처음 것이 정본
+        st, r = self.srv.post(letter(id=lid, **{"from": "role:coordinator"}), token=tok("role:coordinator"))
+        self.assertEqual((st, r["error"]), (409, "id_conflict"))
+
+    def test_board_send_twice(self):
+        p = self.write_letter("편지.md", {"type": "handoff", "from": "role:lead",
+                                          "to": "role:coordinator", "impact": "high", "status": "open"})
+        r1 = self.client("board_send", str(p), token=tok("role:lead"))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        m = re.search(r"(?m)^id: (\S+)$", p.read_text(encoding="utf-8"))
+        self.assertTrue(m, "보내기 전에 id 를 파일에 적어야 한다")
+        lid = m.group(1)
+        self.assertRegex(lid, r"^\d{6}-\d{6}_role__lead_\d{6}$")
+        r2 = self.client("board_send", str(p), token=tok("role:lead"))
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("중복 무시", r2.stdout)
+        st, l = self.srv.call("GET", "/v0/letters/" + lid, token=ADMIN)
+        self.assertEqual(st, 200)
+        self.assertEqual(l["subject"], "제목")
+        n = sum(1 for x in self.unread("role:coordinator") if x["id"] == lid)
+        self.assertEqual(n, 1)
+
+
+# ── 3. 게시판 목록 GET /v0/boards ──────────────────────────────────────────
+class Boards(Base):
+    def test_boards(self):
+        st, r = self.srv.call("GET", "/v0/boards", token=ADMIN)
+        self.assertEqual(st, 200)
+        addrs = {b["address"]: b["url"] for b in r["boards"]}
+        for a in TOKENS["boards"]:
+            self.assertEqual(addrs.get(a), a.replace(":", "__"))
+        st, r = self.srv.call("GET", "/v0/boards", token=tok("role:coordinator"))
+        self.assertEqual(r["boards"], [{"address": "role:coordinator", "url": "role__coordinator"}])
+        st, r = self.srv.call("GET", "/v0/boards")
+        self.assertEqual(st, 401)
+
+    def test_board_url_forms(self):
+        self.srv.post(letter(subject="주소꼴"))
+        for path in ("role__coordinator", "role%3Ameta"):
+            st, r = self.srv.call("GET", "/v0/boards/%s/letters" % path, token=tok("role:coordinator"))
+            self.assertEqual(st, 200, path)
+            self.assertEqual(r["board"], "role:coordinator")
+
+
+# ── 4. 편지 id 안 콜론 ──────────────────────────────────────────────────────
+class IdColon(Base):
+    def test_server_generated_id_has_no_colon(self):
+        st, r = self.srv.post(letter(), token=tok("role:lead"))
+        self.assertRegex(r["id"], r"^\d{6}-\d{6}_role__lead_\d{6}$")
+
+    def test_client_generated_id_has_no_colon(self):
+        p = self.write_letter("새편지.md", {"from": "role:lead", "to": "role:coordinator"})
+        r = self.client("board_send", str(p), token=tok("role:lead"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lid = re.search(r"(?m)^id: (\S+)$", p.read_text(encoding="utf-8")).group(1)
+        self.assertNotIn(":", lid)
+
+    def test_legacy_colon_id_accepted_unchanged_and_idempotent(self):
+        """옛 클라이언트가 `role:x` 꼴 id 를 이미 올렸을 수 있다 — 그 id 를 바꿔 다시 올리면 두 통이 된다.
+        그래서 서버는 `:` id 를 받고, 클라이언트는 기존 id 를 **그대로** 보낸다."""
+        old = "261105-120000_role:lead_000003"
+        st, r = self.srv.post(letter(id=old), token=tok("role:lead"))     # 옛 클라이언트가 올림
+        self.assertEqual((st, r["id"]), (201, old))
+        p = self.write_letter("옛편지.md", {"from": "role:lead", "to": "role:coordinator", "id": old})
+        r = self.client("board_send", str(p), token=tok("role:lead"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("중복", r.stdout)
+        self.assertIn("id: " + old, p.read_text(encoding="utf-8"))           # 파일 id 그대로
+        self.assertEqual(sum(1 for x in self.unread("role:coordinator") if x["id"] in (old, old.replace(":", "__"))), 1)
+        # URL 왕복: %3A 로 읽기·ack, export 파일명은 Windows 안전(`__`), frontmatter id 는 원래 값
+        st, l = self.srv.call("GET", "/v0/letters/" + urllib.parse.quote(old, safe=""), token=tok("role:coordinator"))
+        self.assertEqual((st, l["id"]), (200, old))
+        p = self.client("board_inbox", "role:coordinator", "--ack", old, token=tok("role:coordinator"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        st, r = self.srv.call("GET", "/v0/export?limit=500", token=ADMIN)
+        item = [x for x in r["letters"] if x["id"] == old][0]
+        self.assertEqual(item["filename"], old.replace(":", "__") + ".md")
+        self.assertIn("\nid: %s\n" % old, item["markdown"])
+
+    def test_client_ids_roundtrip_in_url(self):
+        st, r = self.srv.post(letter(), token=tok("role:lead"))
+        lid = r["id"]
+        st, l = self.srv.call("GET", "/v0/letters/" + urllib.parse.quote(lid), token=tok("role:coordinator"))
+        self.assertEqual((st, l["id"]), (200, lid))
+        p = self.client("board_inbox", "role:coordinator", "--show", lid, "--ack", lid, token=tok("role:coordinator"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn(lid, [x["id"] for x in self.unread("role:coordinator", tok("role:coordinator"))])
+
+
+# ── 5. 토큰 오류 ─────────────────────────────────────────────────────────
+class TokenErrors(Base):
+    def test_raw(self):
+        self.assertEqual(self.srv.call("GET", "/v0/boards/role__coordinator/letters")[0], 401)
+        st, r = self.srv.call("GET", "/v0/boards/role__coordinator/letters", token="wrong-token")
+        self.assertEqual((st, r["error"]), (401, "unauthorized"))
+        st, r = self.srv.call("GET", "/v0/boards/role__coordinator/letters", token=tok("role:lead"))
+        self.assertEqual((st, r["error"]), (403, "forbidden"))
+        st, r = self.srv.post(letter(**{"from": "role:coordinator"}), token=tok("role:lead"))
+        self.assertEqual(st, 403)
+        self.assertEqual(self.srv.call("GET", "/v0/health")[0], 200)   # health 만 토큰 없이
+
+    def test_watch_exits_2(self):
+        for t, word in (("틀린토큰", "401"), (tok("role:lead"), "403")):
+            p = self.client("board_watch", "role:coordinator", "--interval", "0.2", token=t, timeout=20)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn(word, p.stderr)
+
+    def test_inbox_and_send_exit_2(self):
+        p = self.client("board_inbox", "role:coordinator", token="틀린토큰")
+        self.assertEqual(p.returncode, 2)
+        f = self.write_letter("x.md", {"from": "role:coordinator", "to": "role:lead"})
+        p = self.client("board_send", str(f), token=tok("role:lead"))
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("403", p.stderr)
+
+    def test_no_token(self):
+        p = self.client("board_watch", "role:coordinator", "--once")
+        self.assertEqual(p.returncode, 2)
+
+    def test_server_down_is_not_token_error(self):
+        p = run_client("board_inbox", "role:coordinator", server="http://127.0.0.1:9", token="x",
+                       home=self.home)
+        self.assertEqual(p.returncode, 3)                     # 불통 = 3 (폴백), 토큰 오류 아님
+
+
+# ── 6. 장기 폴링 ──────────────────────────────────────────────────────────
+class LongPoll(Base):
+    def test_wait_returns_on_new_letter(self):
+        st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters", token=tok("proj:client-tools"))
+        cur = r["next_cursor"]
+        import threading
+        threading.Timer(1.0, lambda: self.srv.post(letter(subject="깨워", to=["proj:client-tools"]))).start()
+        t0 = time.monotonic()
+        st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters?wait=10&since=" + cur,
+                              token=tok("proj:client-tools"))
+        dt = time.monotonic() - t0
+        self.assertEqual(st, 200)
+        self.assertEqual([l["subject"] for l in r["letters"]], ["깨워"])
+        self.assertGreater(dt, 0.8)
+        self.assertLess(dt, 5)
+
+    def test_wait_ignores_other_boards_then_times_out(self):
+        st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters", token=tok("proj:client-tools"))
+        cur = r["next_cursor"]
+        import threading
+        threading.Timer(0.5, lambda: self.srv.post(letter(to=["role:coordinator"]))).start()   # 남의 편지
+        t0 = time.monotonic()
+        st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters?wait=2&since=" + cur,
+                              token=tok("proj:client-tools"))
+        self.assertEqual(r["letters"], [])
+        self.assertEqual(r["next_cursor"], cur)
+        self.assertGreater(time.monotonic() - t0, 1.8)
+
+    def test_watch_wakes_fast_with_long_poll(self):
+        """간격 60초라도 장기 폴링이면 몇 초 안에 깬다 = 장기 폴링이 실제로 쓰인다."""
+        w = spawn_client("board_watch", "proj:client-tools", "--baseline", "--interval", "60",
+                         "--wait", "20", server=self.srv.url, token=tok("proj:client-tools"),
+                         home=self.home)
+        try:
+            time.sleep(1.5)                                     # 기준 잡고 장기 폴링에 들어갈 시간
+            t0 = time.monotonic()
+            st, r = self.srv.post(letter(subject="장기 폴링 깨움", to=["proj:client-tools"], impact="high"))
+            out, err = w.communicate(timeout=15)
+            dt = time.monotonic() - t0
+        finally:
+            if w.poll() is None:
+                w.kill()
+        self.assertEqual(w.returncode, 0, err)
+        self.assertIn("장기 폴링 깨움", out)
+        self.assertIn(r["id"], out)
+        self.assertLess(dt, 5)
+
+
+# ── 7. 깨움·재장전·ack 흐름 ─────────────────────────────────────────────────
+class WatchFlow(Base):
+    def test_wake_rearm_no_duplicate_then_ack(self):
+        st, r = self.srv.post(letter(subject="흐름", to=["role:lead"], **{"from": "role:coordinator"}),
+                              token=tok("role:coordinator"))
+        lid = r["id"]
+        p = self.client("board_watch", "role:lead", "--interval", "0.2", "--wait", "1",
+                        token=tok("role:lead"), timeout=20)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(lid, p.stdout)                           # 첫 실행: 남은 안 읽은 편지 회수
+        self.assertIn("재장전", p.stdout)
+        p = self.client("board_watch", "role:lead", "--once", token=tok("role:lead"))
+        self.assertIn("새 편지 없음", p.stdout)                 # 재장전해도 같은 편지로 안 깬다
+        p = self.client("board_inbox", "role:lead", "--json", token=tok("role:lead"))
+        self.assertIn(lid, [l["id"] for l in json.loads(p.stdout)])   # ack 전이라 열려 있다
+        p = self.client("board_inbox", "role:lead", "--ack-all", token=tok("role:lead"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.unread("role:lead", tok("role:lead")), [])
+        st, l = self.srv.call("GET", "/v0/letters/" + lid, token=ADMIN)
+        self.assertEqual([a["board"] for a in l["acks"]], ["role:lead"])
+
+    def test_own_broadcast_does_not_wake(self):
+        self.srv.post(letter(to=["all"], subject="방송", **{"from": "role:coordinator"}), token=tok("role:coordinator"))
+        p = self.client("board_watch", "role:coordinator", "--once", token=tok("role:coordinator"))
+        self.assertNotIn("방송", p.stdout)
+        st, r = self.srv.call("GET", "/v0/boards/proj__client-tools/letters?state=unread",
+                              token=tok("proj:client-tools"))
+        self.assertIn("방송", [l["subject"] for l in r["letters"]])
+        self.assertEqual([l["why"] for l in r["letters"] if l["subject"] == "방송"], [["all"]])
+
+    def test_export_same_id(self):
+        p = self.write_letter("사본.md", {"type": "handoff", "from": "role:coordinator", "to": "role:lead",
+                                          "status": "open", "impact": "low"})
+        r = self.client("board_send", str(p), token=tok("role:coordinator"))   # meta 기본 전송
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lid = re.search(r"(?m)^id: (\S+)$", p.read_text(encoding="utf-8")).group(1)
+        st, md = None, None
+        st, r = self.srv.call("GET", "/v0/export?limit=500", token=ADMIN)
+        item = [x for x in r["letters"] if x["id"] == lid][0]
+        self.assertEqual(item["filename"], lid + ".md")
+        self.assertIn("\nid: %s\n" % lid, item["markdown"])
+        self.assertIn("type: handoff", item["markdown"])
+
+
+if __name__ == "__main__":
+    unittest.main()

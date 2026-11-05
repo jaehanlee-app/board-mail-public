@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""board-mail 클라이언트 공통 — 설정·토큰·HTTP·frontmatter (WP2, 세션 B).
+
+표준 라이브러리만 쓴다. Python 3.8+ (macOS 기본 python3 포함).
+
+설정 찾는 순서 (앞이 이긴다):
+  서버 주소  : --server  >  $BOARD_URL  >  <설정폴더>/server  >  http://127.0.0.1:8787
+  토큰       : --token   >  $BOARD_TOKEN · $BOARD_MAIL_TOKEN(서버 README 이름)  >  <설정폴더>/tokens/<주소__>  >  <설정폴더>/token
+  설정폴더   : $BOARD_MAIL_HOME  >  $XDG_CONFIG_HOME/board-mail  >  ~/.config/board-mail
+  상태(커서) : <설정폴더>/state/<주소__>.json
+
+토큰 하나 = 게시판 하나(API.md v0). 한 기기에 세션 여럿이면 `tokens/role__coordinator` 처럼
+주소별 파일을 두고, 한 세션뿐이면 `token` 하나로 충분하다. 토큰은 편지 본문·로그에 찍지 않는다.
+"""
+import datetime
+import json
+import os
+import random
+import re
+import socket
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_SERVER = "http://127.0.0.1:8787"
+API = "/v0"
+TIMEOUT = 10
+PAGE = 500                # 서버 limit 최대(API.md v0 상세)
+KST = datetime.timezone(datetime.timedelta(hours=9), "Asia/Seoul")
+
+
+# ── 설정 ───────────────────────────────────────────────────────────────────
+def config_dir():
+    if os.environ.get("BOARD_MAIL_HOME"):
+        return os.environ["BOARD_MAIL_HOME"]
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "board-mail")
+
+
+def url_addr(addr):
+    """URL·파일명용 주소: `role:coordinator` → `role__coordinator` (API.md v0)."""
+    return addr.replace(":", "__")
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def server_url(cli=None):
+    url = cli or os.environ.get("BOARD_URL") or _read(os.path.join(config_dir(), "server")) or DEFAULT_SERVER
+    return url.rstrip("/")
+
+
+def token_for(addr=None, cli=None):
+    if cli:
+        return cli
+    for k in ("BOARD_TOKEN", "BOARD_MAIL_TOKEN"):
+        if os.environ.get(k):
+            return os.environ[k].strip()
+    if addr:
+        t = _read(os.path.join(config_dir(), "tokens", url_addr(addr)))
+        if t:
+            return t
+    return _read(os.path.join(config_dir(), "token"))
+
+
+def state_path(addr):
+    return os.path.join(config_dir(), "state", url_addr(addr) + ".json")
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    """원자적 저장 — 쓰다 죽어도 이전 상태가 남는다."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 동시에 써도 임시 파일이 안 겹친다
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def utf8_stdio():
+    """Windows(cp949) 콘솔·파이프에서 이모지·한글 출력이 죽지 않게 UTF-8 로 맞춘다."""
+    import sys
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", "") or "").lower().replace("-", "")
+        if hasattr(s, "reconfigure") and enc != "utf8":
+            try:
+                s.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
+# ── HTTP ───────────────────────────────────────────────────────────────────
+class Unreachable(Exception):
+    """서버에 닿지 못함(접속 거부·시간 초과·5xx) — 폴백 대상."""
+
+
+class ApiError(Exception):
+    """서버가 답했지만 거절(4xx) — 폴백 대상 아님(설정 문제)."""
+
+    def __init__(self, status, body):
+        super().__init__(f"HTTP {status}: {body[:300]}")
+        self.status = status
+        self.body = body
+
+
+class Client:
+    def __init__(self, server=None, token=None, timeout=TIMEOUT):
+        self.server = server_url(server)
+        self.token = token
+        self.timeout = timeout
+
+    def request(self, method, path, body=None, query=None, timeout=None):
+        url = self.server + API + path
+        if query:
+            q = {k: v for k, v in query.items() if v not in (None, "")}
+            if q:
+                url += "?" + urllib.parse.urlencode(q)
+        data = None
+        headers = {"Accept": "application/json", "User-Agent": "board-mail-client/0"}
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        if self.token:
+            if not self.token.isascii():
+                # HTTP 헤더에 못 싣는다(잘못 붙여 넣은 토큰) — 죽지 말고 401 과 같이 다룬다(폴백 아님)
+                raise ApiError(401, '{"error": "unauthorized", "message": "토큰에 ASCII 아닌 문자가 있다"}')
+            headers["Authorization"] = "Bearer " + self.token
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")
+            if e.code >= 500:
+                raise Unreachable(f"HTTP {e.code}: {text[:200]}")
+            raise ApiError(e.code, text)
+        except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
+            raise Unreachable(str(getattr(e, "reason", e)))
+        if not raw.strip():
+            return {}
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise Unreachable("JSON 아닌 응답: " + raw[:200])
+
+    # API.md v0 ------------------------------------------------------------
+    def health(self):
+        return self.request("GET", "/health")
+
+    def letters_page(self, addr, since=None, state="unread", limit=None, wait=None):
+        """한 쪽 → (편지 목록, next_cursor, has_more). has_more 를 안 주는 서버면 None."""
+        q = {"since": since, "state": state, "limit": limit}
+        if wait:
+            wait = max(1, int(round(wait)))         # 서버는 정수 초만 받는다(최대 30)
+            q["wait"] = str(wait)
+        r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters", query=q,
+                         timeout=(self.timeout + wait) if wait else None)
+        if not isinstance(r, dict):
+            return letter_list(r), None, None
+        return letter_list(r), r.get("next_cursor"), r.get("has_more")
+
+    def letters(self, addr, since=None, state="unread"):
+        """한 쪽 → (편지 목록, next_cursor)."""
+        batch, nxt, _ = self.letters_page(addr, since, state)
+        return batch, nxt
+
+    def all_letters(self, addr, since=None, state="unread", wait=None, limit=PAGE, max_pages=1000):
+        """next_cursor 를 따라 끝까지 → (편지 목록, 마지막 커서). wait 는 첫 쪽에만(긴 폴링)."""
+        out, cur = [], since
+        for i in range(max_pages):
+            batch, nxt, more = self.letters_page(addr, since=cur, state=state, limit=limit,
+                                                 wait=wait if i == 0 else None)
+            out.extend(batch)
+            done = (not batch or not nxt or nxt == cur) if more is None else not more
+            cur = nxt or cur
+            if done or not batch:
+                break
+        return out, cur
+
+    def letter(self, lid):
+        return self.request("GET", f"/letters/{urllib.parse.quote(lid)}")
+
+    def ack(self, lid):
+        return self.request("POST", f"/letters/{urllib.parse.quote(lid)}/ack", body={})
+
+    def post(self, letter):
+        return self.request("POST", "/letters", body=letter)
+
+
+def letter_list(r):
+    """응답 모양에 너그럽게: `{letters:[..]}` · `{items:[..]}` · `[..]`."""
+    if isinstance(r, list):
+        return r
+    if isinstance(r, dict):
+        for k in ("letters", "items", "data"):
+            if isinstance(r.get(k), list):
+                return r[k]
+    return []
+
+
+# ── 같은 기기 초인종 ───────────────────────────────────────────────────────────
+# 현행 같은 기기 초인종 문구 `확인하라 — <파일명>` 을 파일로 건넨다.
+#   감시(board_watch)가 뜨면 <설정폴더>/bell/<주소__>/ 를 만든다 = 「이 기기에서 이 주소를 감시 중」.
+#   board_send 는 받는 주소의 bell 폴더가 이 기기에 있으면 `<id>.ring` 에 그 문구를 쓴다.
+#   감시는 초인종을 보면 서버를 바로 확인하고, 서버에 없으면(폴백·서버 불통) 초인종 문구로 깨운다.
+BELL_TEXT = "확인하라 — {name}"
+BELL_LINE = re.compile(r"확인하라\s*[—-]+\s*(\S+)")
+
+
+def bell_dir(addr):
+    return os.path.join(config_dir(), "bell", url_addr(addr))
+
+
+def bell_boards():
+    root = os.path.join(config_dir(), "bell")
+    try:
+        return [n.replace("__", ":", 1) for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
+    except OSError:
+        return []
+
+
+def ring(addr, name, key=None):
+    """addr 의 이 기기 초인종을 누른다. 감시 폴더가 없으면 False."""
+    d = bell_dir(addr)
+    if not os.path.isdir(d):
+        return False
+    key = re.sub(r"[^A-Za-z0-9_.-]", "_", key or name)
+    tmp = os.path.join(d, "." + key + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(BELL_TEXT.format(name=name) + "\n")
+    os.replace(tmp, os.path.join(d, key + ".ring"))
+    return True
+
+
+def take_bells(addr):
+    """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
+    d = bell_dir(addr)
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".ring"))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(d, n)
+        text = _read(p)
+        try:
+            os.remove(p)
+        except OSError:
+            continue                         # 다른 감시가 먼저 가져갔다
+        found = BELL_LINE.findall(text)
+        out.extend(found or [n[:-5]])
+    return out
+
+
+# ── 지연 계측 ─────────────────────────────────────────────────────────────────
+def parse_time(s):
+    if not s:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=KST)
+
+
+def latency_ms(created_at, now=None):
+    t = parse_time(created_at)
+    if t is None:
+        return None
+    now = now or datetime.datetime.now(KST)
+    return int(round((now - t).total_seconds() * 1000))
+
+
+def latency_log_path():
+    return os.path.join(config_dir(), "latency.jsonl")
+
+
+def append_jsonl(path, rows):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+# ── 편지 ───────────────────────────────────────────────────────────────────
+def new_letter_id(sender, now=None):
+    """`YYMMDD-HHMMSS_<from>_<6자리 난수>` (Asia/Seoul). id 에 `:` 금지라 from 은 `role__coordinator` 꼴(서버와 같다)."""
+    now = now or datetime.datetime.now(KST)
+    return f"{now:%y%m%d-%H%M%S}_{url_addr(sender)}_{random.SystemRandom().randrange(10**6):06d}"
+
+
+def as_list(v):
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return [str(x).strip() for x in v if str(x).strip()]
+    v = str(v).strip().strip("[]")
+    return [s.strip().strip("'\"") for s in re.split(r"[,\s]+", v) if s.strip().strip("'\"")]
+
+
+def summary_line(l, width=60):
+    subj = (l.get("subject") or "").strip() or first_heading(l.get("body_md", "")) or "(제목 없음)"
+    if len(subj) > width:
+        subj = subj[: width - 1] + "…"
+    imp = l.get("impact") or "?"
+    mark = "🔴" if imp == "high" else "  "
+    return f"{mark} {imp:<6} {l.get('from', '?'):<24} {subj}  [{l.get('id', '?')}]"
+
+
+FM = re.compile(r"\A﻿?---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+
+
+def parse_frontmatter(text):
+    """간이 YAML: `k: v` 한 줄씩, `[a, b]` 목록, 따옴표 벗김. → (dict, 본문)."""
+    m = FM.match(text)
+    if not m:
+        return {}, text
+    d = {}
+    for line in m.group(1).splitlines():
+        if not line.strip() or line.lstrip().startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        v = v.strip()
+        if v.startswith("[") and v.endswith("]"):
+            d[k.strip()] = as_list(v)
+        else:
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            d[k.strip()] = v
+    return d, text[m.end():]
+
+
+def first_heading(body):
+    for line in (body or "").splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return ""

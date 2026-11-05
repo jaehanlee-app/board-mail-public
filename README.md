@@ -11,4 +11,13 @@
 - `client/` — WP2 감시·재장전·inbox 연동 (세션 B)
 - `web/` — WP3 폰 웹(PWA) (세션 C)
 - `tests/e2e/` — 공통 측정(지연·누락 0·중복 0·재시작 복구)·폴백 (세션 D)
-- `API.md` — 세션 A가 먼저 쓰고 모두가 따르는 계약
+- `tests/contract/` — 통합 계약 시험: 실제 서버 × 클라이언트 × 폰 웹 (세션 F)
+- `tools/resync.sh` — 세 작업 브랜치를 `integration`에 다시 합치고 시험 전부를 돌린다 (세션 F)
+- `API.md` — 계약 **v1**(경로는 `/v0/`). 맨 위 v0→v1 변경점 표. 바꾸면 이 파일과 표를 고친다
+
+## 시험 한 번에
+```bash
+python3 -m unittest discover -s server/tests -t .
+python3 -m unittest discover -s client/tests -t .
+python3 -m unittest discover -s tests/contract -t .
+```
