@@ -52,7 +52,7 @@
 - 오류는 `{"error": "<코드>", "message": "<사람용 설명>"}`.
   `400 bad_request|bad_json|bad_address|bad_id`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 id_conflict`, `413 too_large`.
 - CORS 허용(`*`), `OPTIONS` 응답. `/v0/health` 만 토큰 없이 된다.
-- **커서**: 서버가 편지에 매기는 단조 증가 정수 `seq` 를 **문자열**로 준 것. 처음엔 `since` 를 비우거나 `0`. `since` 보다 큰 것만 오래된 순으로 준다. 비어 있으면 `next_cursor` 는 받은 `since` 그대로.
+- **커서**: 서버가 편지에 매기는 단조 증가 정수 `seq` 를 **문자열**로 준 것. **연속은 아니다**(빈 번호가 생길 수 있다 — 같은 값과 비교하지 말고 크기만 본다). 처음엔 `since` 를 비우거나 `0`. `since` 보다 큰 것만 오래된 순으로 준다. 비어 있으면 `next_cursor` 는 받은 `since` 그대로.
 - **쪽 크기**: `limit` (기본 100, 최대 500). 응답 `has_more: true` 면 `next_cursor` 로 이어 받는다.
 
 ### 주소

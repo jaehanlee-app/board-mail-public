@@ -197,7 +197,9 @@ class RealServerTest(Base):
         code, out, _ = call(board_watch.main, [OTHER])
         self.assertIn("새 편지 1000통", out)
         self.assertLess(time.monotonic() - t0, 15)
-        self.assertEqual(bc.load_json(bc.state_path(OTHER), {})["cursor"], "1000")
+        # 커서는 단조 증가일 뿐 연속은 아니다 — 같은 초에 서버가 만든 id 가 겹치면 재시도하며 seq 하나를 건너뛴다
+        # (SQLite AUTOINCREMENT). 그래서 「1000」이 아니라 서버가 아는 마지막 커서와 같아야 한다(통합 F).
+        self.assertEqual(bc.load_json(bc.state_path(OTHER), {})["cursor"], self.srv.admin("GET", "/health")["cursor"])
         code, out, _ = call(board_inbox.main, [OTHER])
         self.assertIn("열린 핸드오프 1000통", out)
         call(board_inbox.main, [OTHER, "--ack-all"])
