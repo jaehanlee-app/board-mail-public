@@ -6,17 +6,25 @@
 ack 는 「읽었다」 표시이자 지연 측정의 끝점이다 — 편지를 **실제로 읽은 뒤** 찍어라.
 
 쓰는 법:
-    python3 client/board_inbox.py role:coordinator                 # 열린 편지 목록
+    python3 client/board_inbox.py role:coordinator                 # 열린 편지 목록 (inbox.py 꼴)
+    python3 client/board_inbox.py role:coordinator --direct -l     # 치워야 할 것만, 제목까지
     python3 client/board_inbox.py role:coordinator --show <id>     # 한 통 읽기(본문)
     python3 client/board_inbox.py role:coordinator --read          # 열린 편지 전부 본문까지 출력
     python3 client/board_inbox.py role:coordinator --ack <id> [<id> ...]
     python3 client/board_inbox.py role:coordinator --read --ack-all   # 전부 읽고 전부 확인
     python3 client/board_inbox.py role:coordinator --json          # 기계용
-종료 코드: 0=열린 high 없음  1=열린 high 있음(먼저 처리하라)  2=설정 오류  3=서버 불통
+출력 꼴은 현행 `inbox.py` 와 같다(머리줄·` 🟠   0일  high   [to              ] <id>.md`·묵은 high 경보).
+    파일명 자리는 `<id>.md` — 서버 export 의 볼트 사본 이름이라 inbox_watch.py 의 파일명 규칙에도 걸린다.
+    보낸 이·제목은 -l. 👁 확인(ack)한 편지는 서버가 빼 준다.
+
+종료 코드: 0=묵은 high 없음  1=--days 넘은 high 있음(먼저 처리하라)  2=설정 오류  3=서버 불통
+    (inbox.py 와 같은 뜻)
 """
 import argparse
+import datetime
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -37,6 +45,95 @@ def show(l):
     print()
 
 
+# ── inbox.py 와 같은 꼴 ───────────────────────────────────────────────────────
+WHY = {"to": "to", "cc": "cc", "all": "방송"}     # 서버 갈래 → inbox.py 갈래 이름
+
+
+def why_of(l, addr):
+    """inbox.py visible() 의 갈래 이름. 서버가 준 why(to/cc/all)에 program 을 더한다."""
+    why = [WHY.get(w, w) for w in (l.get("why") or [])]
+    if not why:                                   # why 를 안 주는 서버면 직접 계산
+        stem = addr.split(":", 1)[-1]
+        to, cc = bc.as_list(l.get("to")), bc.as_list(l.get("cc"))
+        if addr in to or stem in to:
+            why.append("to")
+        if "all" in to:
+            why.append("방송")
+        if addr in cc or stem in cc:
+            why.append("cc")
+    stem = addr.split(":", 1)[-1]
+    if stem and (l.get("for_program") or "").strip() == stem:
+        why.append("program")
+    return why
+
+
+def direct_why(l, addr):
+    """inbox.py --direct: to · 담당 · 전원 중지 방송만. 남 앞 편지의 program 은 분류일 뿐."""
+    why = why_of(l, addr)
+    strong = [w for w in why if w == "to"]
+    meta = l.get("meta") or {}
+    if "방송" in why and str(meta.get("stop", "")).strip().lower() == "true":
+        strong.append("중지")
+    assignee = bc.as_list(meta.get("assignee"))
+    if addr in assignee or addr.split(":", 1)[-1] in assignee:
+        strong.append("assignee")
+    if "program" in why and "to" in why:
+        strong.append("program")
+    return sorted(strong)
+
+
+def age_days(l, today=None):
+    """inbox.py 와 같이 frontmatter `created: YYMMDD` 를 먼저, 없으면 서버 created_at."""
+    today = today or datetime.datetime.now(bc.KST).date()
+    created = str((l.get("meta") or {}).get("created", "")).strip()
+    if re.fullmatch(r"\d{6}", created):
+        try:
+            return (today - datetime.date(2000 + int(created[:2]), int(created[2:4]), int(created[4:]))).days
+        except ValueError:
+            pass
+    t = bc.parse_time(l.get("created_at"))
+    if t is None:
+        return ""
+    return (today - t.astimezone(bc.KST).date()).days
+
+
+def is_open(l):
+    """볼트 편지를 옮긴 것(meta.status 있음)은 inbox.py 처럼 status: open 만. 게시판 편지는 늘 열림."""
+    st = (l.get("meta") or {}).get("status")
+    return st is None or str(st).strip() == "open"
+
+
+def is_stale(l, days):
+    age = age_days(l)
+    return l.get("impact") == "high" and isinstance(age, int) and age >= days
+
+
+def print_rows(a, rows, hidden):
+    """reference/inbox.py main() 과 같은 줄 꼴. 파일명 자리에 `<id>.md`(볼트 사본 이름)."""
+    out = []
+    for l, why in rows:
+        age = age_days(l)
+        imp = l.get("impact") or "?"
+        hot = is_stale(l, a.days)
+        out.append((hot, age if age != "" else 999, imp, "+".join(why), f"{l.get('id')}.md", l))
+    out.sort(key=lambda r: (not r[0], -r[1]))
+    stale = sum(r[0] for r in out)
+    print(f"📬 {a.addr} 앞 열린 핸드오프 {len(out)}통"
+          + (f"  ·  🔴 {a.days}일 넘은 high {stale}통" if stale else "  ·  🟢 묵은 high 없음"))
+    if hidden:
+        print(f"   ({'방송·cc·남 앞 편지·내가 보낸 편지·👁 확인한 편지' if a.direct else '내가 보냈거나 👁 확인한 편지'} {hidden}통은 뺐다)")
+    for hot, age, imp, why, name, l in out:
+        mark = "🔴" if hot else ("  " if imp != "high" else "🟠")
+        print(f" {mark} {str(age)+'일':>5}  {imp:<6} [{why:<16}] {name}")
+        if a.long:
+            print(f"          ↳ {l.get('from', '?')} · {l.get('subject') or bc.first_heading(l.get('body_md', ''))}")
+        if a.read:
+            show(l)
+    if stale:
+        print(f"\n🔴 **위 {stale}통을 먼저 처리하라** — 지금 하는 일보다 먼저다.")
+    return stale
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="게시판 편지함 — 열린 편지 목록·읽기·수신 확인")
     ap.add_argument("addr", help="내 주소, 예: role:coordinator")
@@ -47,6 +144,9 @@ def main(argv=None):
     ap.add_argument("--ack", nargs="+", metavar="ID", help="수신 확인할 편지 id")
     ap.add_argument("--ack-all", action="store_true", help="목록의 열린 편지 전부 수신 확인")
     ap.add_argument("--json", action="store_true", help="JSON 으로 출력")
+    ap.add_argument("--direct", action="store_true", help="inbox.py --direct 와 같이 치워야 할 편지만(to·담당·중지 방송)")
+    ap.add_argument("--days", type=int, default=3, help="high 가 이만큼 묵으면 🔴 (inbox.py 와 같다), 기본 3")
+    ap.add_argument("-l", "--long", action="store_true", help="줄마다 보낸 이·제목을 덧붙인다")
     a = ap.parse_args(argv)
     bc.utf8_stdio()
 
@@ -70,23 +170,28 @@ def main(argv=None):
             return 0
 
         letters, _ = c.all_letters(a.addr, state="unread")
-        letters = [l for l in letters if l.get("from") != a.addr or a.addr in bc.as_list(l.get("to"))]
+        letters = [l for l in letters if l.get("from") != a.addr
+                   or a.addr in bc.as_list(l.get("to")) + bc.as_list(l.get("cc"))]
+        rows, hidden = [], 0
+        for l in letters:
+            if not is_open(l):
+                continue
+            why = (direct_why if a.direct else why_of)(l, a.addr)
+            if not why:
+                hidden += 1
+                continue
+            rows.append((l, why))
         if a.json:
-            print(json.dumps(letters, ensure_ascii=False, indent=1))
+            print(json.dumps([l for l, _ in rows], ensure_ascii=False, indent=1))
+            stale = sum(1 for l, _ in rows if is_stale(l, a.days))
         else:
-            high = sum(1 for l in letters if l.get("impact") == "high")
-            print(f"📬 {a.addr} 앞 열린 편지 {len(letters)}통"
-                  + (f"  ·  🔴 high {high}통" if high else "  ·  🟢 high 없음"))
-            for l in letters:
-                print(" " + bc.summary_line(l))
-                if a.read:
-                    show(l)
+            stale = print_rows(a, rows, hidden)
         if a.ack_all:
-            for l in letters:
+            for l, _ in rows:
                 c.ack(l["id"])
-            print(f"👁 {len(letters)}통 수신 확인", file=sys.stderr if a.json else sys.stdout)
+            print(f"👁 {len(rows)}통 수신 확인", file=sys.stderr if a.json else sys.stdout)
             return 0
-        return 1 if any(l.get("impact") == "high" for l in letters) else 0
+        return 1 if stale else 0
     except bc.Unreachable as e:
         print(f"⚠️ 서버 불통: {e}\n   폴백: 현행 inbox.py {a.addr} 로 볼트 편지를 보라", file=sys.stderr)
         return 3

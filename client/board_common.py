@@ -19,6 +19,7 @@ import os
 import random
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -84,7 +85,7 @@ def load_json(path, default):
 def save_json(path, data):
     """원자적 저장 — 쓰다 죽어도 이전 상태가 남는다."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 동시에 써도 임시 파일이 안 겹친다
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
@@ -163,7 +164,8 @@ class Client:
         """한 쪽 → (편지 목록, next_cursor, has_more). has_more 를 안 주는 서버면 None."""
         q = {"since": since, "state": state, "limit": limit}
         if wait:
-            q["wait"] = f"{wait:g}"
+            wait = max(1, int(round(wait)))         # 서버는 정수 초만 받는다(최대 30)
+            q["wait"] = str(wait)
         r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters", query=q,
                          timeout=(self.timeout + wait) if wait else None)
         if not isinstance(r, dict):
