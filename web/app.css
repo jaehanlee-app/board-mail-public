@@ -147,6 +147,8 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 16px; }
 .md table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
 .md th, .md td { border-bottom: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; min-width: 5em; }
 .md tr:last-child td { border-bottom: 0; }
+.md td code, .md th code { white-space: nowrap; }
+.row .t code { font-size: 13px; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
 .md th { background: var(--code-bg); font-weight: 600; }
 .md th + th, .md td + td { border-left: 1px solid var(--line); }
 

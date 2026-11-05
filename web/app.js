@@ -78,6 +78,13 @@
     var r = new Uint32Array(1); crypto.getRandomValues(r);
     return p.year + p.month + p.day + '-' + p.hour + p.minute + p.second + '_' + slug(from) + '_' + String(r[0] % 1000000).padStart(6, '0');
   }
+  // 목록 미리보기 한 줄: 머리줄·표 구분줄·서식 기호를 뺀 본문 앞부분
+  function previewText(l) {
+    return MD.stripFrontmatter(String(l.body_md || '')).split('\n')
+      .filter(function (x) { return x.trim() && !/^\s*(#|\|?\s*:?-{2,}|```|~~~|---)/.test(x) && x.trim() !== '# ' + l.subject; })
+      .join(' ').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, function (_, t, a) { return a || t; })
+      .replace(/[*`>|]+|^\s*[-+]\s/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+  }
   function isReadField(l) {
     return !!(l.acked || l.acked_at || l.read === true || l.read_at || l.state === 'read' || l.state === 'acked');
   }
@@ -389,7 +396,7 @@
           // 목록에는 본문을 다 담지 않는다(저장 용량)
           byId[l.id] = { id: l.id, from: l.from, to: l.to, cc: l.cc, subject: l.subject, impact: l.impact,
             created_at: l.created_at, unread: !!unread[l.id],
-            preview: String(l.body_md || '').replace(/^---[\s\S]*?---\s*/, '').replace(/[#>*`|_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) };
+            preview: previewText(l) };
         });
         return Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) {
           var da = letterDate(a), db = letterDate(b);
@@ -412,7 +419,7 @@
           (shown.length ? '<ul class="list">' + shown.map(function (l) {
             return '<li><a class="row ' + (l.unread ? 'unread' : 'read') + '" href="#/l/' + encodeURIComponent(l.id) + '?b=' + encodeURIComponent(addr) + '">' +
               '<span class="dot"></span><div class="main">' +
-              '<div class="t">' + esc(l.subject) + '</div>' +
+              '<div class="t">' + MD.inline(l.subject) + '</div>' +
               '<div class="s">' + esc(l.from || '') + ' · ' + esc(fmtTime(letterDate(l))) + (l.impact ? ' · ' : '') + impactTag(l.impact) + '</div>' +
               (l.preview ? '<div class="s">' + esc(l.preview) + '</div>' : '') +
               '</div><span class="chev">›</span></a></li>';
@@ -436,7 +443,7 @@
       var read = ackedLocal[id] ? true : (id in unreadKnown ? !unreadKnown[id] : isReadField(l));
       var row = function (k, v) { return v ? '<dt>' + k + '</dt><dd>' + v + '</dd>' : ''; };
       view.innerHTML =
-        '<div class="letter-head"><h2>' + esc(l.subject) + '</h2><dl class="meta">' +
+        '<div class="letter-head"><h2>' + MD.inline(l.subject) + '</h2><dl class="meta">' +
         row('보낸이', esc(l.from || '')) +
         row('받는이', esc(l.to.join(', '))) +
         row('참조', esc(l.cc.join(', '))) +
