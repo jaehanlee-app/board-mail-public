@@ -44,6 +44,7 @@ def _int(v, default, name):
 class Handler(BaseHTTPRequestHandler):
     server_version = "board-mail/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True     # 머리·본문을 따로 보내도 keep-alive 에서 40ms 지연이 없게
 
     # --- 응답 도우미 ---------------------------------------------------------
     @property
