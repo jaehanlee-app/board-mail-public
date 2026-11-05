@@ -5,7 +5,8 @@
  * 읽음 두 가지 (서버 규칙: 관리자 ack 는 board "user" 로 기록된다)
  *   - 「안 읽음」  = 내가(user) 아직 ack 안 함  → acks 에 board "user" 없음
  *   - 「미처리」   = 그 게시판(받는 직원)이 아직 ack 안 함 → 게시판 목록 원소의 acked_at == null
- *   게시판 목록 숫자는 「미처리」다(직원이 아직 안 본 편지 — 관전용). 사용자가 폰에서 읽어도 직원 몫은 줄지 않는다.
+ *   게시판 목록 숫자는 「안 읽음」(서버 ⊕ state=unread&reader=user). 「미처리」는 게시판 안에서 거른다.
+ *   사용자가 폰에서 읽어도 직원 몫(미처리)은 줄지 않는다.
  */
 (function () {
   'use strict';
@@ -171,13 +172,14 @@
       });
     },
     // 커서(seq 문자열)·has_more 를 따라 다 모은다. addr 가 null 이면 관리자 전체 목록 ⊕ GET /v0/letters
-    letters: function (addr, state, since) {
+    letters: function (addr, state, since, reader) {
       var all = [], seen = {}, pages = 0;
       var path = addr == null ? '/v0/letters' : '/v0/boards/' + boardPath(addr) + '/letters';
       function page(cursor) {
         var q = ['limit=500'];
         if (cursor) q.push('since=' + encodeURIComponent(cursor));
         if (state) q.push('state=' + state);
+        if (reader) q.push('reader=' + encodeURIComponent(reader));
         return real.req('GET', path + '?' + q.join('&')).then(function (r) {
           var list = pickList(r, ['letters', 'items', 'data']), fresh = 0;
           for (var i = 0; i < list.length; i++) {
@@ -243,7 +245,7 @@
     boards: function () {
       return mock.load().then(function (d) { return mock.delay(d.boards.map(function (a) { return { address: a }; })); });
     },
-    letters: function (addr, state, since) {
+    letters: function (addr, state, since, reader) {
       return mock.all().then(function (ls) {
         var out = [];
         for (var i = +(since || 0); i < ls.length; i++) {
@@ -251,7 +253,7 @@
           if (addr == null) { out.push(l); continue; }
           var why = mock.inBoard(l, addr);
           if (!why) continue;
-          var a = l.acks.filter(function (x) { return x.board === addr; })[0];
+          var a = l.acks.filter(function (x) { return x.board === (reader || addr); })[0];
           if (state === 'unread' && a) continue;
           out.push(Object.assign({}, l, { why: [why], acked_at: a ? a.acked_at : null }));
         }
@@ -454,7 +456,7 @@
   }
 
   // ───────── 화면: 게시판 목록 ─────────
-  var boardQuery = '', boardOnlyPending = false;
+  var boardQuery = '', boardOnlyPending = false; // 「안 읽음 있는 것만」
   function vBoards() {
     setBar({ title: '게시판', refresh: true, settings: true, fab: true });
     var t0 = performance.now();
@@ -475,8 +477,8 @@
       var ob = outbox.list().length;
       var html =
         '<div class="toolbar"><input type="search" id="bq" placeholder="게시판 찾기" value="' + esc(boardQuery) + '" autocapitalize="off" spellcheck="false" aria-label="게시판 찾기">' +
-        '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 미처리만</label></div>' +
-        '<div class="section-h">게시판 ' + bs.length + '곳 · 미처리 모두 ' + total + '통' + (finished < bs.length ? ' (세는 중 ' + finished + '/' + bs.length + ')' : '') +
+        '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 안 읽음 있는 것만</label></div>' +
+        '<div class="section-h">게시판 ' + bs.length + '곳 · 안 읽음 모두 ' + total + '통' + (finished < bs.length ? ' (세는 중 ' + finished + '/' + bs.length + ')' : '') +
         (ob ? ' · 보낼 편지함 ' + ob + '건 대기' : '') + '</div>' +
         '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>';
       if (!list.length) html += '<div class="empty">' + (bs.length ? '맞는 게시판이 없습니다' : '게시판이 없습니다. 설정에서 주소를 넣으세요.') + '</div>';
@@ -491,10 +493,10 @@
     function rowHtml(b) {
       var c = counts[b.address] || {}, n = c.unread;
       var badge = c.error ? '<span class="small muted">오류</span>' : n == null ? '<span class="count zero">…</span>'
-        : '<span class="count' + (n ? '' : ' zero') + '" aria-label="미처리 ' + n + '통">' + n + '</span>';
+        : '<span class="count' + (n ? '' : ' zero') + '" aria-label="안 읽음 ' + n + '통">' + n + '</span>';
       return '<li><a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
         '<div class="main"><div class="t">' + esc(b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') + '</div>' +
-        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 미처리 ' + esc(fmtTime(new Date(c.latest))) + '</div>' : '')) +
+        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(c.latest))) + '</div>' : '')) +
         '</div>' + badge + '<span class="chev">›</span></a></li>';
     }
     var redraw = debounce(draw, 60);
@@ -512,10 +514,11 @@
       draw();
       var need = list.filter(function (b) { return typeof b.unread !== 'number'; });
       return pool(need, 8, function (b) {
-        return api().letters(b.address, 'unread').then(function (ls) {
+        // 내가(user) 안 읽은 것: 서버 ⊕ reader=user. 그걸 모르는 서버여도 acks 로 한 번 더 거른다.
+        return api().letters(b.address, 'unread', null, ME).then(function (ls) {
           var n = 0, latest = null;
           for (var i = 0; i < ls.length; i++) {
-            if (b.address === ME && ackedLocal[ls[i].id]) continue;
+            if (mineRead(ls[i])) continue;
             n++; var d = letterDate(ls[i]); if (d && (!latest || d > latest)) latest = d;
           }
           counts[b.address] = { address: b.address, unread: n, latest: latest ? latest.getTime() : null };
