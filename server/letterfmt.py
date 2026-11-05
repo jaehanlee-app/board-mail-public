@@ -143,6 +143,30 @@ def to_markdown(letter):
     return out
 
 
+def to_markdown_lf(letter):
+    """줄 끝 보조 정보(crlf·crlf_lines·bom)를 빼고 그린 LF 판 — 줄 번호 옮기기용."""
+    meta = dict(letter.get("meta") or {})
+    hint = dict(meta.get(FM_HINT) or {})
+    for k in ("crlf", "crlf_lines", "bom"):
+        hint.pop(k, None)
+    meta[FM_HINT] = hint
+    if not hint:
+        meta.pop(FM_HINT)
+    return to_markdown(dict(letter, meta=meta))
+
+
+def remap_lines(old_text, new_text, idx):
+    """old_text 의 줄 번호 목록을 new_text 의 같은 줄 번호로 옮긴다(바뀐 줄은 자리 그대로)."""
+    import difflib
+    a, b = old_text.split("\n"), new_text.split("\n")
+    mapping = {}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
+            for k in range(i2 - i1):
+                mapping[i1 + k] = j1 + k
+    return sorted(mapping[i] for i in idx if i in mapping)
+
+
 def filename(letter):
     """볼트 사본 파일 이름 제안 — `:` 는 Windows 파일 이름에 못 쓰므로 `__` 로."""
     return letter["id"].replace(":", "__") + ".md"

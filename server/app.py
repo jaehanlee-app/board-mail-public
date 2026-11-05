@@ -207,6 +207,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- 분기 ---------------------------------------------------------------
     def do_OPTIONS(self):
+        self._dispatch("OPTIONS")
+
+    def _options(self):
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -234,9 +237,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             q = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
             parts = [urllib.parse.unquote(p) for p in url.path.split("/") if p]
-            if method in ("POST", "DELETE"):
-                # 본문을 먼저 비워야 keep-alive 연결이 꼬이지 않는다
-                self._raw = self.read_body()
+            # 본문은 메서드와 상관없이 먼저 비운다 — GET 에 본문이 붙어 와도 그 바이트가 다음 요청으로
+            # 읽히지 않게(검토 2: GET + Content-Length 로 응답이 두 개 나갔다)
+            self._raw = self.read_body()
+            if method == "OPTIONS":
+                self._route_name = "options"
+                self._options()
+                return
             handler, args = self._route(method, parts)
             if handler is None:
                 if method == "GET" and self._static(url.path):
@@ -837,12 +844,25 @@ def main(argv=None):
               srv.push.cfg["server"] if srv.push else "꺼짐", a.log_file or "stderr"))
     print(msg, flush=True)
     log.info(msg)
+    import signal
+    import threading
+
+    def on_term(signum, frame):
+        # launchctl stop·kill 은 SIGTERM — 기본 동작(바로 끝)은 DB 연결을 안 닫아 `-shm` 이 남고
+        # 백업 복원이 「쓰는 중」으로 막혔다(세션 G 훈련). 받던 요청을 끝내고 닫는다.
+        log.info("신호 %d — 멈춘다", signum)
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, on_term)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        if srv.push:
+            srv.push.stop()
+        srv.store.close()
+        log.info("멈춤")
     return 0
 
 
