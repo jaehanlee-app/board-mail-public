@@ -4,7 +4,8 @@
 
 frontmatter 에서 읽는 것: from · to · cc · subject · impact · for_program · id
     subject 가 없으면 본문 첫 `# 제목` 줄을 쓴다. body_md 는 frontmatter 뒤 전부.
-    나머지 필드(type·status·needs_review 등)는 --with-meta 일 때만 `meta` 로 보낸다(API v0 밖 필드).
+    나머지 필드(type·status·needs_review 등)는 `meta` 로 보낸다 → 서버 export 가 볼트 원문 + `id:` 로 되살린다.
+    (--no-meta 면 뺀다.)
 
 멱등: frontmatter 에 `id:` 가 없으면 `YYMMDD-HHMMSS_<from>_<6자리>` 를 만들어 **보내기 전에**
     파일 frontmatter 에 적어 둔다. 그래서 재전송해도 같은 id → 서버가 중복으로 무시한다.
@@ -29,7 +30,7 @@ import board_common as bc  # noqa: E402
 KNOWN = {"id", "from", "to", "cc", "subject", "impact", "for_program", "title"}
 
 
-def build(text, with_meta=False):
+def build(text, with_meta=True):
     """마크다운 → (API 본문, frontmatter, 본문). 필수 필드가 없으면 ValueError."""
     fm, body = bc.parse_frontmatter(text)
     if not fm:
@@ -70,13 +71,26 @@ def write_id(path, text, lid):
     os.replace(tmp, path)
 
 
+def ring(a, letter, name):
+    """같은 기기에서 감시 중인 수신자에게 `확인하라 — <name>` 초인종. 방송(all)은 이 기기 감시 전원."""
+    if a.no_ring:
+        return
+    rcpts = letter["to"] + letter["cc"]
+    if "all" in rcpts:
+        rcpts = [b for b in bc.bell_boards() if b != letter["from"]]
+    rung = [r for r in dict.fromkeys(rcpts) if r != letter["from"] and bc.ring(r, name, key=letter["id"])]
+    if rung:
+        print(f"🔔 같은 기기 초인종: {', '.join(rung)}", file=sys.stderr)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="frontmatter 마크다운 편지를 게시판에 올린다")
     ap.add_argument("file", help="편지 .md 경로, - 면 표준입력")
     ap.add_argument("--server")
     ap.add_argument("--token")
     ap.add_argument("--dry-run", action="store_true", help="보내지 않고 JSON 만 출력")
-    ap.add_argument("--with-meta", action="store_true", help="나머지 frontmatter 를 meta 로 함께 보낸다")
+    ap.add_argument("--no-meta", action="store_true", help="나머지 frontmatter 를 meta 로 보내지 않는다")
+    ap.add_argument("--no-ring", action="store_true", help="같은 기기 초인종을 누르지 않는다")
     ap.add_argument("--no-write-id", action="store_true", help="만든 id 를 파일에 적지 않는다")
     a = ap.parse_args(argv)
     bc.utf8_stdio()
@@ -87,7 +101,7 @@ def main(argv=None):
         with open(a.file, encoding="utf-8", newline="") as fh:
             text = fh.read()
     try:
-        letter, fm, _ = build(text, a.with_meta)
+        letter, fm, _ = build(text, not a.no_meta)
     except ValueError as e:
         print(f"❌ 편지 오류: {e}", file=sys.stderr)
         return 2
@@ -111,14 +125,18 @@ def main(argv=None):
     except bc.Unreachable as e:
         print(f"⚠️ 서버 불통: {e}\n   볼트 편지로 보내라(폴백). 같은 id 로 나중에 다시 올려도 중복되지 않는다: {letter['id']}",
               file=sys.stderr)
+        # 같은 기기 수신자에게는 볼트 파일 이름으로 초인종(현행과 같은 문구)
+        name = os.path.basename(a.file) if a.file != "-" else f"{letter['id']}.md"
+        ring(a, letter, name)
         return 1
     except bc.ApiError as e:
-        if e.status == 409:                               # 이미 있음 = 멱등 성공
-            print(f"✅ 이미 올라가 있음 (중복 무시) {letter['id']}")
-            return 0
-        print(f"❌ 서버 거절: {e}", file=sys.stderr)
+        if e.status == 409:
+            print(f"❌ id 충돌(409) — 같은 id 를 다른 from 이 이미 썼다: {letter['id']}", file=sys.stderr)
+        else:
+            print(f"❌ 서버 거절: {e}", file=sys.stderr)
         return 2
     r = r if isinstance(r, dict) else {}
+    ring(a, letter, f"{r.get('id', letter['id'])}.md")
     dup = " (중복 무시)" if r.get("duplicate") else ""
     masked = f" · 비밀 {r['masked_count']}건 가림" if r.get("masked_count") else ""
     print(f"✅ 올림{dup} {r.get('id', letter['id'])} · {r.get('created_at', '')}{masked}")
