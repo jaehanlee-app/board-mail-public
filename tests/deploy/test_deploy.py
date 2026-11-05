@@ -45,12 +45,18 @@ class Deploy(unittest.TestCase):
     def test_install_dry_run_user(self):
         out = self.d / "agents"
         r = subprocess.run([BASH, str(MAC / "install.sh"), "--dry-run", "--out", str(out),
-                            "--export-dir", str(self.d / "vault & 사본"), "--port", "8790"],
+                            "--export-dir", str(self.d / "vault & 사본"), "--import-dir", str(self.d / "handoffs"),
+                            "--port", "8790"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         names = sorted(p.name for p in out.glob("*.plist"))
         self.assertEqual(names, ["com.board-mail.backup.plist", "com.board-mail.export.plist",
-                                 "com.board-mail.logrotate.plist", "com.board-mail.server.plist"])
+                                 "com.board-mail.import.plist", "com.board-mail.logrotate.plist",
+                                 "com.board-mail.server.plist"])
+        imp = plistlib.loads((out / "com.board-mail.import.plist").read_bytes())
+        self.assertEqual(imp["ProgramArguments"][-1], "import")
+        self.assertEqual(imp["StartInterval"], 120)
+        self.assertEqual(imp["EnvironmentVariables"]["BOARD_MAIL_IMPORT_DIR"], str(self.d / "handoffs"))
         srv = plistlib.loads((out / "com.board-mail.server.plist").read_bytes())
         self.assertEqual(srv["Label"], "com.board-mail.server")
         self.assertTrue(srv["KeepAlive"] and srv["RunAtLoad"])

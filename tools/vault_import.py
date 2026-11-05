@@ -51,12 +51,17 @@ def read_text(p):
         return f.read()
 
 
-def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user"):
-    """→ (항목 목록, 건너뛴 목록). 항목: {path, rel, post, info, selfcheck}."""
+def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None):
+    """→ (항목 목록, 건너뛴 목록). 항목: {path, rel, post, info, selfcheck, sig}.
+    unchanged: {rel: [mtime_ns, size]} — 같으면 읽지 않고 건너뛴다(--state)."""
     folder = pathlib.Path(folder)
     items, skipped = [], []
     for p in scan(folder, recursive):
         rel = p.relative_to(folder).as_posix()
+        st = p.stat()
+        sig = [st.st_mtime_ns, st.st_size]
+        if unchanged is not None and unchanged.get(rel) == sig:
+            continue
         try:
             text = read_text(p)
             post, info = vaultfmt.build_post(text, rel, from_prefix, orphan_to)
@@ -75,9 +80,23 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             ok = (r_rel == rel and r_text == text)
         except Exception as e:  # noqa: BLE001 — 보고만
             ok, r_rel = False, str(e)
-        items.append({"path": str(p), "rel": rel, "post": post, "info": info,
+        items.append({"path": str(p), "rel": rel, "post": post, "info": info, "sig": sig,
                       "selfcheck": ok or (info["masked"] > 0 and "masked")})
     return items, skipped
+
+
+def ack_boards(cli, post, pool):
+    """관리자 토큰으로 받는 게시판마다 대신 ack. 수신 게시판이 아니면(403) 건너뛴다."""
+    done = []
+    for bd in vaultfmt.recipients(post, pool):
+        if bd.startswith(("*:", "(")):
+            continue
+        try:
+            cli.req("POST", "/v0/letters/%s/ack" % post["id"], {"board": bd})
+            done.append(bd)
+        except boardhttp.HttpError:
+            pass
+    return done
 
 
 def main(argv=None):
@@ -89,7 +108,11 @@ def main(argv=None):
     ap.add_argument("--status", action="append", help="이 status 만 (여러 번 가능: --status open)")
     ap.add_argument("--from-prefix", default="role", help="접두어 없는 from 에 붙일 것 (기본 role)")
     ap.add_argument("--orphan-to", default="user", help="to·for_program 모두 빈 편지의 받는 곳")
+    ap.add_argument("--ack", choices=["none", "closed", "all"], default="none",
+                    help="이번에 새로 들어간 편지를 받는 게시판들에서 읽음 처리: closed = status 가 open 이 아닌 것만"
+                         " (전환 때 묵은 편지로 깨우지 않기), all = 전부 (장애 중 볼트로 이미 전달된 편지 메우기)")
     ap.add_argument("--dry-run", action="store_true", help="서버에 올리지 않고 배정표만")
+    ap.add_argument("--state", help="파일 상태 기록(JSON) — 지난번과 같은 파일(mtime·크기)은 건너뛴다. 주기 실행용")
     ap.add_argument("--report", help="결과 JSON 파일")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -98,8 +121,12 @@ def main(argv=None):
     if not folder.is_dir():
         print("폴더가 없다: %s" % folder, file=sys.stderr)
         return 2
+    state_path = pathlib.Path(a.state) if a.state else None
+    state = {}
+    if state_path and state_path.is_file():
+        state = json.loads(state_path.read_text(encoding="utf-8")).get("files", {})
     items, skipped = plan(folder, a.recursive, set(a.status) if a.status else None,
-                          a.from_prefix, a.orphan_to)
+                          a.from_prefix, a.orphan_to, state if state_path else None)
 
     cli = None
     known = []
@@ -128,7 +155,8 @@ def main(argv=None):
     seen = {}
     results = []
     counts = {"new": 0, "duplicate": 0, "same_id_in_folder": 0, "error": 0,
-              "skipped": len(skipped), "selfcheck_fail": 0, "masked": 0, "noncanonical": 0}
+              "skipped": len(skipped), "selfcheck_fail": 0, "masked": 0, "noncanonical": 0,
+              "acked": 0}
     boards = {}
     for it in items:
         post, rel = it["post"], it["rel"]
@@ -160,6 +188,10 @@ def main(argv=None):
                 res["result"] = "duplicate" if out.get("duplicate") else "new"
                 res["cursor"] = out.get("cursor")
                 counts[res["result"]] += 1
+                if res["result"] == "new" and a.ack != "none" and (
+                        a.ack == "all" or str(post["meta"].get("status", "open")) != "open"):
+                    res["acked"] = ack_boards(cli, post, pool)
+                    counts["acked"] += len(res["acked"])
             except boardhttp.HttpError as e:
                 res["result"] = "error"
                 res["error"] = e.payload
@@ -176,7 +208,7 @@ def main(argv=None):
                                              "  [계획만]" if a.dry_run else ""))
         print("   새로 %(new)d · 서버 중복 무시 %(duplicate)d · 폴더 안 같은 id %(same_id_in_folder)d"
               " · 오류 %(error)d · 원문 보존 %(noncanonical)d · 마스킹 %(masked)d"
-              " · 자기검증 실패 %(selfcheck_fail)d" % counts)
+              " · 자기검증 실패 %(selfcheck_fail)d · 읽음 처리 %(acked)d" % counts)
         print("   게시판 배정 (to/cc/all):")
         for bd in sorted(boards):
             r = boards[bd]
@@ -189,6 +221,14 @@ def main(argv=None):
                 print("   ❌ %s  %s" % (r["rel"], r.get("error") or "왕복 자기검증 실패"))
         for s in skipped[:20]:
             print("   · 건너뜀 %s (%s)" % (s["rel"], s["why"]))
+    if state_path and not a.dry_run:
+        ok = {r["rel"] for r in results if r.get("result") in ("new", "duplicate", "same_id_in_folder")}
+        for it in items:
+            if it["rel"] in ok:
+                state[it["rel"]] = it["sig"]
+        tmp = state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"files": state}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(state_path)
     if a.report:
         pathlib.Path(a.report).write_text(json.dumps(
             {"counts": counts, "boards": boards, "unknown_boards": unknown,

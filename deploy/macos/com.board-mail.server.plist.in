@@ -24,6 +24,7 @@
     <key>BOARD_MAIL_BACKUP_DIR</key><string>@BACKUPDIR@</string>
     <key>BOARD_MAIL_BACKUP_KEEP</key><string>@BACKUPKEEP@</string>
     <key>BOARD_MAIL_EXPORT_DIR</key><string>@EXPORTDIR@</string>
+    <key>BOARD_MAIL_IMPORT_DIR</key><string>@IMPORTDIR@</string>
     <key>BOARD_MAIL_URL</key><string>@LOCALURL@</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>LANG</key><string>ko_KR.UTF-8</string>

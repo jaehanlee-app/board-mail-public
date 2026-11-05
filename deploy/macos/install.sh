@@ -12,7 +12,8 @@
 #   .server     서버 상시 구동 — RunAtLoad + KeepAlive(죽으면 10초 뒤 재시작)
 #   .backup     매시 정각 DB 온라인 백업 (48개 보관)
 #   .logrotate  매시 30분 로그 회전 (10MB 넘으면, 7개 보관, gzip)
-#   .export     (선택) 볼트 사본 증분 내보내기
+#   .export     (선택 --export-dir) 게시판 → 볼트 사본 증분 내보내기 (5분)
+#   .import     (선택 --import-dir) 볼트 → 게시판 다리, 바뀐 파일만 (2분) — P2 시범·장애 복구
 # 서버 토큰은 plist 에 넣지 않는다. 서버는 DB 의 해시로 토큰을 확인한다.
 set -eu
 
@@ -31,6 +32,8 @@ LOGMAX=10485760
 LOGKEEP=7
 EXPORTDIR=""
 EXPORTEVERY=300
+IMPORTDIR=""
+IMPORTEVERY=120
 SYSTEM=0
 DRY=0
 OUT=""
@@ -53,6 +56,8 @@ while [ $# -gt 0 ]; do
     --log-keep) LOGKEEP="$2"; shift ;;
     --export-dir) EXPORTDIR="$2"; shift ;;
     --export-every) EXPORTEVERY="$2"; shift ;;
+    --import-dir) IMPORTDIR="$2"; shift ;;
+    --import-every) IMPORTEVERY="$2"; shift ;;
     --system) SYSTEM=1 ;;
     --dry-run) DRY=1 ;;
     --out) OUT="$2"; shift ;;
@@ -69,6 +74,7 @@ done
 DB="$DATA/board-mail.sqlite3"
 JOBS="server backup logrotate"
 [ -n "$EXPORTDIR" ] && JOBS="$JOBS export"
+[ -n "$IMPORTDIR" ] && JOBS="$JOBS import"
 
 if [ "$SYSTEM" = 1 ]; then
   DEST="${OUT:-/Library/LaunchDaemons}"
@@ -87,7 +93,7 @@ lctl() {
 
 # --- 내리기 --------------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
-  for j in server backup logrotate export; do
+  for j in server backup logrotate export import; do
     lctl bootout "$DOMAIN/$PREFIX.$j" 2>/dev/null || true
     rm -f "$DEST/$PREFIX.$j.plist"
   done
@@ -127,14 +133,14 @@ chmod +x "$HERE"/*.sh 2>/dev/null || true
 
 render() {   # render <틀> <결과>
   REPO="$REPO" PYTHON_BIN="$PYTHON" DB="$DB" PORT="$PORT" BIND="$BIND" LOGDIR="$LOGDIR" \
-  BACKUPDIR="$BACKUPDIR" BACKUPKEEP="$BACKUPKEEP" EXPORTDIR="$EXPORTDIR" LOCALURL="$LOCALURL" \
+  BACKUPDIR="$BACKUPDIR" BACKUPKEEP="$BACKUPKEEP" EXPORTDIR="$EXPORTDIR" IMPORTDIR="$IMPORTDIR" IMPORTEVERY="$IMPORTEVERY" LOCALURL="$LOCALURL" \
   UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
   "$PYTHON" - "$1" "$2" <<'PYEOF'
 import os, sys
 from xml.sax.saxutils import escape
 src, dst = sys.argv[1], sys.argv[2]
 t = open(src, encoding="utf-8").read()
-keys = ["UHOME", "REPO", "DB", "PORT", "BIND", "LOGDIR", "BACKUPDIR", "BACKUPKEEP", "EXPORTDIR", "LOCALURL",
+keys = ["UHOME", "REPO", "DB", "PORT", "BIND", "LOGDIR", "BACKUPDIR", "BACKUPKEEP", "EXPORTDIR", "IMPORTDIR", "IMPORTEVERY", "LOCALURL",
         "LOGMAX", "LOGKEEP", "EXPORTEVERY", "LABEL_PREFIX"]
 for k in keys:
     t = t.replace("@%s@" % k, escape(os.environ[k]))

@@ -146,6 +146,43 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(rel, "secret.md")
         self.assertEqual(text, secret.replace("bmt_" + "A" * 30, "[MASKED]"))
 
+    def test_5_ack_closed_only_new(self):
+        """--ack closed: 새로 들어간 닫힌 편지만 받는 게시판에서 읽음, 열린 편지는 안 읽음으로 남는다."""
+        d = pathlib.Path(self.tmp.name) / "ack"
+        d.mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        (d / "closed-one.md").write_text(src, encoding="utf-8")                      # status: done
+        (d / "open-one.md").write_text(src.replace("status: done", "status: open"), encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.assertEqual(rep["counts"]["new"], 2, out)
+        st, page = self.srv.req("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
+                                token=self.admin)
+        ids = {x["id"] for x in page["letters"]}
+        self.assertIn("open-one", ids)
+        self.assertNotIn("closed-one", ids)
+        st, page = self.srv.req("GET", "/v0/boards/proj__p29/letters?state=unread&limit=500",
+                                token=self.admin)
+        self.assertNotIn("closed-one", {x["id"] for x in page["letters"]})      # cc 게시판도
+        # 다시 돌려도(중복) 열린 편지를 읽음으로 바꾸지 않는다
+        self.report(vault_import, [str(d), "--ack", "all"] + self.args)
+        st, page = self.srv.req("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
+                                token=self.admin)
+        self.assertIn("open-one", {x["id"] for x in page["letters"]})
+
+    def test_6_state_skips_unchanged(self):
+        d = pathlib.Path(self.tmp.name) / "st"
+        d.mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        (d / "s1.md").write_text(src, encoding="utf-8")
+        state = str(pathlib.Path(self.tmp.name) / "import-state.json")
+        rc, rep, out = self.report(vault_import, [str(d), "--state", state] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1)
+        rc, rep, out = self.report(vault_import, [str(d), "--state", state] + self.args)
+        self.assertEqual(len(rep["results"]), 0, "바뀌지 않은 파일은 읽지도 않는다")
+        (d / "s2.md").write_text(src, encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--state", state] + self.args)
+        self.assertEqual([r["rel"] for r in rep["results"]], ["s2.md"])
+
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
         st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={

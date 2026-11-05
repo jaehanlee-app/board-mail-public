@@ -3,8 +3,9 @@
 #
 #   run_job.sh backup        # 서버 DB 온라인 백업 (BOARD_MAIL_BACKUP_DIR, BOARD_MAIL_BACKUP_KEEP)
 #   run_job.sh export        # 게시판 → 볼트 사본 (BOARD_MAIL_EXPORT_DIR, 증분 커서 파일)
+#   run_job.sh import        # 볼트 → 게시판 다리 (BOARD_MAIL_IMPORT_DIR, 바뀐 파일만) — P2 시범·장애 복구용
 #
-# export 는 관리자 토큰이 필요하다: ~/.config/board-mail/admin_token (0600) 또는
+# export·import 는 관리자 토큰이 필요하다: ~/.config/board-mail/admin_token (0600) 또는
 # 키체인 항목 board-mail-admin-token (security add-generic-password -s board-mail-admin-token …).
 set -u
 REPO="${BOARD_MAIL_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}"
@@ -20,8 +21,8 @@ case "${1:-}" in
     echo "$(ts) [backup] 시작"
     exec "$PY" -m server.backup backup --keep "${BOARD_MAIL_BACKUP_KEEP:-48}" \
       ${BOARD_MAIL_BACKUP_DIR:+--dir "$BOARD_MAIL_BACKUP_DIR"} ;;
-  export)
-    exec >>"$LOGDIR/export.log" 2>&1
+  export|import)
+    exec >>"$LOGDIR/$1.log" 2>&1
     if [ -z "${BOARD_MAIL_ADMIN_TOKEN:-}" ]; then
       f="${BOARD_MAIL_HOME:-$HOME/.config/board-mail}/admin_token"
       if [ -f "$f" ]; then
@@ -30,12 +31,19 @@ case "${1:-}" in
         BOARD_MAIL_ADMIN_TOKEN="$(security find-generic-password -a "$USER" -s board-mail-admin-token -w 2>/dev/null || true)"
       fi
     fi
-    if [ -z "${BOARD_MAIL_ADMIN_TOKEN:-}" ]; then echo "$(ts) [export] 관리자 토큰 없음"; exit 2; fi
+    if [ -z "${BOARD_MAIL_ADMIN_TOKEN:-}" ]; then echo "$(ts) [$1] 관리자 토큰 없음"; exit 2; fi
     export BOARD_MAIL_ADMIN_TOKEN
+    if [ "$1" = import ]; then
+      : "${BOARD_MAIL_IMPORT_DIR:?BOARD_MAIL_IMPORT_DIR 가 필요하다}"
+      STATE="${BOARD_MAIL_IMPORT_STATE:-$HOME/Library/Application Support/board-mail/import-state.json}"
+      mkdir -p "$(dirname "$STATE")"
+      echo "$(ts) [import] ← $BOARD_MAIL_IMPORT_DIR"
+      exec "$PY" tools/vault_import.py "$BOARD_MAIL_IMPORT_DIR" --state "$STATE" --ack "${BOARD_MAIL_IMPORT_ACK:-closed}" --quiet
+    fi
     : "${BOARD_MAIL_EXPORT_DIR:?BOARD_MAIL_EXPORT_DIR 가 필요하다}"
     STATE="${BOARD_MAIL_EXPORT_STATE:-$HOME/Library/Application Support/board-mail/export-state.json}"
     mkdir -p "$(dirname "$STATE")"
     echo "$(ts) [export] → $BOARD_MAIL_EXPORT_DIR"
     exec "$PY" tools/vault_export.py "$BOARD_MAIL_EXPORT_DIR" --state "$STATE" ;;
-  *) echo "쓰는 법: run_job.sh backup|export" >&2; exit 2 ;;
+  *) echo "쓰는 법: run_job.sh backup|export|import" >&2; exit 2 ;;
 esac
