@@ -10,7 +10,7 @@
       "boards": ["user"],                   // 이 주소 앞(to·cc) 편지만. "*" = 전부, "all" = 방송
       "min_impact": "",                     // "high" 면 high 만, "medium" 이면 medium 이상
       "detail": "subject",                  // "subject" = 보낸이·제목, "minimal" = 「새 편지 1통」만
-      "click": "http://dev1:8787/web/",      // 알림을 누르면 열 주소(선택). 편지 id 가 #/letter/<id> 로 붙는다
+      "click": "http://dev1:8787/web/",      // 알림을 누르면 열 폰 웹 주소(선택). #/l/<id> 가 붙는다
       "max_per_minute": 30,                 // 넘치면 묶어서 「외 n통」
       "timeout": 5
     }
@@ -30,7 +30,6 @@ import urllib.parse
 import urllib.request
 
 IMPACT_RANK = {"": 0, "low": 1, "medium": 2, "high": 3}
-PRIORITY = {"high": 4, "medium": 3, "low": 2, "": 3}
 
 
 class ConfigError(ValueError):
@@ -44,6 +43,9 @@ def load_config(path):
         raise ConfigError("ntfy 설정은 JSON 객체여야 한다")
     server = str(cfg.get("server") or "https://ntfy.sh").rstrip("/")
     topic = str(cfg.get("topic") or "")
+    if cfg.get("url"):                       # 폰 웹 다리와 같은 꼴: "https://ntfy.sh/<주제>"
+        u = str(cfg["url"]).rstrip("/")
+        server, _, topic = u.rpartition("/")
     if not topic or "/" in topic:
         raise ConfigError("ntfy topic 이 비었거나 / 가 들어 있다")
     if not urllib.parse.urlsplit(server).scheme in ("http", "https"):
@@ -108,22 +110,23 @@ class NtfyNotifier:
 
     # --- 보내기 ---------------------------------------------------------------
     def message(self, info, extra=0):
+        """폰 웹 다리(web/tools/ntfy_bridge.py)와 같은 꼴 — 폰 웹이 똑같이 다룬다."""
         c = self.cfg
+        imp = info.get("impact", "")
         if c["detail"] == "minimal":
             title = "board-mail"
             text = "새 편지 1통" + (" (외 %d통)" % extra if extra else "")
         else:
-            to = ", ".join(info.get("to", []))
-            title = "%s → %s" % (info.get("from", "?"), to)
-            text = info.get("subject") or "(제목 없음)"
+            title = ("[%s] " % imp if imp else "") + (info.get("subject") or "(제목 없음)")
+            text = "%s → %s" % (info.get("from", "?"), ", ".join(info.get("to", [])))
             if extra:
-                text += "\n외 %d통" % extra
+                text += " (외 %d통)" % extra
         msg = {"topic": c["topic"], "title": title[:200], "message": text[:1000],
-               "priority": PRIORITY.get(info.get("impact", ""), 3), "tags": ["envelope"]}
-        if info.get("impact") == "high":
-            msg["tags"].append("red_circle")
+               "priority": 4 if imp == "high" else 3,
+               "tags": ["envelope"] + (["warning"] if imp == "high" else [])}
         if c["click"]:
-            msg["click"] = c["click"].rstrip("#") + "#/letter/" + urllib.parse.quote(info["id"], safe="")
+            msg["click"] = (c["click"].split("#")[0] + "#/l/"
+                            + urllib.parse.quote(info["id"], safe=""))
         return msg
 
     def _post(self, msg):

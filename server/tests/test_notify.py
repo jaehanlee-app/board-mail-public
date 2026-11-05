@@ -87,11 +87,12 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(g["auth"], "Bearer tk_for_ntfy_only")
         b = g["body"]
         self.assertEqual(b["topic"], "bm-test-topic")
-        self.assertEqual(b["title"], "role:coordinator → user")
-        self.assertEqual(b["message"], "폰으로 보는 편지")
+        self.assertEqual(b["title"], "[high] 폰으로 보는 편지")
+        self.assertEqual(b["message"], "role:coordinator → user")
         self.assertEqual(b["priority"], 4)
+        self.assertEqual(b["tags"], ["envelope", "warning"])
         self.assertEqual(b["click"],
-                         "http://dev1:8787/web/#/letter/261105-130000_role__coordinator_000001")
+                         "http://dev1:8787/web/#/l/261105-130000_role__coordinator_000001")
         self.assertNotIn("body_md", json.dumps(b))
 
     def test_filters(self):
@@ -178,6 +179,12 @@ class NotifyTest(unittest.TestCase):
         finally:
             n.stop()
             s.close()
+
+    def test_url_form_config(self):
+        p = pathlib.Path(self.tmp.name) / "u.json"
+        p.write_text(json.dumps({"url": self.ntfy.url + "/my-topic"}), encoding="utf-8")
+        c = notify.load_config(str(p))
+        self.assertEqual((c["server"], c["topic"]), (self.ntfy.url, "my-topic"))
 
     def test_bad_config(self):
         p = pathlib.Path(self.tmp.name) / "bad.json"
