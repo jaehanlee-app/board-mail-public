@@ -2,7 +2,7 @@ name: e2e
 
 on:
   push:
-    branches: [e2e-tests, integration, main]
+    branches: [integration, main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -16,7 +16,7 @@ on:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +28,7 @@ jobs:
       - name: Playwright (Chromium)
         run: |
           npm install --no-save --prefix tests/e2e playwright@1.48.2
-          npx --prefix tests/e2e playwright install --with-deps chromium
+          tests/e2e/node_modules/.bin/playwright install --with-deps chromium
       - name: e2e
         env:
           E2E_FULL: ${{ (github.event_name == 'schedule' || inputs.full) && '1' || '0' }}

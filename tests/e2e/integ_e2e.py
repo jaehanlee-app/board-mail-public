@@ -39,6 +39,7 @@ import bm  # noqa: E402
 import run_e2e as rx  # noqa: E402  (provision · Result · write_report 재사용)
 
 COUNT = re.compile(r"새 편지 (\d+)통")
+BELL_ID = re.compile(r"확인하라 — (\S+)\.md")
 
 
 class Env:
@@ -212,9 +213,16 @@ class Employee(threading.Thread):
     def _record(self, rows, t_exit, out):
         m = COUNT.search(out)
         n_out = int(m.group(1)) if m else None
+        out_ids = set(BELL_ID.findall(out))
+        row_ids = {r["id"] for r in rows}
         with self.led.lock:
             if not rows or (n_out is not None and n_out != len(rows)):
                 self.led.bad_runs.append((self.addr, f"출력 {n_out}통·기록 {len(rows)}줄", out[-300:]))
+            # 세션이 실제로 보는 것은 stdout — 20통 이하면 「확인하라 — <id>.md」 id 집합이 기록과 같아야 한다
+            elif len(rows) <= 20 and out_ids != row_ids:
+                self.led.bad_runs.append((self.addr, f"출력 id ≠ 기록 id (출력에만 {sorted(out_ids - row_ids)[:2]} · 기록에만 {sorted(row_ids - out_ids)[:2]})", out[-300:]))
+            elif len(rows) > 20 and not (out_ids <= row_ids and len(out_ids) == 20 and f"외 {len(rows) - 20}통" in out):
+                self.led.bad_runs.append((self.addr, f"20통 넘는 깨움 출력 이상 (id {len(out_ids)}개)", out[-300:]))
             for r in rows:
                 k = (r["id"], self.addr)
                 self.led.wakes[k].append(t_exit)
@@ -294,11 +302,15 @@ def final_checks(env, led, emps):
     rewake, lock = [], threading.Lock()
 
     def one(e):
-        p = subprocess.run(e.watch_argv() + ["--once"], env=e.penv(), capture_output=True, text=True, timeout=60)
+        try:
+            p = subprocess.run(e.watch_argv() + ["--once"], env=e.penv(), capture_output=True, text=True, timeout=60)
+            rc = p.returncode
+        except Exception as ex:       # 시간 초과 등도 「확인 못 함」 = 불합격
+            rc = f"예외 {type(ex).__name__}"
         rows, e.off = read_new_rows(e.lat, e.off)
-        if rows or p.returncode != 0:
+        if rows or rc != 0:
             with lock:
-                rewake.append(f"{e.addr}({len(rows)}통 rc={p.returncode})")
+                rewake.append(f"{e.addr}({len(rows)}통 rc={rc})")
     ts = [threading.Thread(target=one, args=(e,)) for e in emps]
     for t in ts:
         t.start()
@@ -311,12 +323,12 @@ def final_checks(env, led, emps):
     return rewake, residual
 
 
-def lat_stats(led, ids=None):
+def lat_stats(led, ids=None, exclude_addrs=()):
     """(생성→감시 종료 ms [board_send 시작 기준], 서버 created_at → 감시 woke_at ms [latency.jsonl])"""
     a, b = [], []
     for (lid, addr), ts in led.wakes.items():
         s = led.sent.get(lid)
-        if not s or (ids is not None and lid not in ids):
+        if not s or (ids is not None and lid not in ids) or addr in exclude_addrs:
             continue
         a.append((ts[0] - s["t0"]) * 1000)
         r = led.wake_rows.get((lid, addr))
@@ -434,6 +446,7 @@ def c1_conv(env, R, a):
         s.start()
 
     down = None
+    restart_win = [float("inf"), float("-inf")]
     while any(s.is_alive() for s in seeders) or budget["left"] > 0:
         sent_n = total - budget["left"]
         if not done["offline"] and sent_n >= marks["offline"]:
@@ -445,10 +458,12 @@ def c1_conv(env, R, a):
             done["restart"] = True
             led.note("서버 SIGKILL")
             t = time.monotonic()
+            restart_win[0] = t
             env.server.kill()
             time.sleep(a.down_secs)
             env.server.start()
             down = time.monotonic() - t
+            restart_win[1] = time.monotonic()
             led.note(f"서버 재기동 (다운 {down:.2f}s)")
         time.sleep(0.05)
         if time.monotonic() - t_start > a.conv_timeout:
@@ -495,8 +510,14 @@ def c1_conv(env, R, a):
     s1, s2 = lat_stats(led)
     R.metrics["latency_send_to_exit_ms"] = {k: rx.f3(v) for k, v in s1.items()}
     R.metrics["latency_created_to_woke_ms"] = {k: rx.f3(v) for k, v in s2.items()}
-    R.check("대화 중 지연 생성→감시 종료 p50 / p95 / 최대 (재장전·처리 시간 포함)",
+    R.check("대화 중 지연 생성→감시 종료 p50 / p95 / 최대 (전부 — 재장전·오프라인·서버 다운 포함)",
             f"{ms(s1, 'median')} / {ms(s1, 'p95')} / {ms(s1, 'max')}", "기록", True, hard=False)
+    calm = {lid for lid, s in led.sent.items()
+            if not (restart_win[0] - 1 <= s["t0"] <= restart_win[1] + 10)}
+    c1, _ = lat_stats(led, calm, exclude_addrs=set(offline_set))
+    R.metrics["latency_calm_send_to_exit_ms"] = {k: rx.f3(v) for k, v in c1.items()}
+    R.check("대화 중 지연 — 오프라인 직원 앞·서버 다운 전후 편지 뺌",
+            f"{ms(c1, 'median')} / {ms(c1, 'p95')} / {ms(c1, 'max')} (n={c1['n']})", "기록", True, hard=False)
     R.led = led
 
 
@@ -527,10 +548,16 @@ def c2_reload(env, R, a):
     for i in range(a.reloads):
         m = random.random()
         argv = emp.watch_argv()
-        if m < 0.15:
+        if i == a.reloads // 2:
+            mode = "쌓인 150통(쪽 넘김 has_more)"
+            post(150)
+            m = 0.0                 # 아래 '미리 도착' 갈래로 — 추가 발신 없이 바로 감시
+            p = subprocess.Popen(argv, env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
+        elif m < 0.15:
             mode = "재장전 틈에 미리 도착"
             post(random.randint(1, 3))
-        p = subprocess.Popen(argv, env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
+        if i != a.reloads // 2:
+            p = subprocess.Popen(argv, env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
         if m >= 0.15:
             if m < 0.35:
                 mode = "감시 시작 직후(첫 폴링 경합)"
@@ -682,7 +709,7 @@ def c4_fallback(env, R, a):
                              stderr=open(wlog, "w"), text=True)
         time.sleep(1.0)
         env.server.stop(signal.SIGTERM)
-        fell = _wait_log(wlog, "폴백", 20)
+        fell = _wait_log(wlog, "🔁 폴백 — 볼트 감시", 20)
         R.check(f"[{variant}] 서버 내림 → 감시가 inbox.py 폴백으로 전환", "전환" if fell else "안 함", "전환", fell)
         holder = {}
         t0 = time.monotonic()
@@ -716,14 +743,9 @@ def c4_fallback(env, R, a):
         R.check(f"[{variant}] import 다시 → 중복으로 건너뜀(멱등)", msg.splitlines()[-1] if msg else rc, "새로 0 · 중복 1",
                 "새로 0" in msg and "중복 1" in msg)
         # 재장전: 서버에 올라온 같은 편지로 다시 깨면 이중 깨움
-        q = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=open(wlog, "a"), text=True)
-        try:
-            out2, _ = q.communicate(timeout=4)
-            again = lid in out2
-        except subprocess.TimeoutExpired:
-            q.terminate()
-            out2, _ = q.communicate()
-            again = False
+        q = subprocess.run(emp.watch_argv() + ["--once"], env=emp.penv(), capture_output=True, text=True, timeout=60)
+        again = bool(lid) and lid in q.stdout
+        R.check(f"[{variant}] 재장전 --once 실행 정상", q.returncode, "0", q.returncode == 0)
         known = not named_by_id and not a.strict_known      # KD-1: README 「알려진 결함」
         R.check(f"[{variant}] 복구 뒤 재장전: 같은 편지로 다시 깨지 않음 (SPEC 이중 깨움 방지)" + (" — 🟠 알려진 결함 KD-1" if known else ""),
                 "다시 깸" if again else "안 깸", "안 깸", not again, hard=not known)
@@ -736,9 +758,19 @@ def c4_fallback(env, R, a):
         md = env.admin().req("GET", f"/v0/letters/{lid}/md")[1] if lid else ""
         same = isinstance(md, str) and md == open(os.path.join(box, name), encoding="utf-8").read()
         R.check(f"[{variant}] 서버 마크다운 = 볼트 원본(바이트)", same, "True", same)
+        # export 폴더의 그 편지를 **볼트 원본으로 덮어쓰고** compare → 원본이 서버와 같아야 불일치 0
+        exp_file = next((os.path.join(exp, f) for f in os.listdir(exp) if lid and lid.replace(":", "__") in f), None)
+        if exp_file:
+            shutil.copy(os.path.join(box, name), exp_file)
         rc2, m2 = vault_cmd("compare", exp)
-        R.check(f"[{variant}] vault export → compare 불일치 0", m2.splitlines()[0] if m2 else rc2, "서버에만 0 · 폴더에만 0 · 불일치 0",
-                rc2 == 0)
+        R.check(f"[{variant}] 볼트 원본을 넣은 폴더 ↔ 서버 compare 불일치 0", m2.splitlines()[0] if m2 else rc2,
+                "서버에만 0 · 폴더에만 0 · 불일치 0", rc2 == 0 and bool(exp_file))
+        if exp_file:                              # 양성 대조: 한 글자 고치면 불일치 1
+            with open(exp_file, "a", encoding="utf-8") as fh:
+                fh.write("고침\n")
+            rc3, m3 = vault_cmd("compare", exp)
+            R.check(f"[{variant}] 양성 대조: 고친 사본 → compare 가 불일치 1 로 잡음", m3.splitlines()[0] if m3 else rc3, "불일치 1",
+                    rc3 == 1 and "불일치 1" in m3)
         env.api(rcv).ack(lid) if lid else None
 
 
@@ -784,6 +816,33 @@ def c5_device(env, R, a):
             emp._record(rows, t_exit, out)
             for r in rows:
                 env.api(rcv).ack(r["id"])
+    # 서버가 살아 있을 때 초인종 경로: 초인종을 먼저 누르고(서버에 아직 없음) 1초 뒤 올린다 → 한 통으로 깨야 한다
+    p = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log, text=True)
+    time.sleep(0.8)
+    lid = bm.new_id(snd)
+    bdir = os.path.join(home, "bell", bm.board_path(rcv))
+    with open(os.path.join(bdir, ".t.tmp"), "w", encoding="utf-8") as fh:
+        fh.write(f"확인하라 — {lid}.md\n")
+    os.replace(os.path.join(bdir, ".t.tmp"), os.path.join(bdir, lid + ".md.ring"))
+    with led.lock:
+        led.sent[lid] = {"from": snd, "want": {rcv}, "kind": "bell", "t0": time.monotonic(), "wall0": time.time()}
+    time.sleep(0.5)
+    env.api(snd).post(bm.letter(snd, [rcv], subject="초인종 먼저", body="bell first", lid=lid))
+    try:
+        out, _ = p.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, _ = p.communicate()
+    rows, emp.off = read_new_rows(emp.lat, emp.off)
+    emp._record(rows, time.monotonic(), out)
+    for r in rows:
+        env.api(rcv).ack(r["id"])
+    m = re.search(r"\((게시판[^)]*|초인종[^)]*)\)", out)
+    srcs[m.group(1) if m else "?"] += 1
+    left = [f for f in os.listdir(bdir) if f.endswith(".ring")]
+    R.check("서버 살아 있을 때 초인종 먼저 → 서버 편지와 같은 id 로 합쳐 한 통 · 초인종 소비",
+            f"{len(rows)}통 ({m.group(1) if m else '?'}) · 남은 초인종 {len(left)}", "1통 · 0",
+            len(rows) == 1 and rows[0]["id"] == lid and not left)
     R.metrics["sources"] = dict(srcs)
     R.check(f"같은 기기 {n}통 깨움 출처", " · ".join(f"{k} {v}" for k, v in srcs.items()), "기록", True, hard=False)
     p = subprocess.run(emp.watch_argv() + ["--once"], env=emp.penv(), capture_output=True, text=True)

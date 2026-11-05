@@ -29,8 +29,9 @@ def norm(x):
         x = dict(fb.parse_markdown(x["markdown"]) or {}, id=bm.lid_of(x))
     as_list = lambda v: sorted(v) if isinstance(v, list) else sorted(
         s.strip() for s in str(v or "").strip("[]").split(",") if s.strip())
-    body, _ = fb.mask(str(x.get("body_md", x.get("body", "")) or "").rstrip())
-    subj, _ = fb.mask(str(x.get("subject", "") or "").strip())
+    # 다시 가리지 않는다 — 서버가 마스킹을 못 했으면 볼트(폴백 때 가림)와 달라서 불일치로 드러나야 한다
+    body = str(x.get("body_md", x.get("body", "")) or "").rstrip()
+    subj = str(x.get("subject", "") or "").strip()
     return {"id": bm.lid_of(x) or x.get("id"), "from": x.get("from", x.get("frm", "")),
             "to": as_list(x.get("to")), "cc": as_list(x.get("cc")), "subject": subj,
             "body_md": body, "impact": x.get("impact") or "", "for_program": x.get("for_program") or ""}

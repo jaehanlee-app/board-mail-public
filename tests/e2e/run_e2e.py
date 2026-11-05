@@ -687,8 +687,8 @@ def s5_load(ctx, R, wait=None):
     R.metrics["health_waiting_mid"] = waiting
     if wait:
         R.check(f"{len(boards)}게시판 긴 폴링 wait={wait} {a.load_duration:.0f}s — 요청 수",
-                f"{len(rt)} ({len(rt) / wall:.1f} req/s)", f"< 짧은 폴링 {len(boards) / a.load_poll:.0f} req/s",
-                len(rt) / wall < len(boards) / a.load_poll)
+                f"{len(rt)} ({len(rt) / wall:.1f} req/s)", f"< 짧은 폴링의 25% ({len(boards) / a.load_poll / 4:.0f} req/s)",
+                len(rt) / wall < len(boards) / a.load_poll / 4)
         R.check("중간 /v0/health waiting (붙어 기다리는 감시 수)", waiting, f"≥ {int(len(boards) * 0.8)}",
                 isinstance(waiting, int) and waiting >= len(boards) * 0.8)
     else:
@@ -740,6 +740,19 @@ def s7_auth(ctx, R):
     R.check("틀린 토큰", s_bad, "401", s_bad == 401)
     R.check("남의 이름으로 올리기 (r0 토큰, from=r1)", s_spoof, "403", s_spoof == 403)
     R.check("관리자 토큰으로 아무 게시판", s_adm, "200", s_adm == 200)
+    # 편지 단위 권한: r1 앞 편지를 r0 이 읽기·ack, 게시판 토큰으로 export, 같은 id·다른 from(409)
+    lid = bm.new_id("proj:e2e-s1")
+    ctx.c("proj:e2e-s1").post(bm.letter("proj:e2e-s1", ["proj:e2e-r1"], subject="auth", body="남의 편지", lid=lid))
+    s_get = status(lambda: c0.get(lid))
+    s_ack = status(lambda: c0.ack(lid))
+    s_exp = status(lambda: c0.export_page())
+    s_409 = status(lambda: ctx.c("proj:e2e-s2").post(bm.letter("proj:e2e-s2", ["proj:e2e-r1"], subject="x", lid=lid)))
+    R.check("남의 편지 GET (r0 토큰, r1 앞 편지)", s_get, "403", s_get == 403)
+    R.check("남의 편지 ack", s_ack, "403", s_ack == 403)
+    R.check("게시판 토큰으로 /v0/export", s_exp, "403", s_exp == 403)
+    R.check("같은 id · 다른 from 재전송", s_409, "409 id_conflict", s_409 == 409)
+    un = {bm.lid_of(x) for x in ctx.c("proj:e2e-r1").list_all("proj:e2e-r1", state="unread")[0]}
+    R.check("r0 의 거절된 ack 가 r1 읽음 상태를 안 바꿈", lid in un, "True(아직 안 읽음)", lid in un)
 
 
 def s8_backup(ctx, R):
@@ -823,7 +836,9 @@ def write_report(ctx, results, out, t_start):
     if meta["quirks"]:
         L += ["- 계약(API.md v0)과 다른 응답 모양을 흡수함: " + " · ".join(meta["quirks"]), ""]
     ok_all = bool(results) and all(r.passed for r in results)     # 건너뜀도 합격이 아니다
-    L += [f"**종합: {'🟢 합격' if ok_all else '🔴 불합격 있음'}**", "",
+    known = [f"{r.title}: {c['item']}" for r in results for c in r.checks if not c["hard"] and not c["pass"] and "알려진 결함" in c["item"]]
+    verdict = ('🟠 조건부 합격 — 알려진 결함 ' + str(len(known)) + '건' if known else '🟢 합격') if ok_all else '🔴 불합격 있음'
+    L += [f"**종합: {verdict}**", ""] + [f"- 🟠 {k}" for k in known] + ["",
           "| 시나리오 | 항목 | 측정값 | 기준 | 판정 |", "|---|---|---|---|---|"]
     for r in results:
         if r.skipped:

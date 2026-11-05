@@ -65,6 +65,20 @@ if $PY tests/e2e/selftest_faults.py 2>&1 | tee "$OUT/selftest.log"; then echo "�
 echo "::endgroup::"
 { echo "### $st 검사기 검사 (목 서버 고장 주입)"; echo; echo '```'; cat "$OUT/selftest.log"; echo '```'; echo; } | summary /dev/stdin
 
+# 1) 세션 A·B·F 단위·계약 시험(같은 통합본) — e2e 의 전제가 깨졌는지 먼저 본다
+echo "::group::▶ 단위·계약 시험 (server · client · tests/contract)"
+urc=0
+for s in server/tests client/tests tests/contract; do
+  if [ -d "$s" ]; then
+    out=$(timeout 900 $PY -m unittest discover -s "$s" -t . 2>&1); r=$?
+    echo "$out" | tail -4 | tee -a "$OUT/unit.log"
+    [ $r = 0 ] || { urc=1; echo "$out" | grep -E "^(FAIL|ERROR):|Error|assert" | head -20; }
+  fi
+done
+echo "::endgroup::"
+if [ $urc = 0 ]; then echo "✅ 단위·계약 시험"; else echo "🔴 단위·계약 시험"; fails=$((fails+1)); fi
+{ echo "### $([ $urc = 0 ] && echo ✅ || echo 🔴) 단위·계약 시험"; echo; echo '```'; cat "$OUT/unit.log"; echo '```'; echo; } | summary /dev/stdin
+
 if [ "${E2E_FULL:-0}" = 1 ]; then
   stage api   "계약 시나리오 S1~S7 (전체)"  $PY tests/e2e/run_e2e.py --wp1 . --seed "$SEED"
   stage integ "통합 시나리오 C1~C3 (전체)"  $PY tests/e2e/integ_e2e.py --wp1 . --seed "$SEED"
@@ -72,7 +86,7 @@ else
   stage api   "계약 시나리오 S1~S7 (축소)"  $PY tests/e2e/run_e2e.py --wp1 . --quick --seed "$SEED"
   stage integ "통합 시나리오 C1~C3 (축소)"  $PY tests/e2e/integ_e2e.py --wp1 . --quick --seed "$SEED"
 fi
-if command -v node >/dev/null && node -e "require('playwright')" 2>/dev/null; then
+if command -v node >/dev/null && (cd tests/e2e && node -e "require('playwright')") 2>/dev/null; then
   stage phone "폰 웹 종단 (아이폰 13 크기)" $PY tests/e2e/phone_e2e.py --wp1 .
 else
   echo "⚠️ node/playwright 없음 — 폰 웹 시험 건너뜀"; fails=$((fails+1))

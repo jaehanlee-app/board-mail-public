@@ -167,7 +167,11 @@ def run(env, R, a, out):
                     led.sent.pop(k)
         miss = [(l, x) for l, s in led.sent.items() for x in s["want"] if (l, x) not in led.wakes]
         dup = [k for k, v in led.wakes.items() if len(v) > 1]
-        R.check("폰 시나리오 전체 누락 · 중복 깨움", f"{len(miss)} · {len(dup)}", "0 · 0", not miss and not dup)
+        odd = [k for k in led.wakes if k[0] not in led.sent or k[1] not in led.sent[k[0]]["want"]]
+        R.check("폰 시나리오 전체 누락 · 중복 깨움 · 모르는/엉뚱한 깨움", f"{len(miss)} · {len(dup)} · {len(odd)}", "0 · 0 · 0",
+                not miss and not dup and not odd)
+        if odd:
+            R.notes.append("모르는/엉뚱한 깨움: " + ", ".join(f"{l}→{x}" for l, x in odd[:5]))
         R.check("감시 비정상 실행", len(led.bad_runs), "0", not led.bad_runs)
         er = ph("errors")
         er["console"] = [x for x in er["console"] if "ERR_INTERNET_DISCONNECTED" not in x]   # P3 오프라인에서 기대한 것
