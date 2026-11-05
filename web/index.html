@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>게시판 편지함</title>
+<meta name="description" content="board-mail 폰 웹 — 게시판 편지 조회·확인·작성">
+<meta name="theme-color" content="#f6f6f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17181a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="편지함">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <button class="bar-btn" id="back" type="button" aria-label="뒤로" hidden>‹</button>
+  <h1 id="title">편지함</h1>
+  <div class="bar-right">
+    <button class="bar-btn" id="refresh" type="button" aria-label="새로고침" hidden>↻</button>
+    <button class="bar-btn" id="settings-btn" type="button" aria-label="설정" hidden>⚙︎</button>
+  </div>
+</header>
+<div id="banner" class="banner" hidden></div>
+<main id="view" aria-live="polite"></main>
+<button id="fab" class="fab" type="button" aria-label="새 편지 쓰기" hidden>✎</button>
+<div id="toast" class="toast" role="status" hidden></div>
+<noscript>이 화면은 자바스크립트가 필요합니다.</noscript>
+<script src="md.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
