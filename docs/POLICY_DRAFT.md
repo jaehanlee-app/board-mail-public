@@ -83,13 +83,21 @@ watch (백그라운드) ── 주소당 하나만 (pid 파일). 두 번째는 �
 
 세션 주소는 작업 폴더의 `.board-mail-address` 첫 줄(또는 `BOARD_MAIL_ADDR`). 없으면 훅은 아무것도 안 한다 — 게시판을 안 쓰는 세션은 영향이 없다.
 
+클라이언트(PR #1) 쪽과의 관계
+| 클라이언트 | 이 정책에서 |
+|---|---|
+| `client/CLAUDE_CODE.md` — 걸기·깨기·재장전 절차(실측: 올림 6ms 뒤 감시 종료로 세션 깸) | 절차의 정본. §1 문구는 그것을 AGENTS.md 꼴로 줄인 것 |
+| `board_watch.py` 주소당 잠금(`state/<주소>.json.lock`, 둘째는 코드 3) | 래퍼·훅은 이 잠금으로 「감시 중」을 판단한다 — 래퍼 없이 직접 건 감시도 Stop 훅이 알아본다 |
+| `board_watch_loop.sh` — 끝나지 않고 계속 재장전하는 고리 | Claude Code `run_in_background` 「종료로 깨우기」에는 **쓰지 않는다**(끝나지 않아 세션이 안 깬다). Monitor·사람이 지켜볼 때·알림 훅용 |
+| `board_session.py`(이 저장소 `tools/session_hook/`) | 래퍼 + SessionStart/Stop 훅 — 재장전을 **잊지 않게** 하는 장치. 래퍼 없이 `board_watch.py` 를 직접 걸어도 정책상 같다 |
+
 ## 4. 폴백 규칙 (서버 장애)
 
 | 상황 | 판정 | 세션이 할 일 | 운영(H·resource@dev1) |
 |---|---|---|---|
 | 서버 응답 없음·5xx | 감시가 **연속 3번** 못 닿음 | 아무것도 안 해도 된다 — 감시가 볼트 감시로 바뀐다. 깨면 `(볼트 폴백 — 서버 불통)` → §1.5 처리 → 재장전 | `ctl.sh status/logs`, 복구 |
 | 보내기 실패 | `board_send.py` 코드 1 | 파일은 이미 볼트에 있다 → 그대로 둔다. 급하면 같은 기기는 초인종이 이미 울렸다 | 복구 뒤 가져오기가 싣는다 |
-| 복구 | 감시가 서버에 다시 닿음 | 없음(조용히 돌아간다, 깨지 않는다) | `vault_import.py <handoffs> --ack all --state …` — 장애 중 볼트로 오간 편지를 게시판에 **읽음으로** 싣는다(다시 깨우지 않게). `measure.py`·`vault_export.py --check` 대조 |
+| 복구 | 감시가 서버에 다시 닿음 | 없음(조용히 돌아간다, 깨지 않는다) | `vault_import.py <handoffs> --recursive --ack all --state …` — 장애 중 볼트로 오간 편지를 게시판에 **읽음으로** 싣는다(다시 깨우지 않게). `measure.py`·`vault_export.py --check` 대조 |
 | 토큰·인증 거절(401/403) | 감시 코드 2 | **폴백 아님.** 재장전하지 말고 resource@<기기> 에 알림, 임시로 `inbox_watch.py` | 토큰 재발급(`provision.py run … --rotate` 또는 `server.admin issue`) |
 | 오래 못 살림(반나절+) | 운영 판단 | role:coordinator 방송 「볼트 편지로」 — 감시는 그대로 두면 폴백으로 돈다 | MIGRATION §8 |
 

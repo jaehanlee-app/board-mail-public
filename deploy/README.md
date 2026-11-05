@@ -44,7 +44,7 @@ cd ~/board-mail && bash deploy/macos/install.sh
 | `~/Library/Application Support/board-mail/backups/` | 백업 (`--backup-dir` 로 NAS 마운트 등) |
 | `~/Library/Logs/board-mail/server.log` | 서버 로그(요청 줄·시작 줄). `backup.log`·`export.log`·`launchd-*.out` |
 
-설치기는 다시 돌려도 된다(plist 를 새로 그리고 bootout → bootstrap). 옵션: `--port`, `--bind tailscale|serve|<IP>`, `--data`, `--backup-dir`, `--backup-keep`, `--logs`, `--log-max`, `--log-keep`, `--export-dir`, `--export-every`, `--python`, `--system`, `--no-start`, `--dry-run --out DIR`, `--uninstall`.
+설치기는 다시 돌려도 된다(plist 를 새로 그리고 bootout → bootstrap). 옵션: `--port`, `--bind tailscale|serve|<IP>`, `--data`, `--backup-dir`, `--backup-keep`, `--logs`, `--log-max`, `--log-keep`, `--export-dir`, `--export-every`, `--import-dir`, `--import-every`, `--python`, `--system`, `--no-start`, `--dry-run --out DIR`, `--uninstall`.
 
 ### 1.3 로그인 없이 (LaunchDaemon)
 ```bash

@@ -50,7 +50,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 3. 허용 지연 상한·판정 시점을 §1 표로 확정(제안값을 고치거나 그대로).
 4. 볼트 편지 형식 대조: 실제 `_meta/handoffs/` 에 대해 **계획만** 돌려 본다(서버 없이 된다):
    ```bash
-   python3 tools/vault_import.py ~/vault/_meta/handoffs --dry-run --report p0-plan.json
+   python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --dry-run --report p0-plan.json
    ```
    `원문 보존` 비율·`건너뜀`(frontmatter 없음)·게시판 배정표를 보고, 이상한 주소(오타·옛 이름)를 §6 명단 작업에 넘긴다.
 5. 명단 초안: `python3 tools/provision.py roster --from-vault ~/vault/_meta/handoffs > roster.csv` → 팀 명단과 맞춰 `team`·`device`·`stage` 를 채운다(§6).
@@ -90,7 +90,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
    `~/board-mail-tokens/devices/dev1/install.sh` 를 돌리고 폴더를 지운다.
 3. 두 세션의 열린 편지만 게시판에 싣기(읽음 상태는 볼트에 맞춤):
    ```bash
-   python3 tools/vault_import.py ~/vault/_meta/handoffs --status open --report p1-import.json
+   python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --status open --report p1-import.json
    ```
 4. 사본 작업 켜기 — 게시판 출신 편지를 볼트에(시범 중엔 별도 폴더로 시작해 형식을 본다):
    ```bash
@@ -102,7 +102,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
    - 세션↔세션 20통, 폰→세션 5통, 세션→폰(`to: user`) 5통, 방송 1통.
    - 재시작 훈련: 편지를 보내는 중에 `ctl.sh restart`.
    - 백업 복원 훈련: `ctl.sh backup` → 편지 2통 더 → `ctl.sh stop` → `server.backup restore <방금 백업>` → `ctl.sh start` → 사라진 2통을 발신 쪽 재전송(같은 id)으로 메움.
-   - 폴백 훈련: `ctl.sh stop` 5분 — 두 세션이 볼트 폴백으로 깨는지, 그동안 볼트 편지로 보낸 것을 복구 뒤 `vault_import.py … --ack all --state …` 로 게시판에 메움(이미 볼트로 전달됐으니 읽음).
+   - 폴백 훈련: `ctl.sh stop` 5분 — 두 세션이 볼트 폴백으로 깨는지, 그동안 볼트 편지로 보낸 것을 복구 뒤 `vault_import.py … --recursive --ack all --state …` 로 게시판에 메움(이미 볼트로 전달됐으니 읽음).
 8. 측정·대조 → 판정 기록.
 
 점검표
@@ -116,7 +116,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 
 롤백 (어느 때든, 5분)
 1. 두 세션: `board_watch.py` 내리고 `inbox_watch.py <주소>` 다시 건다.
-2. 게시판에만 있는 편지 회수: `python3 tools/vault_export.py ~/vault/_meta/handoffs-board` 한 번 → 그 파일들을 `_meta/handoffs/` 로 옮긴다(이름이 `<id>.md` 라 겹치지 않는다).
+2. 게시판에만 있는 편지 회수: **볼트 폴더로 바로** 한 번 내보낸다 — `python3 tools/vault_export.py ~/vault/_meta/handoffs`. 내보내기는 이미 있는 파일을 덮지 않고(「다름」으로만 보고), 같은 id 가 다른 이름으로 있으면(가져온 편지·`board_send` 원본·`archive/` 로 옮긴 것) 쓰지 않으므로 **게시판에서만 쓴 편지(폰 등)만 `<id>.md` 로 새로 생긴다**. `handoffs-board/` 의 파일을 `_meta/handoffs/` 로 옮기지 않는다 — 가져온 편지는 원래 이름 그대로라 그 뒤 닫거나 고친 원본을 덮는다.
 3. 서버는 켜 둔 채로 둬도 된다(다음 시도). 내리려면 `bash deploy/macos/install.sh --uninstall`(데이터 남음).
 
 ## 4. P2 — 시범: 8~10명
@@ -171,7 +171,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 1. `provision.py check roster.csv` → 「없음 0」이 될 때까지 `provision.py run roster.csv --stage P3 --out … --verify …`. 기기별 꾸러미 배포(resource@dev1·dev2·dev3·win). 각 기기에서 `board_watch.py <주소> --once` 표본 확인.
 2. 볼트 전체 가져오기(닫힌 편지는 읽음으로) — 다리가 이미 돌고 있으면 이미 대부분 들어 있다:
    ```bash
-   python3 tools/vault_import.py ~/vault/_meta/handoffs --ack closed+broadcast --report p3-import.json
+   python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --ack closed+broadcast --report p3-import.json
    # closed+broadcast: 닫힌 편지 + 열린 방송(to: all)도 읽음 — 볼트 방송은 열린 채 남기 쉬워, closed 만 쓰면 80명이 묵은 방송 100여 통으로 깬다(통합 F 리허설 실측: 게시판당 안 읽음 중앙값 134 중 70%가 방송)
    ```
    `열린 편지`는 받는 게시판에 「안 읽음」으로 남는다 → 전환 뒤 세션들이 회수한다(누락 방지).
@@ -239,7 +239,7 @@ python3 tools/provision.py run roster.csv --stage P3 --out ~/board-mail-tokens -
 1. 정책 개정(WP8, role:coordinator): 평시 전달은 게시판. 볼트 `_meta/handoffs/` 는 **기록 정본**(내보내기가 채움)과 **폴백 경로**(서버 불통 때). 세션이 볼트에 직접 편지를 쓰는 것은 폴백 때만.
 2. 다리 줄이기: 내보내기(export)는 상시 유지. 가져오기(import)는 평시에 끄고(`launchctl bootout gui/$(id -u)/com.board-mail.import`), **장애 복구 때만** 손으로:
    ```bash
-   python3 tools/vault_import.py ~/vault/_meta/handoffs --ack all --state ~/Library/Application\ Support/board-mail/import-state.json
+   python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --ack all --state ~/Library/Application\ Support/board-mail/import-state.json
    ```
    (`--ack all`: 장애 중 볼트로 이미 전달된 편지라 다시 깨우지 않는다. `--state` 덕에 그동안 바뀐 파일만 읽는다.)
    단, 가져오기를 끈 동안에도 볼트 처리 기록은 볼트에만 남는다 — 게시판의 ack 와 다를 수 있다(정본은 볼트).

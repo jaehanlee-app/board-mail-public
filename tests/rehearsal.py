@@ -112,6 +112,7 @@ class Rehearsal:
         self.db = str(self.w / "board.sqlite3")
         self.real = (CLIENT / "board_watch.py").is_file() and (CLIENT / "board_send.py").is_file()
         self.checks = []          # (단계, 이름, 통과, 자세히)
+        self.missed = []          # (단계, 게시판, id) — 파도 직전 안 읽었는데 깨우지 않은 것
         self.phases = []          # 단계 요약 dict
         self.wakes = {}           # (board, id) → 횟수
         self.mini_state = {}      # 내장 감시 상태
@@ -139,6 +140,18 @@ class Rehearsal:
         gen_letters.ROLES = [a.split(":", 1)[1] for a in self.addrs if a.startswith("role:")]
         gen_letters.PROJS = [a.split(":", 1)[1] for a in self.addrs if a.startswith("proj:")]
         made = gen_letters.generate(self.box, self.n_letters, self.seed)
+        # 생성기가 안 만드는 꼴: archive/ 하위 폴더의 닫힌 방송, 접두어 없는 주소로 P3 직원에게 간 닫힌 편지
+        later = [a for a in self.addrs if a not in P1 + P2_MORE]
+        self.archived_closed = []
+        arc = self.box / "archive" / "2610"
+        arc.mkdir(parents=True, exist_ok=True)
+        for i in range(10):
+            to = "all" if i % 2 == 0 else later[i % len(later)].split(":", 1)[1]
+            name = "261001_arch-%02d.md" % i
+            (arc / name).write_text("---\ntype: notice\nfrom: %s\nto: %s\ncreated: 261001\nupdated: 261002\n"
+                                    "status: done\nimpact: low\n---\n\n# 묵은 %s 편지 %d\n\n닫힌 편지.\n"
+                                    % (self.rnd.choice(P1), to, to, i), encoding="utf-8")
+            self.archived_closed.append(name[:-3])
         tools = self.vault / "_meta" / "tools"
         tools.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / "reference" / "inbox.py", tools / "inbox.py")
@@ -256,34 +269,105 @@ class Rehearsal:
         st["seen"] |= set(new)
         return new, []
 
-    def wave(self, phase):
-        """감시 중인 전원 한 번씩 → 깨운 편지 ack. 새 깨움이 없을 때까지(최대 4번)."""
+    def long_watch_start(self, addr):
+        """상시 감시 하나(실제: board_watch.py 긴 폴링 / 내장: wait=25 긴 폴링 한 번)."""
+        if self.real:
+            log = self.w / "latency" / (addr_to_url(addr) + ".long.jsonl")
+            log.parent.mkdir(exist_ok=True)
+            env = dict(os.environ, BOARD_MAIL_HOME=str(self.home(addr)), PYTHONIOENCODING="utf-8")
+            for k in ("BOARD_URL", "BOARD_TOKEN", "BOARD_MAIL_TOKEN"):
+                env.pop(k, None)
+            pr = subprocess.Popen([sys.executable, str(CLIENT / "board_watch.py"), addr, "--wait", "25",
+                                   "--latency-log", str(log)], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+            return {"proc": pr, "log": log}
+        cur = self.api.req("GET", "/v0/health")[1]["cursor"]
+        box = {}
+        cli = boardhttp.Client(self.srv.base, self.tok[addr], retries=0, timeout=40)
+
+        def run():
+            while "ids" not in box:
+                _, page = cli.req("GET", "/v0/boards/%s/letters?state=unread&since=%s&wait=25" % (addr_to_url(addr), cur))
+                got = [lt["id"] for lt in page["letters"] if lt["from"] != addr]
+                if got:
+                    box["ids"] = got
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        return {"thread": th, "box": box}
+
+    def long_watch_poll(self, h):
+        """아직 기다리는 중이면 None, 이미 깼으면 깨운 id 목록."""
+        if "proc" in h:
+            return None if h["proc"].poll() is None else self._long_ids(h)
+        return h["box"].get("ids")
+
+    def long_watch_finish(self, h, timeout):
+        if "proc" in h:
+            try:
+                h["proc"].communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                h["proc"].kill()
+                h["proc"].communicate()
+                return []
+            return self._long_ids(h)
+        h["thread"].join(timeout)
+        return h["box"].get("ids", [])
+
+    @staticmethod
+    def _long_ids(h):
+        if not h["log"].exists():
+            return []
+        return [json.loads(x)["id"] for x in h["log"].read_text(encoding="utf-8").splitlines()]
+
+    def wave(self, phase, probe=False, restart_between=False):
+        """감시 중인 전원 한 번씩 → 깨운 편지 ack. 새 깨움이 없을 때까지(최대 4번). → (깨움 수, 지연 ms 목록)
+
+        - 누락: 파도 직전 서버가 말하는 안 읽은 편지(게시판마다, 자기가 보낸 것 빼고)를 기준으로 잡아,
+          파도가 끝났을 때 그중 깨우지 않은 것을 self.missed 에 넣는다(가져오기 ack 는 파도 전에 끝난다).
+        - probe: 첫 판은 ack 하지 **않고** 한 번 더 돌려(restart_between 이면 그 사이 서버 재시작) 같은 편지로
+          또 깨는지 본다 — 클라이언트의 「알린 id·커서 기억」 시험. 그 뒤 ack."""
+        before = self.unread_snapshot(self.watching)
+        woke = {a: set() for a in self.watching}
         total, lat = 0, []
-        for _ in range(4):
+        pending = []
+        for k in range(5 if probe else 4):
             with cf.ThreadPoolExecutor(max_workers=16) as ex:
                 res = dict(zip(self.watching, ex.map(self.watch_once, self.watching)))
             n = 0
             for addr, (ids, ms) in res.items():
                 lat += [m for m in ms if m is not None]
-                cli = boardhttp.Client(self.srv.base, self.tok[addr], retries=1)
                 for lid in ids:
                     self.wakes[(addr, lid)] = self.wakes.get((addr, lid), 0) + 1
-                    cli.req("POST", "/v0/letters/%s/ack" % lid, {})
+                    woke[addr].add(lid)
+                    pending.append((addr, lid))
                     n += 1
             total += n
-            if not n:
+            if probe and k == 0:
+                if restart_between:
+                    self.srv.restart()
+                continue                      # ack 하지 않고 한 번 더 — 다시 깨면 중복
+            for addr, lid in pending:
+                boardhttp.Client(self.srv.base, self.tok[addr], retries=1).req(
+                    "POST", "/v0/letters/%s/ack" % lid.replace(":", "%3A"), {})
+            pending = []
+            if not n and not (probe and k == 1):
                 break
+        for addr, ids in before.items():
+            for lid in ids - woke[addr]:
+                self.missed.append((phase, addr, lid))
+        self.last_before, self.last_woke = before, woke
         return total, lat
 
-    def unread_left(self, addrs):
-        """감시 중인 게시판에 남은 안 읽은 편지(내가 보낸 것 제외) — 0 이어야 누락이 없다."""
-        left = {}
+    def unread_snapshot(self, addrs):
+        out = {}
         for a in addrs:
-            _, page = self.api.req("GET", "/v0/boards/%s/letters?state=unread&limit=500" % addr_to_url(a))
-            ids = [lt["id"] for lt in page["letters"] if lt["from"] != a]
-            if ids:
-                left[a] = ids
-        return left
+            out[a] = {lt["id"] for lt, _ in self.api.paged("/v0/boards/%s/letters?state=unread" % addr_to_url(a), "0")
+                      if lt["from"] != a}
+        return out
+
+    def unread_left(self, addrs):
+        """감시 중인 게시판에 남은 안 읽은 편지(내가 보낸 것 제외)."""
+        return {a: sorted(ids) for a, ids in self.unread_snapshot(addrs).items() if ids}
 
     def wrong_wakes(self):
         """받는 게시판이 아닌데 깨운 것."""
@@ -300,17 +384,21 @@ class Rehearsal:
     def judge(self, phase, t_start, extra=None):
         dups = sorted(k for k, v in self.wakes.items() if v > 1)
         left = self.unread_left(self.watching)
+        missed = [m for m in self.missed if m[0] == phase]
         wrong = self.wrong_wakes()
         letters = [lt for lt, _ in self.api.paged("/v0/letters", "0")]
         boards = [b["address"] for b in self.api.req("GET", "/v0/boards")[1]["boards"]]
-        m = measure.measure(letters, boards, since=measure.parse_time(t_start), only=set(self.watching), late=3600)
-        self.check(phase, "깨움 누락 0 (감시 게시판에 안 읽은 편지 0)", not left,
-                   "" if not left else "%d게시판 %d통" % (len(left), sum(map(len, left.values()))))
+        sent = set(self.sent)
+        m = measure.measure([lt for lt in letters if lt["id"] in sent], boards, since=measure.parse_time(t_start),
+                            only=set(self.watching), late=3600)
+        self.check(phase, "깨움 누락 0 (파도 직전 안 읽은 편지를 모두 깨움 + 끝나고 남은 것 0)", not left and not missed,
+                   "" if not (left or missed) else "못 깨움 %d · 남음 %d" % (len(missed), sum(map(len, left.values()))))
         self.check(phase, "중복 깨움 0", not dups, "" if not dups else str(dups[:3]))
         self.check(phase, "잘못 깨움 0 (받는 게시판만)", not wrong, "" if not wrong else str(wrong[:3]))
         self.check(phase, "의심 중복(내용 같고 id 다름) 0", not m["suspected_duplicates"], "")
         row = {"phase": phase, "boards": len(boards), "watching": len(self.watching), "letters_board": len(letters),
-               "wakes_total": sum(self.wakes.values()), "dup_wakes": len(dups), "missed": sum(map(len, left.values())),
+               "wakes_total": sum(self.wakes.values()), "dup_wakes": len(dups),
+               "missed": len(missed) + sum(map(len, left.values())),
                "wrong_wakes": len(wrong), "ack_latency": m["latency"]}
         row.update(extra or {})
         return row
@@ -327,7 +415,9 @@ class Rehearsal:
         self.check("P1", "열린 편지 가져오기 오류 0", rc == 0 and c["error"] == 0, "새로 %d" % c["new"])
         self.watching = list(P1)
         first, lat = self.wave("P1")
-        self.check("P1", "첫 감시가 두 세션 앞 열린 편지를 회수", first >= 0, "깨움 %d" % first)
+        exp = sum(len(v) for v in self.last_before.values())
+        self.check("P1", "첫 감시가 두 세션 앞 안 읽은(열린) 편지를 정확히 회수",
+                   exp > 0 and all(self.last_woke[a] == self.last_before[a] for a in P1), "기대 %d · 깨움 %d" % (exp, first))
         n = max(4, int(20 * self.traffic))
         fails = 0
         for i in range(n):
@@ -339,12 +429,16 @@ class Rehearsal:
         for i in range(max(2, int(5 * self.traffic))):
             self.phone_send([P1[i % 2]], "폰 → %s" % P1[i % 2])
         self.check("P1", "보내기 실패 0 (재시작 끼움)", fails == 0, "%d통 · 재시작 1회" % n)
-        w2, lat2 = self.wave("P1")
+        w2, lat2 = self.wave("P1", probe=True)          # ack 전에 한 번 더 돌려 다시 깨는지
         out = self.w / "handoffs-board"
         rc = quiet(vault_export.main, [str(out), "--server", self.srv.base, "--token", self.admin,
                                        "--state", self.export_state + ".p1"])
-        rc2 = quiet(vault_export.main, [str(out), "--check", "--server", self.srv.base, "--token", self.admin])
-        self.check("P1", "사본 내보내기·대조(다름·없음 0)", rc == 0 and rc2 == 0, "%s 파일 %d개" % (out.name, len(list(out.rglob('*.md')))))
+        files = {q.relative_to(out).as_posix(): q for q in out.rglob("*.md")}
+        n_board = len([1 for _ in self.api.paged("/v0/letters", "0")])
+        same = [rel for rel in files if rel in self.originals]
+        diff = [rel for rel in same if hashlib.sha256(files[rel].read_bytes()).hexdigest() != self.originals[rel]]
+        self.check("P1", "사본 = 게시판 편지 수, 가져온 편지는 볼트 원본과 바이트 같음", rc == 0 and len(files) == n_board and not diff,
+                   "파일 %d · 게시판 %d · 원본과 비교 %d · 다름 %d" % (len(files), n_board, len(same), len(diff)))
         row = self.judge("P1", ts, {"seconds": round(time.time() - t0, 1), "restarts": 1, "sent": n,
                                     "wake_latency_ms": self.lat(lat + lat2)})
         self.phases.append(row)
@@ -373,7 +467,7 @@ class Rehearsal:
             p = self.write_letter(self.rnd.choice(non), [self.rnd.choice(pilots)], "비시범 → 시범 %d" % i)
             vault_ids.append(p.stem)
         self.bridge()
-        w, lat = self.wave("P2")
+        w, lat = self.wave("P2", probe=True)
         woke = {lid for (_, lid) in self.wakes}
         self.check("P2", "비시범자 볼트 편지로 시범자가 깸", all(v in woke for v in vault_ids), "%d통 중 %d"
                    % (len(vault_ids), sum(v in woke for v in vault_ids)))
@@ -403,17 +497,25 @@ class Rehearsal:
         self.check("P2", "장애 중 보내기는 실패를 알리고 볼트 파일이 남음", rc != 0 and p.exists() and lid, "rc=%s" % rc)
         self.srv.start()
         self.srv.restarts += 1
+        # 받는 쪽은 상시 감시(긴 폴링)로 기다리는 중 — 복구 가져오기가 그 감시를 깨우면 안 된다(⊕ ack_for)
+        lw = self.long_watch_start(b)
+        time.sleep(1.5)
         rep = self.w / "p2-recover.json"
         quiet(vault_import.main, [str(self.box), "--recursive", "--state", self.import_state, "--ack", "all",
                                   "--server", self.srv.base, "--token", self.admin, "--report", str(rep)])
         res = {r["id"]: r for r in json.loads(rep.read_text())["results"]}
         got = res.get(lid, {})
-        before = dict(self.wakes)
-        self.wave("P2")
-        rewoke = [k for k in self.wakes if k not in before and k[1] == lid]
-        self.check("P2", "복구 가져오기가 장애 편지를 싣고 다시 깨우지 않음",
-                   got.get("result") == "new" and b in got.get("acked", []) and not rewoke,
-                   "결과 %s · 읽음 %s" % (got.get("result"), got.get("acked")))
+        time.sleep(2.0)
+        early = self.long_watch_poll(lw)
+        trigger = self.phone_send([b], "복구 뒤 첫 새 편지")
+        ids = self.long_watch_finish(lw, 20)
+        for x in ids:
+            self.wakes[(b, x)] = self.wakes.get((b, x), 0) + 1
+            boardhttp.Client(self.srv.base, self.tok[b], retries=1).req("POST", "/v0/letters/%s/ack" % x.replace(":", "%3A"), {})
+        self.check("P2", "복구 가져오기가 장애 편지를 읽음으로 싣고, 긴 폴링 중인 감시를 깨우지 않음",
+                   got.get("result") == "new" and b in got.get("acked", []) and early is None and ids == [trigger],
+                   "결과 %s · 읽음 %s · 가져오기 중 깸 %s · 다음 새 편지로 깸 %s" % (got.get("result"), got.get("acked"),
+                                                                   early, ids == [trigger]))
         row = self.judge("P2", ts, {"seconds": round(time.time() - t0, 1), "restarts": 1, "sent": 2 * n,
                                     "wake_latency_ms": self.lat(lat)})
         self.phases.append(row)
@@ -460,7 +562,10 @@ class Rehearsal:
         for i in range(max(2, int(10 * self.traffic))):
             self.phone_send([self.rnd.choice(self.addrs)], "폰 → 직원 %d" % i)
         self.check("P3", "보내기 실패 0 (중간 재시작)", fails == 0, "%d통" % n)
-        w, lat = self.wave("P3")
+        w, lat = self.wave("P3", probe=True, restart_between=True)   # ack 전 재시작을 끼워 다시 깨는지
+        bad = [k for k in self.wakes if k[1] in self.archived_closed]
+        self.check("P3", "archive/ 의 닫힌 방송·접두어 없는 주소 편지로 안 깸", not bad,
+                   "%d통 중 깸 %d" % (len(self.archived_closed), len(bad)))
         r1, r2 = self.bridge()
         rc = quiet(vault_export.main, [str(self.box), "--check", "--server", self.srv.base, "--token", self.admin,
                                        "--report", str(self.w / "p3-check.json")])
@@ -539,10 +644,12 @@ class Rehearsal:
         for ph, name, ok, det in self.checks:
             L.append("| %s | %s | %s | %s |" % (ph, name, "✅" if ok else "❌", det.replace("|", "/")))
         L.append("\n## 읽는 법·한계\n")
-        L.append("- 「깨움 누락 0」= 감시 중인 모든 게시판에 (자기가 보낸 것 빼고) 안 읽은 편지가 남지 않음. 리허설은 깨운 편지만 ack 하므로, 남은 것이 없으면 모두 깨웠다는 뜻이다.")
-        L.append("- 「중복 깨움 0」= 같은 (게시판, 편지)로 두 번 깬 적 없음 — 재시작·재가져오기·다리 왕복을 거쳐도.")
-        L.append("- 한 볼트 폴더를 모두가 같이 쓴다(iCloud 지연 없음). 기기 간 지연·iCloud 동기화·실제 launchd·Tailscale 은 이 리허설 밖이다(MIGRATION P1·P2 점검표).")
-        L.append("- 감시는 `--once` 로 한 번씩 돈다. 상시 감시의 긴 폴링 깨움은 PR #1·#3 의 부하 시험(`client/load_probe.py`, `server/LOADTEST.md`)이 잰다.")
+        L.append("- 「깨움 누락 0」= 파도(감시 전원 한 번씩) **직전에 서버가 말하는 안 읽은 편지**(게시판마다, 자기가 보낸 것 빼고)를 모두 깨웠고, 파도가 끝난 뒤 남은 안 읽은 편지가 0. 가져오기가 대신 찍은 읽음(`--ack`)은 파도 전에 끝나므로 기준에서 빠진다.")
+        L.append("- 「중복 깨움 0」= 단계마다 한 번, 깨운 편지를 **ack 하지 않은 채** 감시를 한 번 더 돌려도(P3 은 그 사이 서버 재시작) 같은 (게시판, 편지)로 다시 깨지 않음 — 클라이언트의 「알린 id·커서 기억」 시험. (상태 파일을 지우면 이 점검이 실패하는 것을 확인했다.)")
+        L.append("- P2 복구 점검은 받는 쪽 감시를 **긴 폴링 상시 감시**로 걸어 둔 채 복구 가져오기(`--ack all`)를 돌린다 — 저장과 읽음이 한 트랜잭션(⊕ `ack_for`)이 아니면 실패한다(빼고 돌려 실패를 확인했다).")
+        L.append("- ack 지연은 리허설이 보낸 편지만으로 잰다(가져온 편지의 대리 ack 는 뺀다). 감시를 파도로 돌리므로 절대값이 아니라 0 누락·0 중복 판정용.")
+        L.append("- 한 볼트 폴더를 모두가 같이 쓴다(iCloud 지연 없음). 기기 간 지연·iCloud 동기화·실제 launchd·Tailscale 은 이 리허설 밖이다(MIGRATION P1·P2 점검표). 볼트에서 파일을 옮기는 경우는 `tests/roundtrip` 이 본다.")
+        L.append("- 상시 감시의 긴 폴링 깨움 지연은 PR #1·#3 의 부하 시험(`client/load_probe.py`, `server/LOADTEST.md`)이 잰다.")
         return "\n".join(L) + "\n"
 
 
@@ -559,6 +666,8 @@ def main(argv=None):
     t0 = time.time()
     tmp = None
     work = a.work
+    if work:
+        pathlib.Path(work).mkdir(parents=True, exist_ok=True)
     if not work:
         tmp = tempfile.TemporaryDirectory(prefix="bm-rehearsal-")
         work = tmp.name

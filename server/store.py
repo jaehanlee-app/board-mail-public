@@ -851,7 +851,9 @@ class Store:
                    "from": from_addr, "seq": seq}
         if ack_for:
             summary["acked_for"] = ack_for
-        if self.listeners and not ack_for:      # 이미 읽음으로 들어온 가져오기 편지는 푸시하지 않는다
+        # 받는 쪽이 모두 이미 읽음으로 들어온 가져오기 편지(방송 포함)는 푸시하지 않는다. 일부만 덮으면 푸시한다.
+        silent = bool(ack_for) and (to == [BROADCAST] or set(to + cc) <= set(ack_for))
+        if self.listeners and not silent:
             info = dict(summary, to=to, cc=cc, subject=subject, impact=impact,
                         for_program=for_program)
             for fn in list(self.listeners):

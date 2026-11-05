@@ -112,8 +112,40 @@ def raw_watcher(addr):
     return False
 
 
+def client_lock_held(addr):
+    """client/board_watch.py 가 잡는 OS 파일 잠금(<설정>/state/<주소>.json.lock)이 잡혀 있나.
+    프로세스가 죽으면 OS 가 풀므로 pid 재사용 문제가 없다 — 래퍼 없이 건 감시도, Windows 도 잡힌다."""
+    lp = config_dir() / "state" / (addr_url(addr) + ".json.lock")
+    if not lp.exists():
+        return False
+    try:
+        fh = open(lp, "a+")
+    except OSError:
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            return False
+        import fcntl
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False
+    finally:
+        fh.close()
+
+
 def is_watching(addr):
-    return watcher_pid(addr) is not None or raw_watcher(addr)
+    return client_lock_held(addr) or watcher_pid(addr) is not None or raw_watcher(addr)
 
 
 def save_state(addr, **kw):
@@ -216,6 +248,9 @@ def cmd_watch(addr, extra):
                 pidf.unlink()
         except (OSError, IndexError):
             pass
+    if rc == 3:                                  # 클라이언트 잠금: 같은 주소 감시가 이미 있다(래퍼 밖에서 건 것)
+        print("👀 %s 감시가 이미 돈다 — 다시 걸 필요 없다. 이 출력은 새 편지가 아니다." % addr)
+        return 0
     state = {0: "woke", 2: "config_error"}.get(rc, "stopped")
     st = load_state(addr)
     save_state(addr, state=state, rc=rc, wakes=st.get("wakes", 0) + (rc == 0),
@@ -290,7 +325,7 @@ def main(argv=None):
         if cmd == "status":
             pid = watcher_pid(addr)
             st = load_state(addr)
-            if pid or raw_watcher(addr):
+            if pid or client_lock_held(addr) or raw_watcher(addr):
                 print("👀 %s 감시 중%s" % (addr, " (pid %d)" % pid if pid else " (래퍼 없이)"))
                 return 0
             print("💤 %s 감시 없음 — 마지막: %s %s" % (addr, st.get("state", "-"), st.get("last_exit", "")))

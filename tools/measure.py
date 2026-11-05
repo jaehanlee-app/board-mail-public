@@ -50,7 +50,22 @@ def recipients_of(lt, boards):
     return out
 
 
-def measure(letters, boards, since=None, until=None, only=None, late=600, now=None):
+def unread_map(cli, boards):
+    """게시판마다 서버가 말하는 안 읽은 편지 id 집합 — 수신 규칙(방송 시작점 등)을 추측하지 않고 서버에 묻는다."""
+    out = {}
+    for b in boards:
+        u = b.replace(":", "__", 1)
+        q = "/v0/boards/%s/letters?state=unread" % u + ("&reader=user" if b == "user" else "")
+        try:
+            out[b] = {lt["id"] for lt, _ in cli.paged(q, "0")}
+        except boardhttp.HttpError:
+            pass
+    return out
+
+
+def measure(letters, boards, since=None, until=None, only=None, late=600, now=None, unread=None):
+    """unread = unread_map(…) 를 주면 미확인·누락 후보를 서버의 안 읽은 목록으로 센다(정확).
+    안 주면 수신 게시판을 추측한다(방송 = 아는 게시판 전부 — 서버의 방송 시작점은 모른다)."""
     now = now or dt.datetime.now(KST)
     lat, per_board, unacked, missing, sigs = [], {}, [], [], {}
     n = 0
@@ -69,6 +84,8 @@ def measure(letters, boards, since=None, until=None, only=None, late=600, now=No
                 s = (acks[b] - c).total_seconds()
                 lat.append(s)
                 per_board.setdefault(b, []).append(s)
+            elif unread is not None and lt["id"] not in unread.get(b, ()):
+                continue                       # 서버가 이 게시판 앞으로 보지 않는다(방송 시작점 등)
             else:
                 age = (now - c).total_seconds()
                 row = {"id": lt["id"], "board": b, "age_s": round(age)}
@@ -104,7 +121,8 @@ def main(argv=None):
     boards = [x["address"] for x in b.get("boards", [])]
     letters = [lt for lt, _ in cli.paged("/v0/letters", "0")]
     only = set(a.boards.split(",")) if a.boards else None
-    r = measure(letters, boards, parse_time(a.since_time), parse_time(a.until_time), only, a.late)
+    r = measure(letters, boards, parse_time(a.since_time), parse_time(a.until_time), only, a.late,
+                unread=unread_map(cli, sorted(only) if only else boards))
     if a.json:
         print(json.dumps(r, ensure_ascii=False, indent=1))
     else:

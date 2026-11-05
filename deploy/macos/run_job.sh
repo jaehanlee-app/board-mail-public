@@ -55,7 +55,7 @@ case "${1:-}" in
       STATE="${BOARD_MAIL_IMPORT_STATE:-$HOME/Library/Application Support/board-mail/import-state.json}"
       mkdir -p "$(dirname "$STATE")"
       echo "$(ts) [import] ← $BOARD_MAIL_IMPORT_DIR"
-      exec "$PY" tools/vault_import.py "$BOARD_MAIL_IMPORT_DIR" --state "$STATE" --ack "${BOARD_MAIL_IMPORT_ACK:-closed}" --quiet
+      exec "$PY" tools/vault_import.py "$BOARD_MAIL_IMPORT_DIR" --recursive --state "$STATE" --ack "${BOARD_MAIL_IMPORT_ACK:-closed}" --quiet
     fi
     : "${BOARD_MAIL_EXPORT_DIR:?BOARD_MAIL_EXPORT_DIR 가 필요하다}"
     STATE="${BOARD_MAIL_EXPORT_STATE:-$HOME/Library/Application Support/board-mail/export-state.json}"
