@@ -273,7 +273,7 @@ server/board-admin --db "$HOME/Library/Application Support/board-mail/board-mail
 python3 -m unittest discover -s server/tests -t .
 ```
 
-`python3 -m unittest`(루트)나 `cd server && python3 -m unittest` 도 된다. 100건 남짓, 약 1분. 임시 폴더에 DB 를 만들고 실제 HTTP 서버를 무작위 포트로 띄운다.
+`python3 -m unittest`(루트)나 `cd server && python3 -m unittest` 도 된다. 120건 남짓, 약 1분 20초. 임시 폴더에 DB 를 만들고 실제 HTTP 서버를 무작위 포트로 띄운다.
 
 | 파일 | 덮는 것 |
 |---|---|
@@ -287,6 +287,7 @@ python3 -m unittest discover -s server/tests -t .
 | `test_schema.py` | 새 DB = 최신 판 · v1→v2 마이그레이션(자료 보존·사본) · 새 판 DB 거부 · 실패 시 되돌림 · 백업 찌꺼기 없음 · `vault_fmt` 숨김 |
 | `test_admin_cli.py` | `board-admin` 로컬·`--url` 두 길 · 옛 꼴 명령 · 감싸개 스크립트 |
 | `test_perf.py` | (세션 G) 게시판 목록 색인·복원 뒤 seq |
+| `test_review.py` | 자체 검토 2라운드에서 찾은 결함 재발 방지 — 마스킹 1MB 선형 시간 · BEGIN 실패 잠금 · 깊은 meta/일괄 · 통계 캐시 TTL·묶음=게시판별 · 공정한 관문 · 큰 편지 ack · 쪽 이스케이프 · 섞인 줄 끝/BOM · 상태 변경 CRLF · 도는 서버 복원 거부(SIGTERM 뒤 허용·SIGKILL 찌꺼기 무시) · 지운 게시판 되살림 · 폐기 주소 마이그레이션 · GET 본문/OPTIONS · 지운 DB 재생성 안 함 |
 
 부하·복구 시험(진짜 서버 프로세스, SIGTERM·SIGKILL 재시작, 백업·복원 포함):
 

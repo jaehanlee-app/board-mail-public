@@ -120,33 +120,36 @@ STATUS_RE = re.compile(r"^[a-z][a-z0-9_\-]{0,31}$")
 
 
 class FairGate:
-    """동시 읽기 수를 묶는 관문 — 먼저 온 차례대로(FIFO).
+    """동시 읽기 수를 묶는 관문 — 먼저 온 차례대로(FIFO), 자리를 **다음 사람에게 바로 넘긴다**.
 
-    threading.Semaphore 는 공정하지 않아, 게시판 80개 통계처럼 관문을 짧게 여러 번 잡는 쪽이 풀자마자
-    다시 잡아 기다리던 긴 폴링 조회가 통째로 9초 넘게 굶었다(검토 2)."""
+    - threading.Semaphore 는 공정하지 않아, 관문을 짧게 여러 번 잡는 쪽이 풀자마자 다시 잡아 기다리던
+      조회가 9초 넘게 굶었다(검토 2).
+    - Condition.notify_all 로 만든 첫 판은 풀 때마다 기다리는 80 스레드를 다 깨워 부하 시험 전달 지연이
+      p50 0.06→0.66초로 나빠졌다. 그래서 기다리는 쪽마다 Event 를 두고 다음 하나만 깨운다."""
 
     def __init__(self, n=1):
         import collections
         self.n = max(1, n)
         self.busy = 0
-        self.cond = threading.Condition()
+        self.lock = threading.Lock()
         self.queue = collections.deque()
 
     def __enter__(self):
-        me = object()
-        with self.cond:
-            self.queue.append(me)
-            while self.queue[0] is not me or self.busy >= self.n:
-                self.cond.wait()
-            self.queue.popleft()
-            self.busy += 1
-            self.cond.notify_all()        # 다음 차례도 자리가 있으면 들어오게
+        with self.lock:
+            if self.busy < self.n and not self.queue:
+                self.busy += 1
+                return self
+            ev = threading.Event()
+            self.queue.append(ev)
+        ev.wait()                        # 자리는 넘겨받았다(busy 는 그대로)
         return self
 
     def __exit__(self, *a):
-        with self.cond:
-            self.busy -= 1
-            self.cond.notify_all()
+        with self.lock:
+            if self.queue:
+                self.queue.popleft().set()
+            else:
+                self.busy -= 1
         return False
 
 
