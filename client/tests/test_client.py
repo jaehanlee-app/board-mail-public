@@ -99,7 +99,7 @@ class CommonTest(Base):
 
     def test_letter_id_format(self):
         lid = bc.new_letter_id("role:coordinator")
-        self.assertRegex(lid, r"^\d{6}-\d{6}_role:coordinator_\d{6}$")
+        self.assertRegex(lid, r"^\d{6}-\d{6}_role__coordinator_\d{6}$")
 
     def test_frontmatter(self):
         fm, body = bc.parse_frontmatter(SAMPLE)
@@ -163,7 +163,7 @@ class SendTest(Base):
             self.assertEqual(code, 0, err)
             text = read(p)
             lid = re.search(r"^id: (\S+)$", text, re.M).group(1)
-            self.assertRegex(lid, r"^\d{6}-\d{6}_role:lead_\d{6}$")
+            self.assertRegex(lid, r"^\d{6}-\d{6}_role__lead_\d{6}$")
             self.assertTrue(text.startswith("---\ntype: handoff\n"))
             self.assertTrue(text.endswith(SAMPLE.split("---\n", 2)[2]))   # 본문은 그대로
             code, out, _ = call(board_send.main, [p])                      # 재전송

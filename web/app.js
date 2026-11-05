@@ -86,7 +86,9 @@
       .replace(/[*`>|]+|^\s*[-+]\s/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
   }
   function isReadField(l) {
-    return !!(l.acked || l.acked_at || l.read === true || l.read_at || l.state === 'read' || l.state === 'acked');
+    if (l.acked || l.acked_at || l.read === true || l.read_at || l.state === 'read' || l.state === 'acked') return true;
+    // API v1: 편지 객체의 acks[] — 폰(관리자 토큰)이 확인하면 서버가 board "user" 로 기록한다
+    return Array.isArray(l.acks) && l.acks.some(function (a) { return a && a.board === (settings.from || 'user'); });
   }
 
   // ───────── 오류 ─────────
@@ -109,7 +111,7 @@
         });
       }, function () { throw new ApiError(0, '서버에 닿지 않습니다'); });
     },
-    // 게시판 목록: API v0 에 목록 끝점이 없다 → /v0/boards 를 먼저 시도하고, 없으면 설정의 목록을 쓴다.
+    // 게시판 목록: API v1 GET /v0/boards → {boards:[{address,url}]}. 404 등 옛 서버면 설정의 목록을 쓴다.
     boards: function () {
       return real.req('GET', '/v0/boards').then(function (r) {
         var list = pickList(r, ['boards', 'items', 'data']);
@@ -288,6 +290,7 @@
   }
   function loading() { view.innerHTML = '<div class="spinner">불러오는 중…</div>'; }
   function showError(e) {
+    if (e instanceof ApiError && e.status === 403) e.message = '이 토큰으로는 볼 수 없습니다(관리자 토큰이 필요합니다) — ' + e.message;
     if (e instanceof ApiError && e.status === 401) {
       toast('토큰이 맞지 않습니다. 다시 입력하세요.');
       go('#/login'); return;
@@ -325,7 +328,8 @@
       settings.token = f.token.value.trim(); settings.base = f.base.value.trim(); settings.mock = false;
       btn.disabled = true; btn.textContent = '확인 중…';
       // 토큰 확인: 첫 게시판(또는 /v0/boards)을 한 번 불러 본다
-      var probe = settings.boards.length ? real.letters(settings.boards[0], 'unread') : real.boards();
+      // 토큰 확인: GET /v0/boards (API v1 — 관리자는 전체, 게시판 토큰은 자기 것). 401 이면 토큰 틀림
+      var probe = real.boards();
       probe.then(function () { saveSettings(); go('#/'); }, function (e) {
         btn.disabled = false; btn.textContent = '열기';
         var err = $('#err'); err.hidden = false;

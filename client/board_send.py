@@ -51,7 +51,7 @@ def build(text, with_meta=False):
         "for_program": fm.get("for_program") or "",
     }
     if fm.get("id"):
-        letter["id"] = fm["id"]
+        letter["id"] = bc.normalize_id(fm["id"])     # 옛 `role:coordinator` 꼴 id → `role__coordinator`
     meta = {k: v for k, v in fm.items() if k not in KNOWN}
     if meta and with_meta:
         letter["meta"] = meta
@@ -67,6 +67,18 @@ def write_id(path, text, lid):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="") as fh:
         fh.write(new)
+    os.replace(tmp, path)
+
+
+def fix_id(path, text, old, new):
+    """frontmatter 의 `id: <old>` 줄을 `id: <new>` 로 — 볼트 사본(WP4)과 같은 id 를 지키려고."""
+    import re
+    m = bc.FM.match(text)
+    head = re.sub(r"(?m)^(id:[ \t]*)['\"]?" + re.escape(old) + r"['\"]?[ \t]*$",
+                  lambda mm: mm.group(1) + new, text[: m.end()], count=1)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        fh.write(head + text[m.end():])
     os.replace(tmp, path)
 
 
@@ -92,6 +104,10 @@ def main(argv=None):
         print(f"❌ 편지 오류: {e}", file=sys.stderr)
         return 2
 
+    if "id" in letter and letter["id"] != fm.get("id"):
+        print(f"↺ id 의 `:` 를 `__` 로 바꿨다: {fm['id']} → {letter['id']}", file=sys.stderr)
+        if a.file != "-" and not a.no_write_id and not a.dry_run:
+            fix_id(a.file, text, fm["id"], letter["id"])
     if "id" not in letter:
         letter["id"] = bc.new_letter_id(letter["from"])
         if a.file != "-" and not a.no_write_id and not a.dry_run:
@@ -116,6 +132,10 @@ def main(argv=None):
         if e.status == 409:                               # 이미 있음 = 멱등 성공
             print(f"✅ 이미 올라가 있음 (중복 무시) {letter['id']}")
             return 0
+        if e.status in (401, 403):
+            why = "토큰이 틀렸거나 폐기됐다" if e.status == 401 else f"이 토큰으로는 from={letter['from']} 로 보낼 수 없다"
+            print(f"❌ 인증 거절({e.status}) — {why}", file=sys.stderr)
+            return 2
         print(f"❌ 서버 거절: {e}", file=sys.stderr)
         return 2
     r = r if isinstance(r, dict) else {}

@@ -5,7 +5,7 @@
 표준 라이브러리만 쓴다. Python 3.8+ (macOS 기본 python3 포함).
 
 설정 찾는 순서 (앞이 이긴다):
-  서버 주소  : --server  >  $BOARD_URL  >  <설정폴더>/server  >  http://127.0.0.1:8765
+  서버 주소  : --server  >  $BOARD_URL  >  <설정폴더>/server  >  http://127.0.0.1:8787
   토큰       : --token   >  $BOARD_TOKEN  >  <설정폴더>/tokens/<주소__>  >  <설정폴더>/token
   설정폴더   : $BOARD_MAIL_HOME  >  $XDG_CONFIG_HOME/board-mail  >  ~/.config/board-mail
   상태(커서) : <설정폴더>/state/<주소__>.json
@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DEFAULT_SERVER = "http://127.0.0.1:8765"
+DEFAULT_SERVER = "http://127.0.0.1:8787"
 API = "/v0"
 TIMEOUT = 10
 KST = datetime.timezone(datetime.timedelta(hours=9), "Asia/Seoul")
@@ -157,22 +157,39 @@ class Client:
     def health(self):
         return self.request("GET", "/health")
 
-    def letters(self, addr, since=None, state="unread"):
-        """한 쪽 → (편지 목록, next_cursor)."""
-        r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters",
-                         query={"since": since, "state": state})
-        return letter_list(r), (r.get("next_cursor") if isinstance(r, dict) else None)
+    def letters(self, addr, since=None, state="unread", wait=0):
+        """한 쪽 → (편지 목록, next_cursor, has_more 또는 None).
 
-    def all_letters(self, addr, since=None, state="unread", max_pages=50):
-        """next_cursor 를 따라 끝까지 → (편지 목록, 마지막 커서)."""
+        wait>0 이면 서버 장기 폴링(API.md v1 `wait`, 최대 30초): 줄 편지가 없으면 서버가
+        새 편지가 생길 때까지 붙들고 있다가 답한다. 요청 시간 제한은 wait 만큼 늘린다.
+        """
+        query = {"since": since, "state": state}
+        if wait:
+            query["wait"] = int(wait)
+        old = self.timeout
+        if wait:
+            self.timeout = max(old, wait + TIMEOUT)
+        try:
+            r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters",
+                             query=query)
+        finally:
+            self.timeout = old
+        if isinstance(r, dict):
+            return letter_list(r), r.get("next_cursor"), r.get("has_more")
+        return letter_list(r), None, False
+
+    def all_letters(self, addr, since=None, state="unread", max_pages=50, wait=0):
+        """next_cursor 를 따라 끝까지 → (편지 목록, 마지막 커서). 장기 폴링은 첫 쪽만."""
         out, cur = [], since
-        for _ in range(max_pages):
-            batch, nxt = self.letters(addr, since=cur, state=state)
+        for i in range(max_pages):
+            batch, nxt, more = self.letters(addr, since=cur, state=state, wait=wait if i == 0 else 0)
             out.extend(batch)
             if not batch or not nxt or nxt == cur:
                 cur = nxt or cur
                 break
             cur = nxt
+            if more is False:           # 서버가 끝이라고 했다(has_more 를 안 주면 빈 쪽까지 따라간다)
+                break
         return out, cur
 
     def letter(self, lid):
@@ -197,10 +214,23 @@ def letter_list(r):
 
 
 # ── 편지 ───────────────────────────────────────────────────────────────────
+def id_part(addr):
+    """편지 id 안의 발신자 표기 — `role:coordinator` → `role__coordinator` (서버 `store.id_part` 와 같다).
+
+    id 에는 `:` 를 쓰지 않는다(API.md v1): URL 경로·볼트 파일명(Windows)에 그대로 쓰기 때문.
+    """
+    return re.sub(r"[^A-Za-z0-9_.\-]", "-", str(addr).replace(":", "__"))
+
+
 def new_letter_id(sender, now=None):
-    """`YYMMDD-HHMMSS_<from>_<6자리 난수>` (Asia/Seoul). from 은 주소 그대로(`role:coordinator`)."""
+    """`YYMMDD-HHMMSS_<from__>_<6자리 난수>` (Asia/Seoul). 예: `261105-122210_role__coordinator_119658`."""
     now = now or datetime.datetime.now(KST)
-    return f"{now:%y%m%d-%H%M%S}_{sender}_{random.SystemRandom().randrange(10**6):06d}"
+    return f"{now:%y%m%d-%H%M%S}_{id_part(sender)}_{random.SystemRandom().randrange(10**6):06d}"
+
+
+def normalize_id(lid):
+    """옛 클라이언트가 만든 `…_role:coordinator_…` 꼴 id 를 서버가 받는 꼴로 — `:` → `__`."""
+    return str(lid).strip().replace(":", "__")
 
 
 def as_list(v):

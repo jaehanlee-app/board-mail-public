@@ -16,7 +16,8 @@
     inbox.py 위치: --inbox-py  >  $BOARD_INBOX_PY  >  (없으면 폴백 불가 — 서버 재시도만)
 
 쓰는 법 (run_in_background):
-    python3 client/board_watch.py role:coordinator                    # 5초 간격
+    python3 client/board_watch.py role:coordinator                    # 장기 폴링 25초 + 5초 간격
+    python3 client/board_watch.py role:coordinator --wait 0           # 장기 폴링 끔(순수 5초 폴링)
     python3 client/board_watch.py role:coordinator --interval 3
     python3 client/board_watch.py role:coordinator --once             # 시험: 한 번만 보고 끝
     python3 client/board_watch.py role:coordinator --inbox-py ~/vault/_meta/tools/inbox.py
@@ -33,6 +34,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_common as bc  # noqa: E402
 
+DEFAULT_WAIT = 25                    # 서버 장기 폴링 초(서버 상한 30)
 SEEN_MAX = 1000                      # 상태 파일에 남길 알린 id 수
 NAME = re.compile(r"(\S+\.md)\s*$")  # inbox.py 출력 끝의 파일명 (inbox_watch.py 와 같은 규칙)
 
@@ -47,6 +49,8 @@ def rearm_hint(a):
     extra = ""
     if a.interval != 5:
         extra += f" --interval {a.interval:g}"
+    if a.wait != DEFAULT_WAIT:
+        extra += f" --wait {a.wait:g}"
     if a.inbox_py:
         extra += f" --inbox-py {a.inbox_py}"
     return (f"↻ 처리 뒤 재장전하라 (run_in_background):\n"
@@ -75,7 +79,8 @@ class Watch:
 
     def poll(self):
         """서버 한 번 → 새 편지 목록. Unreachable/ApiError 는 위로."""
-        letters, nxt = self.c.all_letters(self.a.addr, since=self.cursor, state="unread")
+        letters, nxt = self.c.all_letters(self.a.addr, since=self.cursor, state="unread",
+                                          wait=self.a.wait)
         seen = set(self.seen)
         new, ids = [], set()
         for l in letters:
@@ -135,14 +140,19 @@ def run(a):
     need_base = w.fresh and a.baseline   # 첫 성공 폴링을 기준으로 삼는다
     log(f"👀 {a.addr} 감시 시작 — {c.server} · {a.interval:g}초 간격 · 상태 {w.path}")
 
+    last = 0.0
     while True:
         if not first:
-            time.sleep(a.fallback_interval if fallback is not None else a.interval)
+            gap = a.fallback_interval if fallback is not None else a.interval
+            # 장기 폴링으로 이미 기다린 만큼은 빼고 쉰다(서버가 wait 를 무시해도 간격은 지킨다)
+            time.sleep(max(0.0, gap - (time.monotonic() - last)))
+        last = time.monotonic()
         try:
             new, nxt = w.poll()
         except bc.ApiError as e:
             if e.status in (401, 403):
-                log(f"❌ 인증 거절({e.status}) — {a.addr} 게시판 토큰을 확인하라")
+                why = "토큰이 틀렸거나 폐기됐다" if e.status == 401 else f"이 토큰은 {a.addr} 게시판 것이 아니다"
+                log(f"❌ 인증 거절({e.status}) — {why}. {a.addr} 게시판 토큰을 확인하라")
                 return 2
             log(f"⚠️ 서버 거절: {e}")
             new, nxt = None, None
@@ -207,6 +217,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="board-mail 감시 — 새 편지 오면 요약 출력 후 종료")
     ap.add_argument("addr", help="내 주소, 예: role:coordinator")
     ap.add_argument("--interval", type=float, default=5, help="폴링 간격(초), 기본 5")
+    ap.add_argument("--wait", type=float, default=DEFAULT_WAIT,
+                    help=f"서버 장기 폴링 초(0=끔, 서버 상한 30), 기본 {DEFAULT_WAIT}")
     ap.add_argument("--server", help="서버 주소 (기본 $BOARD_URL)")
     ap.add_argument("--token", help="토큰 (기본 $BOARD_TOKEN 또는 설정 파일 — 명령줄은 비권장)")
     ap.add_argument("--state", help="상태 파일 경로 (기본 <설정폴더>/state/<주소>.json)")
@@ -218,6 +230,8 @@ def main(argv=None):
     ap.add_argument("--inbox-py", help="폴백용 현행 inbox.py 경로 (기본 $BOARD_INBOX_PY)")
     ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초)")
     a = ap.parse_args(argv)
+    if a.once:
+        a.wait = 0                       # --once 는 바로 답을 본다
     bc.utf8_stdio()
     try:
         return run(a)
