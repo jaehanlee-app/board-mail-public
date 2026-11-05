@@ -34,7 +34,9 @@ class Store:
         self.fail_next = 0                  # >0 이면 그만큼 500
         self.delay = 0.0                    # 응답 전 쉬는 초
         self.page_max = 100
-        self.no_v1 = False                  # True 면 상태·일괄 ack 끝점이 없는 옛 서버
+        self.no_v1 = False
+        self.health_cursor = True
+        self.cursor_check = False           # True 면 since 가 서버보다 앞일 때 409 cursor_ahead (통합 F 서버)                  # True 면 상태·일괄 ack 끝점이 없는 옛 서버
         self.reject_wait = False            # True 면 wait 파라미터에 400 (옛 서버 흉내)
 
     def add(self, **kw):
@@ -122,7 +124,10 @@ def make_handler(store):
                 store.fail_next -= 1
                 return self._err(500, "boom")
             if parts == ["v0", "health"]:
-                return self._send(200, {"ok": True, "api": "v0", "cursor": str(len(store.letters))})
+                h = {"ok": True, "api": "v0"}
+                if store.health_cursor:
+                    h["cursor"] = str(len(store.letters))
+                return self._send(200, h)
             who = self._who()
             if not who:
                 return self._err(401, "unauthorized")
@@ -133,8 +138,8 @@ def make_handler(store):
             if method == "POST" and parts == ["v0", "letters"]:
                 if who != "*" and body.get("from") != who:
                     return self._err(403, "forbidden")
-                if body.get("id") and ":" in body["id"]:
-                    return self._err(400, "bad_id")
+                if len((body.get("body_md") or "").encode("utf-8")) > 1024 * 1024:
+                    return self._err(413, "too_large")
                 with store.lock:
                     old = next((x for x in store.letters if x["id"] == body.get("id")), None)
                 if old and old["from"] != body.get("from"):
@@ -155,6 +160,8 @@ def make_handler(store):
                     return self._err(400, "bad_request")
                 if store.reject_wait and "wait" in q:
                     return self._err(400, "bad_request")
+                if store.cursor_check and since > len(store.letters):
+                    return self._err(409, "cursor_ahead")
                 unread = q.get("state") == "unread"
                 want_status = q.get("status")
                 deadline = time.monotonic() + wait
