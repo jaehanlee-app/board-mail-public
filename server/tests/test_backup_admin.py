@@ -48,6 +48,24 @@ class BackupTest(unittest.TestCase):
         self.assertGreater(post(st2, 5)["seq"], 3)
         st2.close()
 
+    def test_backup_leaves_single_file(self):
+        """백업 폴더에 *.tmp-wal / *.tmp-shm / *-wal 찌꺼기가 남지 않는다(서버 WAL 모드에서도)."""
+        st = Store(self.db)
+        post(st, 1)
+        for _ in range(3):
+            dst, _info = backup.backup(self.db, self.d / "bk")
+            backup.verify(dst)
+        st.close()
+        names = sorted(p.name for p in (self.d / "bk").iterdir())
+        self.assertTrue(names and all(n.endswith(".sqlite3") for n in names), names)
+        c = sqlite3.connect(str(dst))
+        self.assertEqual(c.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+        c.close()
+        target, saved, info = backup.restore(dst, self.db)       # 복원한 DB 는 서버가 다시 WAL 로 연다
+        st2 = Store(self.db)
+        self.assertEqual(st2.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        st2.close()
+
     def test_restore_into_running_server(self):
         """서버 재시작 + 복원 시나리오: 멈춤 → 복원 → 다시 띄움 → 회수."""
         s = LiveServer(str(self.db))
