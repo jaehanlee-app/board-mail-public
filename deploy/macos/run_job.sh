@@ -15,6 +15,23 @@ mkdir -p "$LOGDIR"
 cd "$REPO" || exit 1
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 
+# 서버 주소: BOARD_MAIL_URL 이 비었으면 듣는 방식대로 정한다. tailscale 모드의 서버는 100.x 에만 열린다.
+if [ -z "${BOARD_MAIL_URL:-}" ]; then
+  if [ "${BOARD_MAIL_BIND:-tailscale}" = tailscale ]; then
+    TS="${TAILSCALE_BIN:-}"
+    if [ -z "$TS" ]; then
+      for c in tailscale /opt/homebrew/bin/tailscale /usr/local/bin/tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+        if command -v "$c" >/dev/null 2>&1; then TS="$(command -v "$c")"; break; fi
+      done
+    fi
+    IP="$([ -n "$TS" ] && "$TS" ip -4 2>/dev/null | head -n 1)"
+    BOARD_MAIL_URL="http://${IP:-127.0.0.1}:${BOARD_MAIL_PORT:-8787}"
+  else
+    BOARD_MAIL_URL="http://127.0.0.1:${BOARD_MAIL_PORT:-8787}"
+  fi
+fi
+export BOARD_MAIL_URL
+
 case "${1:-}" in
   backup)
     exec >>"$LOGDIR/backup.log" 2>&1

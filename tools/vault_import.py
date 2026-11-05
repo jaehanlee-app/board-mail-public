@@ -185,8 +185,16 @@ def main(argv=None):
         if a.dry_run:
             res["result"] = "planned"
         else:
+            closed_ = str(post["meta"].get("status", "open")) != "open"
+            body = post
+            if (a.ack == "closed" and closed_) or a.ack == "all":
+                # 저장과 읽음을 한 트랜잭션에서(서버 ⊕ ack_for) — 긴 폴링 감시가 ack 보다 먼저 깨지 않게.
+                # 이미 있던 편지면 서버는 ack_for 를 무시한다 → 아래 ack_boards 가 맞춘다(옛 서버도 같다).
+                targets = [b for b in vaultfmt.recipients(post, pool)
+                           if b == "user" or vaultfmt.ADDR_FULL_RE.match(b)]   # 서버 목록의 접두어 없는 이름은 뺀다
+                body = dict(post, ack_for=targets) if targets else post
             try:
-                st, out = cli.req("POST", "/v0/letters", post)
+                st, out = cli.req("POST", "/v0/letters", body)
                 res["result"] = "duplicate" if out.get("duplicate") else "new"
                 res["cursor"] = out.get("cursor")
                 counts[res["result"]] += 1
@@ -195,7 +203,8 @@ def main(argv=None):
                 #   — 그때 없던 게시판(나중에 발급)·볼트에서 뒤늦게 닫은 편지까지 맞춘다.
                 # all: 새로 든 편지만(이미 있던 열린 편지를 읽음으로 바꾸지 않는다).
                 if (a.ack == "closed" and closed) or (a.ack == "all" and res["result"] == "new"):
-                    res["acked"] = ack_boards(cli, post, pool)
+                    res["acked"] = list(out.get("acked_for") or []) + [
+                        b for b in ack_boards(cli, post, pool) if b not in (out.get("acked_for") or [])]
                     counts["acked"] += len(res["acked"])
             except boardhttp.HttpError as e:
                 res["result"] = "error"

@@ -235,6 +235,37 @@ class RoundTrip(unittest.TestCase):
         res = subprocess.run([sys.executable, str(tools / "inbox.py"), "role:r46"], capture_output=True, text=True)
         self.assertIn(r["id"].replace(":", "__") + ".md", res.stdout)
 
+    def test_9_closed_import_does_not_wake_long_poll(self):
+        """닫힌 볼트 편지를 가져오는 순간 긴 폴링 중인 감시가 깨지 않는다(저장·읽음 한 트랜잭션 — ⊕ ack_for).
+        (예전에는 저장 → 대기자 알림 → 그 뒤 ack 라, 감시가 acked_at=null 로 받아 깼다 — 검토에서 찾음)"""
+        import threading
+        tok = self.srv.store.issue_token("role:poller")["token"]
+        cur = self.srv.req("GET", "/v0/health")[1]["cursor"]          # 지금 맨 끝부터 기다린다
+        got = {}
+
+        def poll():
+            got["r"] = self.srv.req("GET", "/v0/boards/role__poller/letters?state=unread&since=%s&wait=4" % cur,
+                                    token=tok)
+        th = threading.Thread(target=poll)
+        th.start()
+        import time as _t
+        _t.sleep(0.5)
+        d = pathlib.Path(self.tmp.name) / "lp"
+        d.mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        (d / "closed-to-poller.md").write_text(src.replace("to: role:lead", "to: role:poller"), encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1, out)
+        th.join(10)
+        st, page = got["r"]
+        self.assertEqual(st, 200)
+        self.assertEqual([x["id"] for x in page["letters"]], [], "닫힌 편지로 감시가 깼다")
+        self.assertIn("role:poller", rep["results"][0]["acked"])
+        # ack_for 는 관리자만
+        st, r = self.srv.req("POST", "/v0/letters", token=tok, body={"to": ["role:x"], "subject": "s", "body_md": "b",
+                                                                      "ack_for": ["role:x"]})
+        self.assertEqual(st, 403)
+
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
         st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={

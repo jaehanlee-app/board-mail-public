@@ -226,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
         out = {"id": summary["id"], "created_at": summary["created_at"],
                "masked_count": summary["masked_count"], "duplicate": not created,
                "cursor": str(summary["seq"])}
+        if summary.get("acked_for"):
+            out["acked_for"] = summary["acked_for"]
         self.send_json(201 if created else 200, out)
 
     def _limit(self, q):

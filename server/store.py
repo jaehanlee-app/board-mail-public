@@ -295,6 +295,14 @@ class Store:
                              % principal["address"])
         to = _as_list(data.get("to"), "to")
         cc = _as_list(data.get("cc"), "cc")
+        # ⊕ ack_for (관리자만): 저장과 같은 트랜잭션에서 이 게시판들의 읽음을 기록한다.
+        #   볼트에서 이미 닫힌 편지를 가져올 때, 긴 폴링 감시가 ack 보다 먼저 깨는 것을 막는다.
+        ack_for = _as_list(data.get("ack_for"), "ack_for")
+        if ack_for and not principal["admin"]:
+            raise StoreError(403, "forbidden", "ack_for 는 관리자 토큰만 쓴다")
+        for a in ack_for:
+            if a != USER:
+                _check_addr(a, "ack_for", allow_stem=False)
         if not to:
             raise StoreError(400, "bad_request", "to 가 비었다")
         for a in to:
@@ -361,6 +369,9 @@ class Store:
                     for pos, a in enumerate(lst):
                         c.execute("INSERT INTO recipients(letter_seq, address, kind, pos)"
                                   " VALUES (?,?,?,?)", (seq, a, kind, pos))
+                for a in ack_for:
+                    c.execute("INSERT OR IGNORE INTO acks(letter_seq, address, acked_at, acked_ms)"
+                              " VALUES (?,?,?,?)", (seq, a, iso(dt), epoch_ms(dt)))
         if seq is not None:
             self.notifier.publish(seq, from_addr, to, cc)   # 커밋 뒤 — 깬 쪽이 바로 읽는다
         if seq is None:
@@ -370,7 +381,9 @@ class Store:
             return existing, False
         summary = {"id": use_id, "created_at": iso(dt), "masked_count": masked,
                    "from": from_addr, "seq": seq}
-        if self.listeners:
+        if ack_for:
+            summary["acked_for"] = ack_for
+        if self.listeners and not ack_for:      # 이미 읽음으로 들어온 가져오기 편지는 푸시하지 않는다
             info = dict(summary, to=to, cc=cc, subject=subject, impact=impact,
                         for_program=for_program)
             for fn in list(self.listeners):
