@@ -14,10 +14,7 @@ for b in $BRANCHES; do
   fi
 done
 find . -name __pycache__ -type d -prune -exec rm -rf {} +
-rc=0
-for s in server/tests client/tests tests/contract; do
-  out=$(timeout 600 python3 -m unittest discover -s $s -t . 2>&1 | tail -3)
-  echo "-- $s: $(echo "$out" | grep -E '^(OK|FAILED)')"
-  echo "$out" | grep -q '^OK' || rc=2
-done
+out=$(make test 2>&1); rc=$?
+echo "$out" | grep -E '^(Ran|OK|FAILED)|통과|실패' | tr '\n' ' '; echo
+[ $rc = 0 ] && echo "-- 전체 시험 OK" || { echo "$out" | grep -E '^(FAIL|ERROR):' ; echo "-- 시험 실패"; rc=2; }
 exit $rc
