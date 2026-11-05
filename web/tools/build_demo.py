@@ -81,6 +81,21 @@ def build():
     return out, len(data['letters'])
 
 
+def fragment(dest):
+    """문서 틀(<!doctype>·<html>·<head>·<body>)을 뺀 판 — 틀을 스스로 씌우는 호스팅(예: 아티팩트)에 올릴 때."""
+    html = (WEB / 'demo.html').read_text(encoding='utf-8')
+    head = re.search(r'<head>(.*?)</head>', html, re.S).group(1)
+    body = re.search(r'<body>(.*)</body>', html, re.S).group(1)
+    head = re.sub(r'<meta (charset|name="viewport")[^>]*>\n?', '', head)
+    title = re.search(r'<title>.*?</title>\n?', head).group(0)
+    head = head.replace(title, '')
+    pathlib.Path(dest).write_text(title + head + body, encoding='utf-8')
+    return dest
+
+
 if __name__ == '__main__':
+    import sys
     out, n = build()
     print('%s (%d KB, 편지 %d통)' % (out, out.stat().st_size // 1024, n))
+    if len(sys.argv) > 2 and sys.argv[1] == '--fragment':
+        print('조각:', fragment(sys.argv[2]))
