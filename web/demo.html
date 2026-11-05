@@ -719,7 +719,9 @@ window.BOARD_MAIL_DEMO = {"boards": ["role:coordinator", "role:lead", "proj:serv
   // ───────── 오류 ─────────
   function ApiError(status, msg, code) { this.status = status; this.message = msg; this.code = code; }
   ApiError.prototype = Object.create(Error.prototype);
-  function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0; }
+  // 다시 해 볼 오류: 접속 실패(0)·5xx(서버 재시작 중 tailscale serve 가 502)·408·429 — 통합 F 수정을 옮겨 옴.
+  // 이런 오류면 저장본을 보여 주고, 쓴 편지는 보낼 편지함에 둔다.
+  function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || e.status === 408 || e.status === 429; }
 
   var REQ_TIMEOUT = 20000;
   var boardsReaderOk = false; // health.contract 가 v1 이면 /v0/boards?reader=user 의 unread 를 믿는다
@@ -1034,12 +1036,11 @@ window.BOARD_MAIL_DEMO = {"boards": ["role:coordinator", "role:lead", "proj:serv
         outbox.lock();                           // 잠금 연장
         var call = it.kind === 'ack' ? api().ack(it.id) : it.kind === 'status' ? api().status(it.id, it.status) : api().post(it.body);
         return call.then(function () { outbox.remove(itemKey(it)); done++; return next(); }, function (e) {
-          if (isNetErr(e) || e.status === 401 || e.status === 408 || e.status === 429) return; // 나중에 다시(순서 유지)
           if (e.status >= 500) {
-            // 같은 항목이 서버 오류를 거듭 받으면 뒤 항목을 막지 않게 실패로 옮긴다
+            // 같은 항목이 서버 오류를 거듭 받으면 뒤 항목을 막지 않게 실패로 옮긴다(재시작 중 502 는 3번 안에 지나간다)
             it.tries = (it.tries || 0) + 1;
             if (it.tries < 3) { outbox.update(it); return; }
-          }
+          } else if (isNetErr(e) || e.status === 401) return; // 나중에 다시(순서 유지)
           if (it.kind === 'status') { outbox.remove(itemKey(it)); if (e.status !== 404) failed++; return next(); }
           if (it.kind === 'ack') {
             outbox.remove(itemKey(it));
@@ -1274,7 +1275,8 @@ window.BOARD_MAIL_DEMO = {"boards": ["role:coordinator", "role:lead", "proj:serv
     (settings.mock || boardsReaderOk ? Promise.resolve() : api().health().catch(function () {})).then(function () { return api().boards(); }).then(function (list) {
       list = list && list.length ? list : settings.boards.map(function (a) { return { address: a }; });
       // 내 앞(user)은 맨 위에 늘 둔다
-      list = [{ address: ME }].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
+      var mine = list.filter(function (b) { return b.address === ME; })[0] || { address: ME }; // 서버가 준 user 의 수를 살린다(통합 F)
+      list = [mine].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
       list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
       bs = list; finished = 0;
       list.forEach(function (b) {
