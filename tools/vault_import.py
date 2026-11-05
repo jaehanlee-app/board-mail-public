@@ -116,6 +116,14 @@ def main(argv=None):
             print("게시판 목록 실패 (관리자 토큰인가?): %s" % e, file=sys.stderr)
             return 2
 
+    # 배정표용 — 서버가 아는 게시판 + 이번 편지들에 나오는 전체 주소
+    pool = set(known)
+    for it in items:
+        for a_ in [it["post"]["from"]] + it["post"]["to"] + it["post"]["cc"]:
+            if ":" in a_:
+                pool.add(a_)
+    pool = sorted(pool)
+
     # 이번 실행 안의 같은 id
     seen = {}
     results = []
@@ -140,7 +148,7 @@ def main(argv=None):
             results.append(res)
             continue
         seen[post["id"]] = rel
-        for bd, why in vaultfmt.recipients(post, known).items():
+        for bd, why in vaultfmt.recipients(post, pool).items():
             row = boards.setdefault(bd, {"to": 0, "cc": 0, "all": 0})
             for w in why:
                 row[w] += 1

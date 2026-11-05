@@ -1,0 +1,168 @@
+"""왕복 시험: 합성 볼트 편지 → vault_import → 게시판 서버 → vault_export → 원본과 바이트 비교.
+
+    python3 -m unittest discover -s tests/roundtrip -t . -v
+
+실제 서버(server/app.py)를 임시 DB·무작위 포트로 띄운다(server/tests/helpers.LiveServer).
+"""
+import contextlib
+import io
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT))
+
+from server.tests.helpers import LiveServer  # noqa: E402
+from tests.roundtrip import gen_letters  # noqa: E402
+import vault_export  # noqa: E402
+import vault_import  # noqa: E402
+import vaultfmt  # noqa: E402
+
+N = 240
+
+
+def files(d):
+    d = pathlib.Path(d)
+    return {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+
+
+class RoundTrip(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = LiveServer()
+        cls.admin = cls.srv.store.issue_token(admin=True, label="t")["token"]
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.vault = pathlib.Path(cls.tmp.name) / "vault"
+        cls.made = gen_letters.generate(cls.vault, N)
+        cls.args = ["--server", cls.srv.base, "--token", cls.admin]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.close()
+        cls.tmp.cleanup()
+
+    def run_tool(self, mod, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = mod.main(argv)
+        return rc, out.getvalue()
+
+    def report(self, mod, argv):
+        rep = pathlib.Path(self.tmp.name) / ("rep-%s.json" % mod.__name__)
+        rc, out = self.run_tool(mod, argv + ["--report", str(rep)])
+        return rc, json.loads(rep.read_text(encoding="utf-8")), out
+
+    def test_1_import_export_identical(self):
+        self.assertGreaterEqual(len(self.made), 200)
+        kinds = {k for _, k in self.made}
+        self.assertGreaterEqual(len(kinds), 25, "꼴이 고루 섞였나")
+
+        rc, rep, out = self.report(vault_import, [str(self.vault), "--recursive"] + self.args)
+        self.assertEqual(rc, 0, out)
+        c = rep["counts"]
+        self.assertEqual(c["new"], N, out)
+        self.assertEqual((c["error"], c["selfcheck_fail"], c["duplicate"], c["skipped"]), (0, 0, 0, 0), out)
+        self.assertGreater(c["noncanonical"], 0)               # 원문 보존 경로도 탔다
+        self.assertLess(c["noncanonical"], N)                  # 표식만 남는 경로도 탔다
+
+        dest = pathlib.Path(self.tmp.name) / "export"
+        rc, erep, out = self.report(vault_export, [str(dest)] + self.args)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(erep["counts"]["new"], N)
+        a, b = files(self.vault), files(dest)
+        self.assertEqual(sorted(a), sorted(b), "파일 이름 집합")
+        bad = [k for k in a if a[k] != b[k]]
+        self.assertEqual(bad, [], "바이트가 다른 파일")
+
+        # 2) 같은 폴더를 다시 가져와도 하나도 새로 안 들어간다
+        rc, rep2, out = self.report(vault_import, [str(self.vault), "--recursive"] + self.args)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((rep2["counts"]["new"], rep2["counts"]["duplicate"]), (0, N))
+        st, h = self.srv.req("GET", "/v0/health")
+        self.assertEqual(h["letters"], N)
+
+        # 3) 원본 볼트와 대조(--check) — 전부 같음
+        rc, crep, out = self.report(vault_export, [str(self.vault), "--check"] + self.args)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(crep["counts"]["same"], N)
+
+        # 4) 서버 자체 export 도 깨지지 않는다(같은 id)
+        st, ex = self.srv.req("GET", "/v0/export?limit=500", token=self.admin)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(ex["letters"]), N)
+        self.assertTrue(all(("id: %s\n" % x["id"]) in x["markdown"] for x in ex["letters"]))
+
+    def test_2_board_assignment(self):
+        """주소별 게시판 배정: to·cc·방송 all·접두어 없는 이름이 서버 게시판 목록과 맞는가."""
+        items, _ = vault_import.plan(self.vault, recursive=True)
+        posts = {it["post"]["id"]: it["post"] for it in items}
+        # 가져오기는 test_1 에서 끝났다(멱등이라 다시 해도 같다)
+        self.run_tool(vault_import, [str(self.vault), "--recursive", "--quiet"] + self.args)
+        for board in ["role:lead", "proj:server-tools", "role:coordinator", "proj:p29"]:
+            stem = board.split(":", 1)[1]
+            want = set()
+            for lid, p in posts.items():
+                if p["to"] == ["all"]:
+                    if p["from"] != board:
+                        want.add(lid)
+                elif board in p["to"] or stem in p["to"] or board in p["cc"]:
+                    want.add(lid)
+            got = set()
+            cur = "0"
+            while True:
+                st, page = self.srv.req("GET", "/v0/boards/%s/letters?since=%s&limit=500"
+                                        % (board.replace(":", "__"), cur), token=self.admin)
+                self.assertEqual(st, 200)
+                got |= {x["id"] for x in page["letters"]}
+                if not page["has_more"]:
+                    break
+                cur = page["next_cursor"]
+            self.assertEqual(got, want, board)
+            self.assertTrue(want, "%s 앞 편지가 있어야 시험이 된다" % board)
+
+    def test_3_same_id_in_folder_and_masking(self):
+        d = pathlib.Path(self.tmp.name) / "dup"
+        d.mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        withid = src.replace("role: reply\n", "role: reply\nid: 261104-101500_role__coordinator_000001\n")
+        (d / "a.md").write_text(withid, encoding="utf-8")
+        (d / "b-copy.md").write_text(withid, encoding="utf-8")         # 같은 id 사본
+        (d / "notes.md").write_text("frontmatter 없는 메모\n", encoding="utf-8")
+        secret = src.replace("## 확정", "토큰 bmt_" + "A" * 30 + " 실수로 붙임\n\n## 확정")
+        (d / "secret.md").write_text(secret, encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d)] + self.args)
+        c = rep["counts"]
+        self.assertEqual((c["new"], c["same_id_in_folder"], c["skipped"], c["masked"]), (2, 1, 1, 1), out)
+        rc, rep, out = self.report(vault_import, [str(d)] + self.args)
+        self.assertEqual((rep["counts"]["new"], rep["counts"]["duplicate"]), (0, 2))
+        st, lt = self.srv.req("GET", "/v0/letters/secret", token=self.admin)
+        self.assertEqual(st, 200)
+        self.assertNotIn("bmt_" + "A" * 30, lt["body_md"])
+        rel, text = vaultfmt.render_letter(lt)
+        self.assertEqual(rel, "secret.md")
+        self.assertEqual(text, secret.replace("bmt_" + "A" * 30, "[MASKED]"))
+
+    def test_4_board_origin_letter_exports_server_format(self):
+        """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
+        st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "role:coordinator", "to": ["role:lead"], "subject": "폰에서",
+            "body_md": "본문", "impact": "low", "meta": {"type": "handoff", "status": "open"}})
+        self.assertEqual(st, 201)
+        st, lt = self.srv.req("GET", "/v0/letters/" + r["id"], token=self.admin)
+        rel, text = vaultfmt.render_letter(lt)
+        self.assertEqual(rel, r["id"] + ".md")
+        self.assertTrue(text.endswith("id: %s\n---\n\n# 폰에서\n\n본문\n" % r["id"]), text)
+        # 그 사본을 다시 가져오면 같은 id 라 중복
+        d = pathlib.Path(self.tmp.name) / "back"
+        d.mkdir()
+        (d / rel).write_text(text, encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d)] + self.args)
+        self.assertEqual(rep["counts"]["duplicate"], 1, out)
+
+
+if __name__ == "__main__":
+    unittest.main()
