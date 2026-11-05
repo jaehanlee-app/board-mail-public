@@ -599,12 +599,12 @@ class Handler(BaseHTTPRequestHandler):
             board = p["address"]
             if body.get("board") not in (None, board):
                 raise StoreError(403, "forbidden", "자기 게시판으로만 확인할 수 있다")
-        letter = self.store.get_letter(lid)
+        letter = self.store.letter_brief(lid)       # 편지 전체가 아니라 수신 판정에 드는 것만
         if letter is None:
             raise StoreError(404, "not_found", "편지가 없다")
         if not p["admin"] and not store_mod.is_recipient(letter, board):
             raise StoreError(403, "forbidden", "이 편지의 수신 게시판이 아니다")
-        acked_at, created = self.store.ack(lid, board)
+        acked_at, created = self.store.ack(lid, board, seq=letter["seq"])
         self.send_json(200, {"id": lid, "board": board, "acked_at": acked_at,
                              "created_at": letter["created_at"], "acked": True,
                              "already": not created})
