@@ -169,7 +169,7 @@ class Store:
         conn.execute("PRAGMA busy_timeout = 30000")
         if self.path != ":memory:":
             conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA synchronous = FULL")   # 정전에도 확정(2xx)분 보존
         return conn
 
     @property
