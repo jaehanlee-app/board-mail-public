@@ -110,7 +110,8 @@ def write_id_into(path, text, lid):
     if nl == "\r\n":
         new = new.replace("\n", "\r\n")
     tmp = path.with_name("." + path.name + ".tmp")
-    tmp.write_text(new, encoding="utf-8", newline="")
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:   # Path.write_text(newline=) 는 3.10+
+        fh.write(new)
     os.replace(tmp, path)
     return new
 

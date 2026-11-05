@@ -104,6 +104,9 @@ def export(cli, out, since="0", check=False, overwrite=False):
                 res = "same"
             elif check or not overwrite:
                 res = "different"
+            elif lt.get("masked_count"):
+                # 서버 사본은 마스킹된 본문이다 — 볼트 원본(정본)을 그것으로 덮으면 원문이 영영 사라진다(통합 F 검토)
+                res = "different"
             else:
                 write_atomic(path, text)
                 res = "overwritten"

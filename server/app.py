@@ -42,6 +42,18 @@ def _int(v, default, name):
     return n
 
 
+def _float(v, default, name):
+    if v is None or v == "":
+        return default
+    try:
+        n = float(v)
+    except ValueError:
+        raise StoreError(400, "bad_request", "%s 는 수여야 한다" % name)
+    if n != n or n < 0:
+        raise StoreError(400, "bad_request", "%s 는 0 이상" % name)
+    return n
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "board-mail/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
@@ -222,8 +234,18 @@ class Handler(BaseHTTPRequestHandler):
     def h_boards(self, q):
         p = self.principal()
         boards = self.store.boards() if p["admin"] else [p["address"]]
-        self.send_json(200, {"boards": [{"address": a, "url": store_mod.addr_to_url(a)}
-                                        for a in boards]})
+        if p["admin"] and q.get("reader") == store_mod.USER and store_mod.USER not in boards:
+            boards = [store_mod.USER] + boards       # 폰(reader=user)이 물으면 자기 게시판도 함께
+        out = [{"address": a, "url": store_mod.addr_to_url(a)} for a in boards]
+        # ⊕ ?reader=<주소>: 게시판마다 그 주소 기준 안 읽은 수 — 폰이 게시판 80개를 요청 하나로 본다
+        # (옛 방식: 게시판마다 unread 를 쪽 끝까지 받아 세기 = 요청 수백·수백 MB, 통합 F 검토)
+        reader = q.get("reader")
+        if reader is not None:
+            if not p["admin"] and reader not in ("", p["address"]):
+                raise StoreError(403, "forbidden", "reader 는 관리자만 바꾼다")
+            for b in out:
+                b["unread"] = self.store.board_unread_count(b["address"], reader or None)
+        self.send_json(200, {"boards": out})
 
     def h_post_letter(self, q):
         p = self.principal()
@@ -248,22 +270,32 @@ class Handler(BaseHTTPRequestHandler):
         reader = q.get("reader") or None
         if reader and not p["admin"] and reader != board:
             raise StoreError(403, "forbidden", "reader 는 관리자만 바꾼다")
-        wait = min(float(_int(q.get("wait"), 0, "wait")), MAX_WAIT)
+        wait = min(_float(q.get("wait"), 0.0, "wait"), MAX_WAIT)
         seen = self.store.max_seq()      # 조회 **전에** 읽어야 그 사이 온 편지를 놓치지 않는다
-        letters = self.store.board_letters(board, since, state == "unread", limit, reader)
+        if since > seen:
+            # 커서가 서버보다 앞 — 새 DB·seq-floor 없는 복원 뒤. 빈 답을 주면 감시가 영영 조용히 놓친다(통합 F 검토)
+            self.send_json(409, {"error": "cursor_ahead", "cursor": str(seen),
+                                 "message": "since(%d)가 서버 마지막 커서(%d)보다 크다 — 커서를 버리고 처음부터"
+                                            % (since, seen)})
+            return
+        letters = self.store.board_letters(board, since, state == "unread", limit + 1, reader)
         if not letters and wait > 0:
+            self.store.release()         # 기다리는 동안 DB 연결(fd 2개)을 쥐지 않는다 — 80명 × ulimit 256
             deadline = time.monotonic() + wait
             while not letters:
                 left = deadline - time.monotonic()
                 if left <= 0 or not self.store.wait_for_board(board, seen, left):
                     break
                 seen = self.store.max_seq()
-                letters = self.store.board_letters(board, since, state == "unread", limit,
+                letters = self.store.board_letters(board, since, state == "unread", limit + 1,
                                                    reader)
+                self.store.release()
+        more = len(letters) > limit                # limit+1 로 읽어 정확히 판단(마지막 쪽이 꽉 차도 false)
+        letters = letters[:limit]
         next_cursor = letters[-1]["seq"] if letters else since
         self.send_json(200, {"board": board, "letters": letters,
                              "next_cursor": str(next_cursor),
-                             "has_more": len(letters) >= limit})
+                             "has_more": more})
 
     def h_all_letters(self, q):
         p = self.principal()
@@ -271,10 +303,12 @@ class Handler(BaseHTTPRequestHandler):
             raise StoreError(403, "forbidden", "관리자 토큰만 전체 목록을 본다")
         since = _int(q.get("since"), 0, "since")
         limit = self._limit(q)
-        letters = self.store.all_letters(since, limit)
+        letters = self.store.all_letters(since, limit + 1)
+        more = len(letters) > limit
+        letters = letters[:limit]
         next_cursor = letters[-1]["seq"] if letters else since
         self.send_json(200, {"letters": letters, "next_cursor": str(next_cursor),
-                             "has_more": len(letters) >= limit})
+                             "has_more": more})
 
     def _readable_letter(self, lid):
         p = self.principal()
@@ -327,13 +361,15 @@ class Handler(BaseHTTPRequestHandler):
             raise StoreError(403, "forbidden", "내보내기는 관리자 토큰만")
         since = _int(q.get("since"), 0, "since")
         limit = self._limit(q)
-        letters = self.store.all_letters(since, limit)
+        letters = self.store.all_letters(since, limit + 1)
+        more = len(letters) > limit
+        letters = letters[:limit]
         items = [{"id": l["id"], "seq": l["seq"], "filename": letterfmt.filename(l),
                   "created_at": l["created_at"], "masked_count": l["masked_count"],
                   "markdown": letterfmt.to_markdown(l)} for l in letters]
         next_cursor = letters[-1]["seq"] if letters else since
         self.send_json(200, {"letters": items, "next_cursor": str(next_cursor),
-                             "has_more": len(letters) >= limit})
+                             "has_more": more})
 
 
 class BoardServer(ThreadingHTTPServer):
@@ -357,6 +393,39 @@ def make_server(host="127.0.0.1", port=8787, db=None, web_dir=None, quiet=False,
     return BoardServer((host, port), Store(db), web_dir=web_dir, quiet=quiet, push=push)
 
 
+_LOCK_FH = None
+
+
+def _hold_server_lock(db_path):
+    """떠 있는 동안 `<DB>.server.lock` 에 flock 을 쥔다 — 복원(server.backup restore)이 서버를 켠 채 돌지 않게."""
+    global _LOCK_FH
+    try:
+        import fcntl
+        from server.backup import server_lock_path
+        _LOCK_FH = open(server_lock_path(db_path), "a+")
+        fcntl.flock(_LOCK_FH.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_FH.seek(0)
+        _LOCK_FH.truncate()
+        _LOCK_FH.write("%d\n" % os.getpid())
+        _LOCK_FH.flush()
+    except ImportError:
+        pass                                   # Windows
+    except OSError:
+        print("⚠️ 같은 DB 로 다른 서버가 이미 떠 있다: %s" % db_path, file=sys.stderr, flush=True)
+
+
+def _raise_nofile(want=4096):
+    """열린 파일 상한(soft)을 올린다 — macOS 기본 256 이면 긴 폴링 80개 + 폰 + DB 로 바닥난다(통합 F 검토)."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        cap = want if hard == resource.RLIM_INFINITY else min(want, hard)
+        if soft != resource.RLIM_INFINITY and soft < cap:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (cap, hard))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main(argv=None):
     default_web = pathlib.Path(__file__).resolve().parents[1] / "web"
     ap = argparse.ArgumentParser(description="board-mail API v0 서버")
@@ -373,11 +442,14 @@ def main(argv=None):
                     help="ntfy 푸시 설정 JSON (없으면 푸시 꺼짐) — server/notify.py 참고")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
+    _raise_nofile()
     try:
         srv = make_server(a.host, a.port, a.db, a.web_dir, a.quiet, a.ntfy_config)
     except (OSError, ValueError) as e:
         print("시작 실패: %s" % e, file=sys.stderr)
         return 2
+    if srv.store.path != ":memory:":
+        _hold_server_lock(srv.store.path)
     if a.tokens:
         n = srv.store.import_tokens_file(a.tokens)
         print("토큰 파일에서 %d 개 새로 등록" % n, flush=True)

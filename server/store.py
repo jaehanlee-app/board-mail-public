@@ -101,6 +101,13 @@ def addr_stem(addr):
     return addr.split(":", 1)[-1]
 
 
+def match_stem(board):
+    """접두어 없는 이름 매칭용 stem. 특수 주소 `user`(폰)는 stem 매칭에서 뺀다 —
+    안 그러면 `to: ["user"]` 편지가 `role:user`·`proj:user` 게시판에도 뜬다(통합 F 검토)."""
+    stem = addr_stem(board)
+    return board if stem == USER else stem
+
+
 def addr_to_url(addr):
     return addr.replace(":", "__")
 
@@ -463,7 +470,24 @@ class Store:
 
         reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
         reader = reader or board
-        stem = addr_stem(board)
+        sql, args = self._board_sql(board, since, unread, reader)
+        sql += " ORDER BY c.seq LIMIT ?"
+        args.append(limit)
+        seqs = [r[0] for r in self.conn.execute(sql, args)]
+        if not seqs:
+            return []
+        rows = self.conn.execute("SELECT * FROM letters WHERE seq IN (%s) ORDER BY seq"
+                                 % ",".join("?" * len(seqs)), seqs).fetchall()
+        return self._rows_to_letters(rows, board=board, reader=reader)
+
+    def board_unread_count(self, board, reader=None):
+        """게시판 앞 안 읽은 편지 수(reader 의 ack 기준) — 폰 게시판 목록을 요청 하나로(통합 F 검토)."""
+        with self._read_gate:
+            sql, args = self._board_sql(board, 0, True, reader or board)
+            return self.conn.execute("SELECT COUNT(*) FROM (%s)" % sql, args).fetchone()[0]
+
+    def _board_sql(self, board, since, unread, reader):
+        stem = match_stem(board)
         # 부하 시험(tests/load cold): 옛 판은 letters 를 seq 순으로 **전부** 훑으며 편지마다 recipients 를
         # 찾아봤다 — 편지 10만 통이면 since=0 한 쪽에 수백 ms. 이제 recipients(address, letter_seq)
         # 색인에서 내 앞 seq 만 뽑아 쪽 크기만큼 자른 뒤 그 편지만 읽는다.
@@ -481,14 +505,7 @@ class Store:
             sql += " WHERE NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = c.seq" \
                    " AND a.address = ?)"
             args.append(reader)
-        sql += " ORDER BY c.seq LIMIT ?"
-        args.append(limit)
-        seqs = [r[0] for r in self.conn.execute(sql, args)]
-        if not seqs:
-            return []
-        rows = self.conn.execute("SELECT * FROM letters WHERE seq IN (%s) ORDER BY seq"
-                                 % ",".join("?" * len(seqs)), seqs).fetchall()
-        return self._rows_to_letters(rows, board=board, reader=reader)
+        return sql, args
 
     def all_letters(self, *a, **kw):
         with self._read_gate:
@@ -571,7 +588,7 @@ class Notifier:
             return True
         if len(self.recent) == self.KEEP and after_seq < self.recent[0][0]:
             return True
-        stem = addr_stem(board)
+        stem = match_stem(board)
         for seq, frm, rcpt, bc in reversed(self.recent):
             if seq <= after_seq - 256:     # 뒤바뀜은 동시 올리기 몇 통 폭 — 넉넉히 끊는다
                 break
@@ -597,7 +614,7 @@ class Notifier:
 
 def why_mine(letter, board):
     """이 편지가 board 앞인 갈래: to / cc / 방송(all)."""
-    stem = addr_stem(board)
+    stem = match_stem(board)
     why = []
     if board in letter["to"] or stem in letter["to"]:
         why.append("to")

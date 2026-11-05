@@ -169,13 +169,24 @@ def main(argv=None):
         if it["selfcheck"] is False:
             counts["selfcheck_fail"] += 1
             res["selfcheck"] = "fail"
+        # 내용 비교: id 와 meta.vault_fmt(파일 이름이 섞인 왕복 꼬리표)는 뺀다
+        body_sig = json.dumps({k: ({mk: mv for mk, mv in v.items() if mk != "vault_fmt"} if k == "meta" else v)
+                               for k, v in post.items() if k != "id"}, ensure_ascii=False, sort_keys=True)
         if post["id"] in seen:
-            counts["same_id_in_folder"] += 1
-            res["result"] = "same_id_in_folder"
-            res["first"] = seen[post["id"]]
+            res["first"] = seen[post["id"]][0]
+            if seen[post["id"]][1] == body_sig:
+                counts["same_id_in_folder"] += 1
+                res["result"] = "same_id_in_folder"
+            else:
+                # id 가 같은데 내용이 다르다 — 하위 폴더의 같은 파일 이름(id 없는 편지는 파일 이름이 id).
+                # 조용히 건너뛰면 그 편지는 영영 안 들어간다 → 오류로 세고 상태에도 「끝」으로 적지 않는다(통합 F 검토)
+                counts["error"] += 1
+                res["result"] = "error"
+                res["error"] = "같은 id(%s)·다른 내용이 %s 에도 있다 — 한쪽 frontmatter 에 id: 를 달아라" % (
+                    post["id"], seen[post["id"]][0])
             results.append(res)
             continue
-        seen[post["id"]] = rel
+        seen[post["id"]] = (rel, body_sig)
         for bd, why in vaultfmt.recipients(post, pool).items():
             row = boards.setdefault(bd, {"to": 0, "cc": 0, "all": 0})
             for w in why:

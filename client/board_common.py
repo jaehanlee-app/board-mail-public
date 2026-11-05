@@ -227,10 +227,43 @@ def bell_dir(addr):
     return os.path.join(config_dir(), "bell", url_addr(addr))
 
 
+BELL_STALE = 24 * 3600     # 감시가 이만큼 안 돈 초인종 폴더는 누르지 않는다(떠난 주소에 .ring 이 쌓이지 않게)
+_alive_at = {}
+
+
+def touch_alive(addr, every=0):
+    """감시가 살아 있다는 표시 `bell/<주소>/.alive` 의 시각을 갱신한다(every 초에 한 번만)."""
+    import time
+    now = time.time()
+    if every and now - _alive_at.get(addr, 0) < every:
+        return
+    _alive_at[addr] = now
+    p = os.path.join(bell_dir(addr), ".alive")
+    try:
+        with open(p, "a", encoding="utf-8"):
+            pass
+        os.utime(p, None)
+    except OSError:
+        pass
+
+
+def bell_alive(addr):
+    """그 주소 감시가 이 기기에서 최근(24시간) 돈 적이 있나. `.alive` 가 없는 옛 폴더는 폴더 시각으로 본다."""
+    import time
+    d = bell_dir(addr)
+    for p in (os.path.join(d, ".alive"), d):
+        try:
+            return time.time() - os.path.getmtime(p) < BELL_STALE
+        except OSError:
+            continue
+    return False
+
+
 def bell_boards():
     root = os.path.join(config_dir(), "bell")
     try:
-        return [n.replace("__", ":", 1) for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
+        return [n.replace("__", ":", 1) for n in os.listdir(root)
+                if os.path.isdir(os.path.join(root, n)) and bell_alive(n.replace("__", ":", 1))]
     except OSError:
         return []
 
@@ -238,7 +271,7 @@ def bell_boards():
 def ring(addr, name, key=None):
     """addr 의 이 기기 초인종을 누른다. 감시 폴더가 없으면 False."""
     d = bell_dir(addr)
-    if not os.path.isdir(d):
+    if not os.path.isdir(d) or not bell_alive(addr):
         return False
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", key or name)
     tmp = os.path.join(d, "." + key + ".tmp")
@@ -250,6 +283,13 @@ def ring(addr, name, key=None):
 
 def take_bells(addr):
     """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
+    return [n for n, _ in take_bells_keyed(addr)]
+
+
+def take_bells_keyed(addr):
+    """→ [(파일명, 열쇠)]. 열쇠는 초인종을 누른 쪽이 준 key(보통 편지 id). 서버 불통 때는 파일명이
+    볼트 파일 이름이라 편지 id 와 다르다 — 감시가 열쇠도 「알린 것」으로 적어야 나중에 같은 id 가
+    게시판으로 와도 다시 안 깬다(통합 F 검토)."""
     d = bell_dir(addr)
     out = []
     try:
@@ -264,7 +304,7 @@ def take_bells(addr):
         except OSError:
             continue                         # 다른 감시가 먼저 가져갔다
         found = BELL_LINE.findall(text)
-        out.extend(found or [n[:-5]])
+        out.extend((f, n[:-5]) for f in (found or [n[:-5]]))
     return out
 
 

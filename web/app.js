@@ -141,7 +141,8 @@
   // ───────── 오류 ─────────
   function ApiError(status, msg, code) { this.status = status; this.message = msg; this.code = code; }
   ApiError.prototype = Object.create(Error.prototype);
-  function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0; }
+  // 다시 해 볼 오류: 접속 실패(0)·5xx(서버 재시작 중 tailscale serve 가 502)·408·429. 파이썬 클라이언트도 5xx 를 불통으로 본다
+  function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || e.status === 408 || e.status === 429; }
 
   // ───────── 실제 API ─────────
   var real = {
@@ -160,7 +161,8 @@
     },
     // ⊕ GET /v0/boards → {boards:[{address,url,unread?}]}. 없으면(404/405) null → 설정 목록
     boards: function () {
-      return real.req('GET', '/v0/boards').then(function (r) {
+      // ⊕ ?reader=<나>: 서버가 게시판마다 「내가 안 읽은 수」를 같이 준다 → 게시판 80개도 요청 1개(통합 F 검토)
+      return real.req('GET', '/v0/boards?reader=' + encodeURIComponent(ME)).then(function (r) {
         var list = pickList(r, ['boards', 'items', 'data']);
         if (!list.length) return null;
         return list.map(function (b) {
@@ -341,17 +343,22 @@
       if (!items.length) return Promise.resolve(0);
       outbox.flushing = true;
       var done = 0, left = [];
+      var gone = [];   // 처리 끝난 항목(보냄·버림) — 끝날 때 대기열을 **다시 읽어** 이것만 뺀다
       return items.reduce(function (p, it) {
         return p.then(function () {
           if (left.length) { left.push(it); return; }
           var call = it.kind === 'ack' ? api().ack(it.id) : api().post(it.body);
-          return call.then(function () { done++; }, function (e) {
+          return call.then(function () { done++; gone.push(it); }, function (e) {
             if (isNetErr(e) || e.status === 401 || e.status === 403) left.push(it);
-            else { done++; toast('보내지 못한 항목을 버렸습니다: ' + e.message); }
+            else { done++; gone.push(it); toast('보내지 못한 항목을 버렸습니다: ' + e.message); }
           });
         });
       }, Promise.resolve()).then(function () {
-        outbox.save(left); outbox.flushing = false;
+        // 보내는 동안 outbox.add 로 들어온 항목을 지우지 않게(통합 F 검토 — 통째 덮어쓰기는 새 항목을 잃었다)
+        var key = function (x) { return JSON.stringify(x); };
+        var g = {}; gone.forEach(function (x) { g[key(x)] = (g[key(x)] || 0) + 1; });
+        outbox.save(outbox.list().filter(function (x) { var k = key(x); if (g[k]) { g[k]--; return false; } return true; }));
+        outbox.flushing = false;
         if (done) toast('대기 중이던 ' + done + '건을 보냈습니다');
         return done;
       });
@@ -507,7 +514,8 @@
     api().boards().then(function (list) {
       list = list && list.length ? list : settings.boards.map(function (a) { return { address: a }; });
       // 내 앞(user)은 맨 위에 늘 둔다
-      list = [{ address: ME }].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
+      var mine = list.filter(function (b) { return b.address === ME; })[0] || { address: ME };   // 서버가 준 unread 를 살린다
+      list = [mine].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
       list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
       bs = list; finished = 0;
       list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread }; finished++; } });

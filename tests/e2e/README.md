@@ -116,3 +116,8 @@ SPEC 은 허용 상한을 **미확인(P0에서 정함)**으로 둔다 → 아래
 |---|---|---|---|---|
 | 261105 | wp1-server `68adbee` | 기본(폴링 1s · 80게시판×2s×60s) | 🟢 전부 합격 | [`reports/261105-wp1-68adbee-full.md`](reports/261105-wp1-68adbee-full.md) |
 | 261105 | wp1-server `636a0e4` | S1·S5 만, 폴링 5s(wp2-client 기본값) · 80게시판×5s×60s | 🟢 합격 | [`reports/261105-wp1-636a0e4-poll5s.md`](reports/261105-wp1-636a0e4-poll5s.md) |
+
+## 목 서버(`mock_server.py`)가 보증하지 않는 것 (통합 F 검토)
+목 서버는 고장 주입(`selftest_faults.py`)으로 **검사기가 결함을 잡는지**를 보는 용도다. 실서버 계약은 `tests/contract/`(실제 서버)가 본다.
+목 서버는 실서버와 이렇게 다르다: 같은 id·다른 from 이 409 가 아닌 200 duplicate, 관리자 ack 를 `user` 대신 `*` 로 기록, `has_more`·`wait`·`reader` 없음, 방송이 토큰 있는 게시판에만, 접두어 없는 이름 매칭 없음, URL 의 `__` 를 전부 `:` 로.
+`fallback.py`·`reconcile.py` 는 저장소 안에서 돌면 서버와 **같은** 마스킹(`server.masking`)과 같은 id 규칙(`tools/vaultfmt.derive_id`)을 쓰고, 이미 있는 볼트 파일(손편지·가져온 원본)은 덮지 않는다(폴백 사본 `board_sync:` 만 고친다).

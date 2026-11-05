@@ -212,12 +212,14 @@ class Bells:
     def __init__(self, a, w):
         self.a, self.w = a, w
         self.pending = []
+        self.keys = {}                      # 파일명 → 열쇠(편지 id)
 
     def check(self):
         seen = set(self.w.seen)
-        for n in bc.take_bells(self.a.addr):
-            if stem(n) not in seen and n not in self.pending:
+        for n, key in bc.take_bells_keyed(self.a.addr):
+            if stem(n) not in seen and key not in seen and n not in self.pending:
                 self.pending.append(n)
+                self.keys[n] = key
         return bool(self.pending)
 
 
@@ -268,6 +270,7 @@ def run(a):
         return 3
     try:
         os.makedirs(bc.bell_dir(a.addr), exist_ok=True)
+        bc.touch_alive(a.addr)
         return loop(a, c, w)
     finally:
         lock.release()
@@ -285,6 +288,7 @@ def loop(a, c, w):
     bells.check()            # 꺼져 있던 동안 눌린 초인종
 
     while True:
+        bc.touch_alive(a.addr, every=600)       # 이 기기에서 감시 중이라는 표시(오래된 초인종 폴더는 안 누름)
         if not first and not bells.pending:
             if fallback is not None:
                 sleep_or_bell(a.fallback_interval, bells)
@@ -300,6 +304,12 @@ def loop(a, c, w):
             if val.status in (401, 403):
                 log(f"❌ 인증 거절({val.status}) — {a.addr} 게시판 토큰을 확인하라")
                 return 2
+            if val.status == 409 and "cursor_ahead" in val.body:
+                # 서버 DB 가 바뀌었다(새 DB·복원) — 커서를 버리고 처음부터. 이미 알린 편지는 seen 으로 거른다
+                log(f"↺ 커서가 서버보다 앞({w.cursor}) — 처음부터 다시 받는다")
+                w.cursor = None
+                w.save()
+                continue
             log(f"⚠️ 서버 거절: {val}")
             fails = max(fails, 1)                        # 서버는 살아 있다 — 쉬었다 다시
         elif kind == "error" and isinstance(val, bc.Unreachable):
@@ -331,11 +341,12 @@ def loop(a, c, w):
 
         # 초인종 중 서버가 준 편지와 겹치는 것은 뺀다
         got = [l["id"] for l in (new or [])]
-        ring = [b for b in bells.pending if stem(b) not in got]
-        bells.pending = []
+        ring = [b for b in bells.pending if stem(b) not in got and bells.keys.get(b) not in got]
+        keys = [bells.keys[b] for b in ring if bells.keys.get(b) and bells.keys[b] != stem(b)]
+        bells.pending, bells.keys = [], {}
 
         if new or ring:
-            w.mark(got + [stem(b) for b in ring], nxt)   # 먼저 저장 → 깨움 출력 (중복 깨움 방지)
+            w.mark(got + [stem(b) for b in ring] + keys, nxt)   # 먼저 저장 → 깨움 출력 (중복 깨움 방지)
             src = "게시판" if not ring else ("초인종" if not new else "게시판+초인종")
             if ring and new is None:
                 src += " — 서버 불통" if kind == "error" else " — 서버에 아직 없음"

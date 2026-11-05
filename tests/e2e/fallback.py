@@ -24,7 +24,22 @@ SECRET = re.compile(r"(sk-ant-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{20,}|xox[bp]-[A
                     r"|AKIA[0-9A-Z]{16}|(?i:bearer)\s+[A-Za-z0-9._\-]{20,})")
 
 
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+try:                          # 저장소 안이면 서버와 **같은** 마스킹 — 다르면 대조가 영영 불일치(통합 F 검토)
+    sys.path.insert(0, _ROOT)
+    from server.masking import mask_text as _server_mask   # noqa: E402
+except ImportError:
+    _server_mask = None
+try:
+    sys.path.insert(0, os.path.join(_ROOT, "tools"))
+    from vaultfmt import derive_id as _derive_id            # noqa: E402
+except ImportError:
+    _derive_id = None
+
+
 def mask(s):
+    if _server_mask is not None:
+        return _server_mask(s or "")
     return SECRET.subn("[MASKED]", s or "")
 
 
@@ -92,6 +107,11 @@ def read_vault(vault):
         p = os.path.join(d, n)
         with open(p, encoding="utf-8") as fh:
             x = parse_markdown(fh.read())
+        if x and not x["id"] and _derive_id is not None and x["from"]:
+            # vault_import 와 같은 규칙: id 가 없으면 파일 이름이 id(통합 F 검토 — 안 그러면 「서버에만 있음」으로
+            # 보고 같은 이름으로 다시 써 원본을 덮었다)
+            x["id"] = _derive_id(n)
+            x["_derived"] = True
         if not x or not x["id"]:
             continue
         if x["id"] in out:
@@ -100,9 +120,18 @@ def read_vault(vault):
     return out, dup
 
 
-def write_vault(vault, d, sync):
+def write_vault(vault, d, sync, replace=False):
+    """폴백 사본을 쓴다. 이미 있는 파일은 **이 도구가 쓴 것(board_sync 있음)** 이고 replace=True 일 때만 바꾼다
+    — 손편지·가져온 원본(정본)을 덮지 않는다(통합 F 검토). 안 쓰면 None."""
     os.makedirs(box(vault), exist_ok=True)
     p = os.path.join(box(vault), fname(d["id"]))
+    if os.path.exists(p):
+        if not replace:
+            return None
+        with open(p, encoding="utf-8") as fh:
+            old = parse_markdown(fh.read())
+        if not old or not old.get("board_sync"):
+            return None
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(to_markdown(d, sync))

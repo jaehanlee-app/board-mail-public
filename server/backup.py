@@ -41,6 +41,9 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
+        # 사본은 WAL 이 아닌 파일 하나로 — 원본의 WAL 모드가 따라오면 읽기 전용 검증이 -wal·-shm 을
+        # 남겨 백업 폴더에 쌓이고(--keep 정리에도 안 걸림) 파일 하나만 옮기면 안 되는 사본이 된다(통합 F)
+        dst.execute("PRAGMA journal_mode=DELETE")
     finally:
         dst.close()
         src.close()
@@ -98,8 +101,36 @@ def backup(db=None, out_dir=None, keep=None):
     return dst, info
 
 
+def server_lock_path(db):
+    """서버(`python3 -m server.app`)가 떠 있는 동안 쥐는 잠금 파일."""
+    return pathlib.Path(str(db) + ".server.lock")
+
+
+def server_running(db):
+    """그 DB 로 서버가 떠 있나 — 서버가 쥔 flock 으로 본다(쉬는 순간에도 정확하다)."""
+    p = server_lock_path(db)
+    if not p.exists():
+        return False
+    try:
+        import fcntl
+    except ImportError:            # Windows — 서버는 macOS 에서 돈다. 잠금 확인 없이 SQLite 검사만
+        return False
+    with open(p, "a+") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return False
+
+
 def _in_use(db):
-    """다른 프로세스가 쓰기 잠금을 쥐고 있으면 True."""
+    """서버가 떠 있거나 다른 프로세스가 쓰기 잠금을 쥐고 있으면 True.
+
+    SQLite 잠금만 보면, 서버가 요청 사이에 연결을 닫고 쉬는 순간 검사가 통과해 서버를 켠 채 복원이
+    진행되고, 그사이 201 을 받은 편지가 새 DB·before-restore 사본 어디에도 안 남았다(통합 F 검토)."""
+    if server_running(db):
+        return True
     try:
         c = sqlite3.connect(str(db), timeout=0.2)
         try:

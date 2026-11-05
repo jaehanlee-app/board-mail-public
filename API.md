@@ -22,6 +22,13 @@
 | 11 | meta 전송 | 없음 | `board_send` 는 나머지 frontmatter 를 기본으로 `meta` 에 실어 보낸다(`--no-meta` 로 끔) → export 가 원문 + `id:` 와 같다 | 클라이언트(세션 B c973852) |
 | 12 | 푸시 | 없음(결정 대기) | ⊕ ntfy 발행(서버 `--ntfy-config`, 기본 꺼짐). 제목만(마스킹), 본문 없음. `/v0/health` 에 `waiting`·`push` | 서버(세션 A 510948b·795823d), 폰 웹 다리 `web/tools/ntfy_bridge.py` 와 같은 꼴(세션 C) |
 | 13 | 커서 연속성 | 없음 | 단조 증가만, **연속 아님**(빈 번호 가능) | 클라이언트 시험의 「커서 = 1000」 가정을 바로잡음(통합 F) |
+| 14 | 목록 `has_more` | `len ≥ limit` (마지막 쪽이 꽉 차면 true) | limit+1 로 읽어 **정확히**: 마지막 쪽이면 false | 서버(통합 F 검토) |
+| 15 | `wait` | 정수 초만(소수면 400) | **수**(소수 허용), 최대 30 | 서버 |
+| 16 | 커서가 서버보다 앞 | 빈 목록·`next_cursor`=since (감시가 영영 조용히 놓침) | **409 `cursor_ahead`** `{cursor:"<서버 마지막>"}` — 새 DB·seq-floor 없는 복원 뒤. 받으면 커서를 버리고 처음부터(알린 id 로 중복 거름) | 서버·클라이언트 `board_watch` |
+| 17 | `GET /v0/boards` 안 읽은 수 | 없음(폰이 게시판마다 목록을 끝까지 받아 셈 = 80게시판에 요청 260·760MB) | ⊕ **`?reader=<주소>`** 면 원소마다 `unread`(그 주소 ack 기준). `reader=user` 로 물으면 `user` 게시판도 늘 함께 | 서버·웹(요청 1개) |
+| 18 | `user` 의 접두어 없는 이름 매칭 | `to:["user"]` 가 `role:user` 게시판에도 뜸 | `user` 는 stem 매칭에서 뺀다 | 서버 |
+| 19 | 5xx | 웹: 오류로 보고 보낼 편지함 항목을 버림 | **5xx·408·429 = 다시 시도**(파이썬 클라이언트와 같다). 웹 보낼 편지함은 남겼다가 다시 보냄 | 웹 |
+| 20 | 운영 | — | 서버는 떠 있는 동안 `<DB>.server.lock` flock — `server.backup restore` 는 서버가 떠 있으면 거절. 백업 사본은 파일 하나(WAL 아님). 긴 폴링은 기다리는 동안 DB 연결을 놓는다(대기 1건 = fd 1개). 서버는 시작 때 열린 파일 상한을 4096 으로 올린다 | 서버·`server/install_macos.sh` |
 
 ## 끝점 요약
 
@@ -55,7 +62,7 @@
   `400 bad_request|bad_json|bad_address|bad_id`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 id_conflict`, `413 too_large`.
 - CORS 허용(`*`), `OPTIONS` 응답. `/v0/health` 만 토큰 없이 된다.
 - **커서**: 서버가 편지에 매기는 단조 증가 정수 `seq` 를 **문자열**로 준 것. **연속은 아니다**(빈 번호가 생길 수 있다 — 같은 값과 비교하지 말고 크기만 본다). 처음엔 `since` 를 비우거나 `0`. `since` 보다 큰 것만 오래된 순으로 준다. 비어 있으면 `next_cursor` 는 받은 `since` 그대로.
-- **쪽 크기**: `limit` (기본 100, 최대 500). 응답 `has_more: true` 면 `next_cursor` 로 이어 받는다.
+- **쪽 크기**: `limit` (기본 100, 최대 500). 응답 `has_more: true` 면 `next_cursor` 로 이어 받는다(정확함 — false 면 마지막 쪽). `since` 가 서버 마지막 커서보다 크면 409 `cursor_ahead`. 오류 중 5xx·408·429 는 다시 시도할 것.
 
 ### 주소
 - 게시판 주소: `<종류>:<이름>` (`role:coordinator`, `proj:server-tools`). URL 에서는 첫 `:` 를 `__` 로 (`/v0/boards/role__coordinator/letters`). `%3A` 퍼센트 인코딩도 된다.
@@ -85,7 +92,7 @@
 
 ### GET /v0/boards/<주소>/letters
 - 권한: 그 주소의 게시판 토큰 또는 관리자.
-- 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `reader=<주소>`(관리자만: 읽음 판정과 `acked_at` 을 그 주소의 ack 로 — 폰은 `reader=user`), ⊕ `wait=<초>`(최대 30, 긴 폴링: 줄 편지가 없으면 **이 게시판 앞** 새 편지가 생길 때까지 기다렸다 바로 답한다. 시간이 다 되면 빈 목록. 기다리는 동안 서버는 DB 를 읽지 않는다 — 80게시판이 `wait=25` 로 붙어도 한가할 때 부하가 거의 없다. 클라이언트 HTTP 타임아웃은 wait 보다 길게).
+- 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `reader=<주소>`(관리자만: 읽음 판정과 `acked_at` 을 그 주소의 ack 로 — 폰은 `reader=user`), ⊕ `wait=<초>`(수, 소수 허용, 최대 30, 긴 폴링: 줄 편지가 없으면 **이 게시판 앞** 새 편지가 생길 때까지 기다렸다 바로 답한다. 시간이 다 되면 빈 목록. 기다리는 동안 서버는 DB 를 읽지 않는다 — 80게시판이 `wait=25` 로 붙어도 한가할 때 부하가 거의 없다. 클라이언트 HTTP 타임아웃은 wait 보다 길게).
 - 갈래: `to` 에 내 주소(또는 접두어 없는 내 이름) · `cc` 에 내 주소 · `to: all` 방송. **내가 보낸 방송은 내 게시판에 안 뜬다**(내가 나를 `to`/`cc` 로 넣었으면 뜬다).
 - `state=unread`: **이 게시판이** ack 하지 않은 것. ack 는 게시판마다 따로다(방송을 한 곳이 읽어도 다른 곳엔 안 읽음).
 - 응답:
@@ -139,7 +146,7 @@
 
 ### ⊕ GET /v0/boards
 알려진 게시판 목록(토큰이 있거나 편지를 주고받은 주소). 관리자는 전부, 게시판 토큰은 자기 것만.
-`{"boards": [{"address": "role:coordinator", "url": "role__coordinator"}]}`
+`{"boards": [{"address": "role:coordinator", "url": "role__coordinator"}]}`. ⊕ `?reader=<주소>` 면 원소마다 `"unread": <수>`(그 주소 ack 기준 안 읽은 수). 관리자가 `reader=user` 로 물으면 `user` 게시판도 늘 함께 준다
 
 ### ⊕ GET /v0/letters?since=&limit=
 관리자 전용 전체 편지 목록(폰 웹의 「전체」 화면용). 응답 꼴은 게시판 목록과 같다(`why`·`acked_at` 없음).
