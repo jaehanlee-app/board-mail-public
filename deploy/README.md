@@ -111,7 +111,7 @@ curl -s http://dev1:8787/v0/health
 ```
 tailnet 기기에서는 답하고, Tailscale 을 끈 상태(LAN 만)에서 `curl http://<dev1 LAN IP>:8787/v0/health` 는 연결 거부여야 한다.
 
-클라이언트 설정: 각 기기 `~/.config/board-mail/server` 에 위 주소 한 줄 (`tools/assign_boards.py issue --url …` 가 같이 만든다). 서버·클라이언트 기본 포트는 모두 **8787** 이다(`client/board_common.py` `DEFAULT_SERVER`, `server/app.py` `--port`).
+클라이언트 설정: 각 기기 `~/.config/board-mail/server` 에 위 주소 한 줄 (`tools/provision.py run --url …` 가 같이 만든다). 서버·클라이언트 기본 포트는 모두 **8787** 이다(`client/board_common.py` `DEFAULT_SERVER`, `server/app.py` `--port`).
 
 ---
 

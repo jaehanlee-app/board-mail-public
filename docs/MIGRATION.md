@@ -53,7 +53,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
    python3 tools/vault_import.py ~/vault/_meta/handoffs --dry-run --report p0-plan.json
    ```
    `원문 보존` 비율·`건너뜀`(frontmatter 없음)·게시판 배정표를 보고, 이상한 주소(오타·옛 이름)를 §6 명단 작업에 넘긴다.
-5. 명단 초안: `python3 tools/assign_boards.py roster --from-vault ~/vault/_meta/handoffs > roster.csv` → 팀 명단과 맞춰 `device`·`stage` 를 채운다(§6).
+5. 명단 초안: `python3 tools/provision.py roster --from-vault ~/vault/_meta/handoffs > roster.csv` → 팀 명단과 맞춰 `team`·`device`·`stage` 를 채운다(§6).
 
 점검표
 - [ ] 호스트·푸시·폰 Tailscale 결정 기록
@@ -85,9 +85,9 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
    python3 -m server.admin issue --admin --label dev1-jobs
    ```
    ```bash
-   python3 tools/assign_boards.py issue roster.csv --stage P1 --out ~/board-mail-tokens --url http://dev1:8787
+   python3 tools/provision.py run roster.csv --stage P1 --out ~/board-mail-tokens --url http://dev1:8787 --verify http://dev1:8787
    ```
-   `~/board-mail-tokens/dev1/install.sh` 를 돌리고 폴더를 지운다.
+   `~/board-mail-tokens/devices/dev1/install.sh` 를 돌리고 폴더를 지운다.
 3. 두 세션의 열린 편지만 게시판에 싣기(읽음 상태는 볼트에 맞춤):
    ```bash
    python3 tools/vault_import.py ~/vault/_meta/handoffs --status open --report p1-import.json
@@ -128,12 +128,13 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 절차
 1. `roster.csv` 에서 시범자 `stage` 를 P2 로 → 발급:
    ```bash
-   python3 tools/assign_boards.py plan roster.csv --stage P2
+   python3 tools/provision.py check roster.csv --stage P2
    ```
    ```bash
-   python3 tools/assign_boards.py issue roster.csv --stage P2 --out ~/board-mail-tokens --url http://dev1:8787
+   python3 tools/provision.py run roster.csv --stage P2 --out ~/board-mail-tokens --url http://dev1:8787 --verify http://dev1:8787
    ```
-   기기별 폴더(`dev2/`, `win/` …)를 그 기기로 옮겨 `sh install.sh` (Windows 는 `%USERPROFILE%\.config\board-mail\` 에 같은 구조로 복사). 옮긴 뒤 지운다.
+   기기별 폴더(`devices/dev2/`, `devices/win/` …)를 그 기기로 옮겨 `sh install.sh` (Windows 는 그 폴더의 `.config` 를 `%USERPROFILE%` 에 복사). 옮긴 뒤 지운다.
+   새 게시판이 생겼으니 `--state` 없이 `python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --ack closed` 를 한 번(예전 닫힌 방송으로 시범자가 깨지 않게).
 2. 각 기기(resource@<기기>): 저장소 pull, `python3 client/board_watch.py <주소> --once` 로 연결 확인.
 3. **볼트 ↔ 게시판 다리** (시범자 아닌 70명은 아직 볼트로 쓴다):
    ```bash
@@ -167,7 +168,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 진입: P2 통과, 전원 주소·기기 배정 완료(§6), 정책 개정안(WP8) 승인, 전환일·시각 공지.
 
 전환 전날
-1. `assign_boards.py plan roster.csv` → 없음 0 이 될 때까지 `issue … --stage P3`. 기기별 꾸러미 배포(resource@dev1·dev2·dev3·win). 각 기기에서 `board_watch.py <주소> --once` 표본 확인.
+1. `provision.py check roster.csv` → 「없음 0」이 될 때까지 `provision.py run roster.csv --stage P3 --out … --verify …`. 기기별 꾸러미 배포(resource@dev1·dev2·dev3·win). 각 기기에서 `board_watch.py <주소> --once` 표본 확인.
 2. 볼트 전체 가져오기(닫힌 편지는 읽음으로) — 다리가 이미 돌고 있으면 이미 대부분 들어 있다:
    ```bash
    python3 tools/vault_import.py ~/vault/_meta/handoffs --ack closed --report p3-import.json
@@ -184,7 +185,7 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 5. 전환 뒤 1시간·당일 저녁·다음 날 `measure.py`, `vault_export.py --check`.
 
 점검표
-- [ ] 80/80 주소 토큰·기기 설치(`assign_boards.py plan` 없음 0)
+- [ ] 80/80 주소 토큰·기기 설치(`provision.py check` 없음 0)
 - [ ] 세션별 첫 깨움·재장전 확인(기기별 표본 3개 이상)
 - [ ] 전원 범위 `measure.py` 기준 충족, 누락 후보 설명됨
 - [ ] 미처리 편지(열린 편지) 게시판 미확인 수 = 볼트 열린 편지 수(±처리 중)
@@ -207,25 +208,25 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 - `@` 는 주소 이름에 쓸 수 있지만(`resource@dev1` 꼴) 볼트 관례상 `role:resource-dev1` 처럼 쓰기를 권한다 — 실제 볼트 표기를 따른다.
 
 ### 6.2 명단(`roster.csv`) 만들기
-1. 초안: `python3 tools/assign_boards.py roster --from-vault ~/vault/_meta/handoffs > roster.csv` — 볼트 편지 from/to/cc/assignee 에 나온 주소와 편지 수.
+1. 초안: `python3 tools/provision.py roster --from-vault ~/vault/_meta/handoffs > roster.csv` — 볼트 편지 from/to/cc/assignee 에 나온 주소와 편지 수. 형식 예: `tools/roster.sample.csv`(합성 80명).
 2. 팀 명단(teams/README 「한 장 명단」)과 맞춘다: 없는 직원 추가, 오타·옛 이름 정리(옛 이름은 `# 옛 이름: …` 주석으로 남기고 새 주소 한 줄).
 3. `device` = 그 세션이 도는 기기(dev1·dev2·dev3·win). `label` = 사람이 알아볼 이름. `stage` = P1/P2/P3.
-4. `plan` 으로 확인: 기기별 인원·토큰 없음 목록. 명단은 볼트(`_meta/board-mail/roster.csv`)에 정본으로 둔다 — **토큰은 넣지 않는다**(파일에 토큰 칸이 없다).
+4. `provision.py check roster.csv` 로 확인: 팀·기기별 인원, 토큰 없음 목록. 명단은 볼트(`_meta/board-mail/roster.csv`)에 정본으로 둔다 — **토큰은 넣지 않는다**(파일에 토큰 칸이 없다).
 
 ### 6.3 발급·배포
 ```bash
-python3 tools/assign_boards.py issue roster.csv --stage P3 --out ~/board-mail-tokens --url http://dev1:8787
+python3 tools/provision.py run roster.csv --stage P3 --out ~/board-mail-tokens --url http://dev1:8787 --verify http://dev1:8787
 ```
 - 이미 토큰이 있는 주소는 건너뛴다(다시 돌려도 안전). `--only-device dev2` 로 기기 하나만.
 - `~/board-mail-tokens/<기기>/` 를 그 기기로 옮긴다(AirDrop·USB·Tailscale `tailscale file cp` — 볼트·편지·채팅에는 올리지 않는다) → `sh install.sh` → 폴더 삭제.
-- `assigned.csv` 는 주소·기기·토큰 id 만 있다(원문 없음). 볼트 명단 옆에 둔다.
+- `manifest.csv` 는 주소·팀·기기·토큰 id·결과만 있다(원문 없음). 볼트 명단 옆에 둔다. 직원 한 명분은 `staff/<주소url>/.config/…`(그 사람 집 폴더에 그대로 푼다), 기기 한 대분은 `devices/<기기>/`.
 
 ### 6.4 바뀔 때
 | 일 | 절차 |
 |---|---|
 | 새 직원 | 명단에 한 줄 → `provision.py run`(그 주소만 새로) → 기기에 토큰 → `vault_import.py <handoffs> --recursive --ack closed`(`--state` 없이) 한 번 — 예전 닫힌 방송으로 첫 감시가 깨지 않게 |
 | 기기 이동 | 명단 `device` 고침 → 옛 기기의 토큰 파일을 새 기기로 옮김(토큰은 주소에 묶이지 기기에 묶이지 않는다) |
-| 토큰 교체·분실 | `issue --reissue --only-device <기기>` 또는 `python3 -m server.admin issue <주소>` → 기기 설정 → `python3 -m server.admin list` 에서 옛 id `revoke` |
+| 토큰 교체·분실 | `provision.py run roster.csv --rotate --only-device <기기> --out …` 또는 `python3 -m server.admin issue <주소>` → 기기 설정 → `python3 -m server.admin list` 에서 옛 id `revoke` |
 | 퇴사·자리 없앰 | 명단에서 지움 → 그 주소 토큰 `revoke`. 게시판의 옛 편지는 남는다(정본은 볼트) |
 | 주소 이름 바꿈 | 새 주소 발급, 옛 주소 토큰은 한동안 유지해 옛 주소 앞 편지도 본다 → 공지 뒤 revoke |
 

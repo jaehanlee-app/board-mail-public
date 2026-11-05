@@ -65,7 +65,7 @@ def index_ids(out):
         rel = p.relative_to(out).as_posix()
         try:
             with open(p, encoding="utf-8", newline="") as f:
-                head = f.read(8192)
+                head = f.read()              # frontmatter 가 길어도 id 를 놓치지 않게 전부(편지는 작다)
             _, fm_body, _ = vaultfmt.split_letter(head)
             lid = vaultfmt.parse_fm(fm_body).get("id")
         except (vaultfmt.NotALetter, UnicodeDecodeError, OSError):

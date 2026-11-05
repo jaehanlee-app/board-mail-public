@@ -208,6 +208,6 @@ cat <<EOF
 
 다음 할 일
   1. 관리자 토큰(폰·가져오기용):  cd "$REPO" && BOARD_MAIL_DB="$DB" $PYTHON -m server.admin issue --admin --label phone
-  2. 직원 토큰 일괄 발급:         cd "$REPO" && BOARD_MAIL_DB="$DB" $PYTHON tools/assign_boards.py plan roster.csv
+  2. 직원 토큰 일괄 발급:         cd "$REPO" && BOARD_MAIL_DB="$DB" $PYTHON tools/provision.py check roster.csv
   3. 상태·재시작·로그:            bash "$HERE/ctl.sh" status | restart | logs | health
 EOF

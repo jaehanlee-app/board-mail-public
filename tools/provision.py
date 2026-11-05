@@ -4,12 +4,16 @@
 서버 호스트(dev1)에서, 서버 DB 에 직접 붙어 돈다(서버를 켠 채로 해도 된다).
 
     python3 tools/provision.py sample > tools/roster.sample.csv        # 합성 명단 80명
+    python3 tools/provision.py roster --from-vault ~/vault/_meta/handoffs > roster.csv   # 볼트에서 명단 초안
     python3 tools/provision.py check  tools/roster.sample.csv          # 명단 검사만
     python3 tools/provision.py run    roster.csv --out ~/bm-dist --url http://dev1:8787 --admin phone
     python3 tools/provision.py run    roster.csv --out ~/bm-dist --verify http://dev1:8787
     python3 tools/provision.py run    roster.csv --out ~/bm-dist --rotate          # 전원 토큰 교체
+    python3 tools/provision.py run    roster.csv --out ~/bm-dist --stage P2        # P1·P2 줄만 (단계별 이전)
+    python3 tools/provision.py run    roster.csv --out ~/bm-dist --only-device dev2 # 한 기기분만
 
-명단 CSV (머리줄 필수, `#` 줄은 주석):  address,team,device[,label]
+명단 CSV (머리줄 필수, `#` 줄은 주석):  address,team,device[,label][,stage]
+    stage = P1/P2/P3 (없으면 P3). `--stage P2` 면 P1·P2 줄만 다룬다(누적).
     role:coordinator,meta,dev2,메타
     proj:server-tools,infra,dev1,게시판 서버
 
@@ -48,6 +52,7 @@ sys.path.insert(0, str(HERE.parent))
 from server.store import ADDR_RE, Store, addr_to_url  # noqa: E402
 
 DEVICES = ["dev1", "dev2", "dev3", "win"]
+STAGES = ["P1", "P2", "P3"]
 INSTALL_SH = """#!/bin/sh
 # board-mail 기기 설정 깔기 — 이 폴더에서: sh install.sh   (Windows: 이 폴더의 .config 를 %USERPROFILE% 에 복사)
 set -e
@@ -68,7 +73,7 @@ class RosterError(ValueError):
     pass
 
 
-def read_roster(path):
+def read_roster(path, stage=None):
     with open(path, encoding="utf-8-sig", newline="") as f:
         lines = [ln for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
     rd = csv.DictReader(io.StringIO("".join(lines)))
@@ -91,9 +96,15 @@ def read_roster(path):
         if not re.match(r"^[A-Za-z0-9_.\-]+$", r["device"]):
             errs.append("%d행: device 이름 %r (영숫자·_.-)" % (n, r["device"]))
             continue
+        st = (r.get("stage") or "P3").upper()
+        if st not in STAGES:
+            errs.append("%d행: stage %r (P1/P2/P3)" % (n, st))
+            continue
         seen[a] = n
+        if stage and STAGES.index(st) > STAGES.index(stage):
+            continue
         rows.append({"address": a, "team": r["team"] or "-", "device": r["device"],
-                     "label": r.get("label", "")})
+                     "label": r.get("label", ""), "stage": st})
     if errs:
         raise RosterError("\n".join(errs))
     return rows
@@ -141,6 +152,31 @@ def sample_roster(n=80, seed=261105):
     return out.getvalue()
 
 
+def vault_roster(folder, device=""):
+    """볼트 편지들의 from·to·cc·assignee 에 나온 전체 주소 → 명단 초안 CSV(편지 많은 순)."""
+    import vaultfmt
+    cnt = {}
+    for p in sorted(pathlib.Path(folder).rglob("*.md")):
+        try:
+            _, fm_body, _ = vaultfmt.split_letter(p.read_text(encoding="utf-8"))
+        except (vaultfmt.NotALetter, UnicodeDecodeError):
+            continue
+        fm = vaultfmt.parse_fm(fm_body)
+        for k in ("from", "to", "cc", "assignee"):
+            v = fm.get(k, [])
+            for x in (v if isinstance(v, list) else re.split(r"[,\s]+", str(v))):
+                x = x.strip().strip("'\"")
+                if ADDR_RE.match(x):
+                    cnt[x] = cnt.get(x, 0) + 1
+    out = io.StringIO()
+    out.write("# 볼트 편지 %d개 주소 — 편지 수 많은 순. team·device·stage 를 채워라\n" % len(cnt))
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(["address", "team", "device", "label", "stage"])
+    for addr, n in sorted(cnt.items(), key=lambda x: (-x[1], x[0])):
+        w.writerow([addr, "", device, "편지 %d통" % n, "P3"])
+    return out.getvalue()
+
+
 def _write(path, text, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     for d in [path.parent, path.parent.parent]:
@@ -160,7 +196,7 @@ def active_tokens(store):
     return have
 
 
-def provision(store, rows, out, url, rotate=False, admin_label=None):
+def provision(store, rows, out, url, rotate=False, admin_label=None, only_device=None):
     """→ (결과 행 목록, 관리자 토큰 또는 None). 결과: new | kept | rotated."""
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -168,6 +204,8 @@ def provision(store, rows, out, url, rotate=False, admin_label=None):
     have = active_tokens(store)
     results = []
     for r in rows:
+        if only_device and r["device"] != only_device:
+            continue
         a = r["address"]
         old = have.get(a, [])
         if old and not rotate:
@@ -223,8 +261,12 @@ def main(argv=None):
     p = sub.add_parser("sample", help="합성 명단 CSV 를 표준출력으로")
     p.add_argument("--n", type=int, default=80)
     p.add_argument("--seed", type=int, default=261105)
+    p = sub.add_parser("roster", help="볼트 편지에서 명단 초안 CSV 를 표준출력으로")
+    p.add_argument("--from-vault", required=True)
+    p.add_argument("--device", default="", help="device 칸 기본값")
     p = sub.add_parser("check", help="명단 검사")
     p.add_argument("roster")
+    p.add_argument("--stage", choices=STAGES)
     p = sub.add_parser("run", help="발급·배포 파일")
     p.add_argument("roster")
     p.add_argument("--out", required=True)
@@ -233,13 +275,18 @@ def main(argv=None):
     p.add_argument("--rotate", action="store_true", help="이미 있는 토큰도 새로 발급하고 옛것 폐기")
     p.add_argument("--admin", metavar="LABEL", help="관리자 토큰도 하나 (예: phone)")
     p.add_argument("--verify", metavar="URL", help="만든 토큰으로 이 서버에 들어가 본다")
+    p.add_argument("--stage", choices=STAGES, help="이 단계까지의 줄만 (P2 = P1·P2)")
+    p.add_argument("--only-device", help="이 기기 줄만")
     a = ap.parse_args(argv)
 
     if a.cmd == "sample":
         sys.stdout.write(sample_roster(a.n, a.seed))
         return 0
+    if a.cmd == "roster":
+        sys.stdout.write(vault_roster(a.from_vault, a.device))
+        return 0
     try:
-        rows = read_roster(a.roster)
+        rows = read_roster(a.roster, a.stage)
     except RosterError as e:
         print("❌ 명단 오류\n" + str(e), file=sys.stderr)
         return 2
@@ -249,16 +296,31 @@ def main(argv=None):
         by_dev[r["device"]] = by_dev.get(r["device"], 0) + 1
     if a.cmd == "check":
         print("✅ 명단 %d명 · 팀 %s · 기기 %s" % (len(rows), dict(sorted(by_team.items())), dict(sorted(by_dev.items()))))
+        db = pathlib.Path(a.db or os.environ.get("BOARD_MAIL_DB") or (HERE.parent / "server" / "data" / "board-mail.sqlite3"))
+        if db.is_file():
+            st = Store(str(db))
+            have = active_tokens(st)
+            miss = [r for r in rows if r["address"] not in have]
+            print("   토큰 있음 %d · 없음 %d  (DB %s)" % (len(rows) - len(miss), len(miss), db))
+            for r in miss[:40]:
+                print("     · 없음 %-32s %s %s" % (r["address"], r["device"], r["stage"]))
+            extra = sorted(set(have) - {r["address"] for r in rows})
+            if extra:
+                print("   명단 밖인데 토큰 있는 주소: %s" % ", ".join(extra))
+            st.close()
         return 0
 
     store = Store(a.db)
     store.init()
-    results, admin = provision(store, rows, a.out, a.url, a.rotate, a.admin)
+    results, admin = provision(store, rows, a.out, a.url, a.rotate, a.admin, a.only_device)
     cnt = {k: sum(r["result"] == k for r in results) for k in ("new", "kept", "rotated")}
-    print("🔑 명단 %d명 → 새로 %d · 그대로 %d · 교체 %d%s  (DB %s)"
-          % (len(rows), cnt["new"], cnt["kept"], cnt["rotated"], " · 관리자 1" if admin else "", store.path))
+    print("🔑 명단 %d명%s → 새로 %d · 그대로 %d · 교체 %d%s  (DB %s)"
+          % (len(rows), " (%s 까지)" % a.stage if a.stage else "", cnt["new"], cnt["kept"], cnt["rotated"],
+             " · 관리자 1" if admin else "", store.path))
     print("   기기별: %s" % ", ".join("%s %d명" % kv for kv in sorted(by_dev.items())))
     print("   배포: %s/devices/<기기>/ 를 그 기기로 옮겨 `sh install.sh` → 옮긴 뒤 %s 를 지운다." % (a.out, a.out))
+    print("   새 게시판이 생겼으면: vault_import.py <handoffs> --recursive --ack closed 를 --state 없이 한 번"
+          " (예전 닫힌 방송으로 첫 감시가 깨지 않게)") if cnt["new"] else None
     if cnt["kept"]:
         print("   그대로 둔 %d명은 토큰 파일이 없다(원문은 발급 때만 있다). 새로 필요하면 --rotate." % cnt["kept"])
     rc = 0

@@ -6,7 +6,9 @@ Python 3.8+ 표준 라이브러리만. 저장소 루트에서 돌린다. 서버 
 |---|---|---|
 | `vault_import.py DIR` | 볼트 편지 폴더 → 게시판 일괄 가져오기 | 관리자 |
 | `vault_export.py OUT` | 게시판 편지 → 볼트 형식 `.md` (증분·대조 가능) | 관리자 |
-| `assign_boards.py` | 직원 명단 → 주소별 토큰 일괄 발급·기기별 꾸러미 | 서버 DB 직접(호스트에서) |
+| `provision.py` | 팀 명단 → 게시판·직원별 토큰 일괄 발급, 직원별·기기별 배포 파일(`~/.config/board-mail/tokens/<주소>` 꼴), 로그인 확인 | 서버 DB 직접(호스트에서) |
+| `assign_boards.py` | 옛 이름 — `provision.py` 로 넘긴다(`plan`→`check`, `issue`→`run`) | — |
+| `session_hook/board_session.py` | 세션 감시 래퍼(주소당 하나)·Claude Code SessionStart/Stop 훅 — `docs/POLICY_DRAFT.md` | 게시판 토큰 |
 | `measure.py` | 단계 판정 측정: 지연 중앙값/p90/최대, 미확인·누락 후보, 의심 중복 | 관리자 |
 | `vaultfmt.py` | 바이트 왕복 규칙(`meta.vault_fmt`) | — |
 | `boardhttp.py` | 서버 URL·토큰 찾기, 재시도 HTTP | — |
@@ -28,7 +30,7 @@ python3 tools/vault_import.py ~/vault/_meta/handoffs --report import-report.json
 - 같은 id: 이번 실행 안에서는 첫 파일만 올리고(`폴더 안 같은 id`), 서버에 이미 있으면 서버가 무시(`서버 중복 무시`). 몇 번 돌려도 안전하다.
 - 게시판 배정: `to`·`cc` 주소마다, `to: all` 은 방송. 접두어 없는 `team-infra` 는 `role:lead`·`proj:team-infra` 둘 다. `to` 가 비면 `for_program` 앞, 그것도 없으면 `--orphan-to`(기본 `user`=폰). `all` 과 다른 주소가 섞이면 to=all, 나머지 cc.
 - 접두어 없는 `from` 은 `--from-prefix`(기본 `role`)를 붙인다. `impact` 가 low/medium/high 밖이면 빈 값(원문은 보존).
-- 끝에 토큰이 없던 주소를 알려 준다 → `assign_boards.py`.
+- 끝에 토큰이 없던 주소를 알려 준다 → `provision.py`.
 - `--ack closed|all`: 받는 게시판마다 읽음 처리(관리자 대리 ack, 멱등).
   - `closed` = status 가 open 이 아닌 편지 **전부**(이번에 새로 든 것 + 이미 있던 것). 전환 때 묵은 편지로 80명이 깨지 않게 하고, 그때 없던 게시판(나중에 발급한 주소 — 특히 방송 `all`)과 볼트에서 뒤늦게 닫은 편지까지 맞춘다.
   - `all` = **이번에 새로 든** 편지 전부(장애 중 볼트로 이미 전달된 편지 메우기). 이미 있던 열린 편지는 건드리지 않는다.
@@ -63,15 +65,15 @@ python3 tools/vault_export.py ~/vault/_meta/handoffs --check
 ## 주소 배정
 
 ```bash
-python3 tools/assign_boards.py roster --from-vault ~/vault/_meta/handoffs > roster.csv
+python3 tools/provision.py roster --from-vault ~/vault/_meta/handoffs > roster.csv
 ```
 
 ```bash
-python3 tools/assign_boards.py plan roster.csv
+python3 tools/provision.py check roster.csv
 ```
 
 ```bash
-python3 tools/assign_boards.py issue roster.csv --stage P2 --out ~/board-mail-tokens --url http://dev1:8787
+python3 tools/provision.py run roster.csv --stage P2 --out ~/board-mail-tokens --url http://dev1:8787 --verify http://dev1:8787
 ```
 
 자세한 절차는 `docs/MIGRATION.md` §6.
