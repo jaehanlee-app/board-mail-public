@@ -34,6 +34,7 @@ class Store:
         self.fail_next = 0                  # >0 이면 그만큼 500
         self.delay = 0.0                    # 응답 전 쉬는 초
         self.page_max = 100
+        self.no_v1 = False                  # True 면 상태·일괄 ack 끝점이 없는 옛 서버
         self.reject_wait = False            # True 면 wait 파라미터에 400 (옛 서버 흉내)
 
     def add(self, **kw):
@@ -51,6 +52,7 @@ class Store:
                  "subject": kw.get("subject", ""), "body_md": kw.get("body_md", ""),
                  "impact": kw.get("impact", ""), "for_program": kw.get("for_program", ""),
                  "meta": kw.get("meta", {}), "masked_count": 0,
+                 "status": (kw.get("meta") or {}).get("status") or "open", "status_at": None, "status_by": None,
                  "created_at": kw.get("created_at") or now_kst()}
             self.letters.append(l)
             self.cond.notify_all()
@@ -154,21 +156,52 @@ def make_handler(store):
                 if store.reject_wait and "wait" in q:
                     return self._err(400, "bad_request")
                 unread = q.get("state") == "unread"
+                want_status = q.get("status")
                 deadline = time.monotonic() + wait
                 with store.cond:
                     rows = store.board_rows(board, since, unread, limit)
                     while not rows and time.monotonic() < deadline:
                         store.cond.wait(min(0.2, max(0.0, deadline - time.monotonic())))
                         rows = store.board_rows(board, since, unread, limit)
+                if want_status:
+                    rows = [r for r in rows if r["status"] == want_status]
                 nxt = str(rows[-1]["seq"]) if rows else str(since)
                 return self._send(200, {"board": board, "letters": rows, "next_cursor": nxt,
                                         "has_more": len(rows) >= limit})
+            if (method == "POST" and len(parts) == 4 and parts[:2] == ["v0", "boards"] and parts[3] == "ack"
+                    and not store.no_v1):
+                board = parts[2].replace("__", ":", 1)
+                if who not in ("*", board):
+                    return self._err(403, "forbidden")
+                out = {"board": board, "acked": 0, "already": 0, "skipped": [], "not_found": []}
+                for lid in body.get("ids", []):
+                    l = next((x for x in store.letters if x["id"] == lid), None)
+                    if not l:
+                        out["not_found"].append(lid)
+                    elif not store.why(l, board):
+                        out["skipped"].append(lid)
+                    elif (lid, board) in store.acked:
+                        out["already"] += 1
+                    else:
+                        store.acked[(lid, board)] = now_kst()
+                        out["acked"] += 1
+                store.requests.append(("BULKACK", board, len(body.get("ids", []))))
+                return self._send(200, out)
             if len(parts) >= 3 and parts[:2] == ["v0", "letters"]:
                 l = next((x for x in store.letters if x["id"] == parts[2]), None)
                 if not l:
                     return self._err(404, "not_found")
                 if method == "GET" and len(parts) == 3:
                     return self._send(200, l)
+                if method == "POST" and len(parts) == 4 and parts[3] == "status" and not store.no_v1:
+                    me = who if who != "*" else "user"
+                    if who != "*" and l["from"] != who and not store.why(l, who):
+                        return self._err(403, "forbidden")
+                    prev = l["status"]
+                    l["status"], l["status_at"], l["status_by"] = body["status"], now_kst(), me
+                    return self._send(200, {"id": l["id"], "status": body["status"], "previous": prev,
+                                            "changed": prev != body["status"], "status_at": l["status_at"],
+                                            "status_by": me})
                 if method == "POST" and len(parts) == 4 and parts[3] == "ack":
                     board = who if who != "*" else body.get("board", "user")
                     if who != "*" and not store.why(l, board):

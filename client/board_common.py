@@ -220,6 +220,30 @@ class Client:
     def post(self, letter):
         return self.request("POST", "/letters", body=letter)
 
+    def set_status(self, lid, status):
+        """⊕ API v1 변경점 20 — {"status": "done"} → {id, status, previous, changed, …}."""
+        return self.request("POST", f"/letters/{urllib.parse.quote(lid)}/status", body={"status": status})
+
+    def ack_many(self, addr, ids):
+        """⊕ API v1 변경점 21 — 한 요청으로 여러 통 확인. 옛 서버(404/405)면 한 통씩.
+        → 확인한 수(이미 확인한 것 포함)."""
+        ids = list(ids)
+        if not ids:
+            return 0
+        try:
+            done = 0
+            for i in range(0, len(ids), 5000):
+                r = self.request("POST", f"/boards/{urllib.parse.quote(url_addr(addr))}/ack",
+                                 body={"ids": ids[i:i + 5000]})
+                done += int(r.get("acked", 0)) + int(r.get("already", 0))
+            return done
+        except ApiError as e:
+            if e.status not in (404, 405):
+                raise
+        for lid in ids:
+            self.ack(lid)
+        return len(ids)
+
 
 def letter_list(r):
     """응답 모양에 너그럽게: `{letters:[..]}` · `{items:[..]}` · `[..]`."""

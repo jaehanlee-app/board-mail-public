@@ -26,6 +26,8 @@ sys.path.insert(0, CLIENT)
 import board_common as bc  # noqa: E402
 import board_inbox  # noqa: E402
 import board_send  # noqa: E402
+import board_reply  # noqa: E402
+import board_status  # noqa: E402
 import board_watch  # noqa: E402
 from test_client import ME, OTHER, Base, call, free_port, read  # noqa: E402
 
@@ -323,6 +325,69 @@ class RealServerTest(Base):
         code, out, err = call(board_watch.main, [OTHER, "--once"])
         self.assertIn("복원 뒤 실서버", out)
         self.assertIn("복원된 듯", err)
+
+
+    # ── v1 기능: 상태·일괄 확인·답장·여러 주소 ─────────────────────────────────
+    def per_addr_tokens(self):
+        for addr, tok in TOKENS["boards"].items():
+            p = os.path.join(bc.config_dir(), "tokens", bc.url_addr(addr))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(tok)
+        os.environ.pop("BOARD_TOKEN", None)
+
+    def test_status_change_reflects_in_inbox_and_export(self):
+        p = self.letter(subject="상태 시험")
+        self.send_as(TOKENS["boards"][ME], p)
+        lid = [l for l in read(p).splitlines() if l.startswith("id: ")][0][4:]
+        os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
+        code, out, err = call(board_status.main, [OTHER, lid])
+        self.assertEqual(code, 0, err)
+        self.assertIn("open → done", out)
+        self.assertIn("열린 핸드오프 0통", call(board_inbox.main, [OTHER])[1])
+        self.assertIn("열린 핸드오프 1통", call(board_inbox.main, [OTHER, "--status", "done"])[1])
+        req = urllib.request.Request(f"{self.srv.url}/v0/letters/{lid}/md",
+                                     headers={"Authorization": "Bearer " + TOKENS["admin"]})
+        self.assertIn("status: done", urllib.request.urlopen(req).read().decode("utf-8"))
+        code, out, _ = call(board_inbox.main, [OTHER, "--set-status", "open", lid])
+        self.assertIn("done → open", out)
+
+    def test_bulk_ack_on_real_server(self):
+        c = bc.Client(self.srv.url, TOKENS["admin"])
+        for i in range(50):
+            c.post({"from": ME, "to": [OTHER], "subject": f"일괄{i}", "body_md": "x"})
+        os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
+        _, out, _ = call(board_inbox.main, [OTHER, "--ack-all"])
+        self.assertIn("50통 수신 확인", out)
+        self.assertIn("열린 핸드오프 0통", call(board_inbox.main, [OTHER])[1])
+
+    def test_reply_round_trip(self):
+        self.per_addr_tokens()
+        p = self.letter(subject="질문 실서버")
+        self.send_as(TOKENS["boards"][ME], p)
+        os.environ.pop("BOARD_TOKEN", None)
+        lid = [l for l in read(p).splitlines() if l.startswith("id: ")][0][4:]
+        code, out, err = call(board_reply.main, [OTHER, lid, "-m", "답 실서버", "--ack", "--done"])
+        self.assertEqual(code, 0, err)
+        code, out, _ = call(board_watch.main, [ME, "--once"])
+        self.assertIn("team-infra → meta: 회신 — 질문 실서버", out)
+        r = bc.Client(self.srv.url, TOKENS["admin"]).letter(lid)
+        self.assertEqual(r["status"], "done")
+        self.assertTrue(any(a["board"] == OTHER for a in r["acks"]))
+
+    def test_multi_watch_real_server(self):
+        self.per_addr_tokens()
+        call(board_watch.main, [ME, OTHER, "--once"])
+        env = dict(os.environ, BOARD_URL=self.srv.url)
+        env.pop("BOARD_TOKEN", None)
+        w = subprocess.Popen([sys.executable, os.path.join(CLIENT, "board_watch.py"), ME, OTHER], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        time.sleep(1.0)
+        bc.Client(self.srv.url, TOKENS["admin"]).post({"from": "role:x", "to": [OTHER], "subject": "여럿 감시",
+                                                       "body_md": "x"})
+        out, err = w.communicate(timeout=10)
+        self.assertEqual(w.returncode, 0, err)
+        self.assertIn("📬 role:lead 앞 새 편지 1통", out.decode("utf-8"))
 
 
 if __name__ == "__main__":
