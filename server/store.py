@@ -153,6 +153,9 @@ class Store:
             pathlib.Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._write_lock = threading.Lock()
+        # 부하 시험 cold: Python sqlite3 는 행마다 GIL 을 놓고 다시 잡는다. 읽기 스레드 16개 이상이
+        # 한꺼번에 돌면 GIL 쟁탈로 쪽 하나에 서버 CPU 5ms → 93ms. 동시 읽기를 몇 개로 묶으면 나머지는 잠들어 기다린다.
+        self._read_gate = threading.BoundedSemaphore(int(os.environ.get("BOARD_MAIL_READERS", "1")))
         self.notifier = Notifier()                # 긴 폴링(wait) 깨우기 — 메모리만
         self.listeners = []                       # 새 편지 훅 fn(letter_summary) — 푸시 등
         self._memory_conn = None
@@ -441,13 +444,21 @@ class Store:
             out.append(d)
         return out
 
-    def get_letter(self, lid):
+    def get_letter(self, *a, **kw):
+        with self._read_gate:
+            return self._get_letter(*a, **kw)
+
+    def _get_letter(self, lid):
         r = self.conn.execute("SELECT * FROM letters WHERE id = ?", (lid,)).fetchone()
         if r is None:
             return None
         return self._rows_to_letters([r])[0]
 
-    def board_letters(self, board, since=0, unread=False, limit=100, reader=None):
+    def board_letters(self, *a, **kw):
+        with self._read_gate:
+            return self._board_letters(*a, **kw)
+
+    def _board_letters(self, board, since=0, unread=False, limit=100, reader=None):
         """board 앞 편지(to·cc·방송 all). 자기가 보낸 방송·cc 는 뺀다(inbox.py 규칙).
 
         reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
@@ -479,7 +490,11 @@ class Store:
                                  % ",".join("?" * len(seqs)), seqs).fetchall()
         return self._rows_to_letters(rows, board=board, reader=reader)
 
-    def all_letters(self, since=0, limit=100):
+    def all_letters(self, *a, **kw):
+        with self._read_gate:
+            return self._all_letters(*a, **kw)
+
+    def _all_letters(self, since=0, limit=100):
         rows = self.conn.execute("SELECT * FROM letters WHERE seq > ? ORDER BY seq LIMIT ?",
                                  (since, limit)).fetchall()
         return self._rows_to_letters(rows)
