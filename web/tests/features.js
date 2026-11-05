@@ -84,7 +84,7 @@ const boardLetters = async (b, q) => (await api('GET', '/v0/boards/' + b.replace
   const reqs = [];
   p.on('request', r => { if (r.method() === 'POST' && /\/ack$/.test(r.url())) reqs.push(r.url()); });
   await p.goto(BASE + '#/b/role%3Ameta'); await p.waitForSelector('#ackall');
-  await p.click('#ackall'); await p.waitForFunction(() => !document.querySelector('#ackall'), null, { timeout: 8000 });
+  await p.click('#ackall'); await p.click('.sheet [data-a="1"]'); await p.waitForFunction(() => !document.querySelector('#ackall'), null, { timeout: 8000 });
   const after = (await boardLetters('role:coordinator', '&state=unread&reader=user')).length;
   ok(before > 0 && after === 0, '일괄 읽음 → 서버 내 기준 안 읽음 ' + before + ' → ' + after);
   ok(reqs.length === 1 && /\/boards\/role__coordinator\/ack$/.test(reqs[0]), '요청 1번(POST /v0/boards/role__coordinator/ack)');

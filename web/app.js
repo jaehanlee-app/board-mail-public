@@ -510,6 +510,7 @@
   var baseFont = null;
   function applyFont() {
     var html = document.documentElement;
+    if (settings.contrast === 'more') html.setAttribute('data-contrast', 'more'); else html.removeAttribute('data-contrast');
     if (baseFont == null) { html.style.fontSize = ''; baseFont = parseFloat(getComputedStyle(html).fontSize) || 16; }
     html.style.fontSize = (baseFont * (+settings.fontScale || 1)) + 'px';
   }
@@ -540,6 +541,22 @@
   function toast(msg) {
     var t = $('#toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 2800);
+  }
+  // 앱 안 확인 창 → Promise<bool>. confirm() 을 막는 곳(아티팩트 뷰어·일부 웹뷰)에서도 된다
+  function ask(msg, yes, no, extra) {
+    return new Promise(function (ok) {
+      var back = document.createElement('div');
+      back.className = 'sheet-back';
+      back.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-label="확인"><p>' + esc(msg) + '</p>' + (extra || '') +
+        '<div class="actions">' + (no === null ? '' : '<button class="btn" type="button" data-a="0">' + esc(no || '취소') + '</button>') +
+        '<button class="btn primary" type="button" data-a="1">' + esc(yes || '확인') + '</button></div></div>';
+      function close(v) { document.removeEventListener('keydown', key); back.remove(); ok(v); }
+      function key(e) { if (e.key === 'Escape') close(false); }
+      back.onclick = function (e) { if (e.target === back) close(false); var a = e.target.getAttribute && e.target.getAttribute('data-a'); if (a != null) close(a === '1'); };
+      document.addEventListener('keydown', key);
+      document.body.appendChild(back);
+      var b = back.querySelector('[data-a="1"]'); if (b) b.focus();
+    });
   }
   function loading() { view.innerHTML = '<div class="spinner">불러오는 중…</div>'; }
   function errFor(seq) { return function (e) { if (seq === routeSeq) showError(e); }; } // 다른 화면으로 옮겨 갔으면 무시
@@ -869,7 +886,9 @@
       var lc = $('#lclear'); if (lc) lc.onclick = function () { st.q = st.from = st.status = st.impact = ''; route(); };
       var aa = $('#ackall'); if (aa) aa.onclick = function () {
         var ids = ls.filter(function (l) { return l.unread; }).map(function (l) { return l.id; });
-        if (!ids.length || !confirm('안 읽은 편지 ' + ids.length + '통을 모두 읽음으로 할까요? (받는 직원 쪽 미처리는 그대로)')) return;
+        if (!ids.length) return;
+        ask('안 읽은 편지 ' + ids.length + '통을 모두 읽음으로 할까요? 받는 직원 쪽 미처리는 그대로 남습니다.', '모두 읽음').then(function (yes) { if (yes) go2(); });
+        function go2() {
         aa.disabled = true; aa.textContent = '처리 중…';
         var mySeq = routeSeq;
         // 게시판 하나면 일괄 확인 한 번(v1), 전체 화면이면 한 통씩(동시 4)
@@ -883,6 +902,7 @@
           if (isNetErr(e)) { ids.forEach(function (id) { outbox.add({ kind: 'ack', id: id }); markAcked(id); }); toast('오프라인 — 연결되면 확인을 보냅니다'); if (mySeq === routeSeq) route(); }
           else { toast('일괄 읽음 실패: ' + e.message); if (mySeq === routeSeq) { aa.disabled = false; aa.textContent = '다시 시도'; } }
         });
+        }
       };
       var ol = $('#older'); if (ol) ol.onclick = function () { allFull = true; ol.disabled = true; ol.textContent = '불러오는 중…'; route(); };
       drawList();
@@ -1229,7 +1249,9 @@
       '<div class="seg fs-grid" role="group" aria-label="글씨 크기">' + scales.map(function (s) {
         return '<button type="button" data-fs="' + s[0] + '" aria-pressed="' + (+settings.fontScale === s[0]) + '"><span class="fs-sample" style="font-size:' + s[0] + 'em" aria-hidden="true">가</span> ' + s[1] + '</button>';
       }).join('') + '</div>' +
-      '<p class="small muted" style="margin:0">아이폰 설정 → 손쉬운 사용 → 디스플레이 및 텍스트 크기 → 「더 큰 텍스트」도 따라갑니다.</p></div>' +
+      '<p class="small muted" style="margin:0 0 10px">아이폰 설정 → 손쉬운 사용 → 디스플레이 및 텍스트 크기 → 「더 큰 텍스트」도 따라갑니다.</p>' +
+      '<label class="chk"><input type="checkbox" id="hc"' + (settings.contrast === 'more' ? ' checked' : '') + '> 대비 높게 (글자·테두리 진하게)</label>' +
+      '<p class="small muted" style="margin:4px 0 0">아이폰 「대비 증가」를 켜 두면 자동으로 진해집니다.</p></div>' +
 
       '<div class="card"><div class="section-h" style="margin-top:0">자동 갱신</div>' +
       '<label class="field"><span>새 편지가 오면 목록을 새로 봅니다</span><select id="rmode">' +
@@ -1282,6 +1304,7 @@
       var el = $('#nstate'); if (el) el.textContent = s;
     }
     nstate(); var nt = setInterval(function () { if (!$('#nstate')) clearInterval(nt); else nstate(); }, 1500);
+    $('#hc').onchange = function () { settings.contrast = this.checked ? 'more' : ''; saveSettings(); applyFont(); };
     $('#rmode').onchange = function () {
       var v = this.value.split(':');
       settings.refresh = { mode: v[0], sec: v[1] ? +v[1] : 30 }; saveSettings();
@@ -1310,7 +1333,7 @@
     }, function (e) { var el = $('#health'); if (el) el.textContent = '서버 상태: ' + e.message; });
     var fl = $('#flush'); if (fl) fl.onclick = function () { outbox.flush().then(function () { route(); }); };
     $$('[data-odel]').forEach(function (b) {
-      b.onclick = function () { if (confirm('이 항목을 보내지 않고 지울까요?')) { outbox.remove(b.getAttribute('data-odel')); route(); } };
+      b.onclick = function () { ask('이 항목을 보내지 않고 지울까요?', '지우기').then(function (y) { if (y) { outbox.remove(b.getAttribute('data-odel')); route(); } }); };
     });
     $$('[data-fdel]').forEach(function (b) { b.onclick = function () { outbox.dropFailed(b.getAttribute('data-fdel')); route(); }; });
     $$('[data-fedit]').forEach(function (b) {
@@ -1318,16 +1341,19 @@
         var k = b.getAttribute('data-fedit'), x = outbox.failed().filter(function (y) { return itemKey(y.item) === k; })[0];
         if (!x) return;
         var l = x.item.body, d = store.get(cacheKey('draft'), null);
-        if (d && d._failed !== k && (d.body_md || d.subject) && !confirm('쓰던 초안이 있습니다. 덮고 이 편지를 다시 쓸까요?')) return;
-        // 실패 항목은 다시 보내거나 대기열에 넣을 때 지운다(그 전엔 남겨 둔다). id 는 새로(409 였을 수 있으니)
-        store.set(cacheKey('draft'), { to: (l.to || []).join(', '), cc: (l.cc || []).join(', '), subject: l.subject, impact: l.impact, for_program: l.for_program, body_md: l.body_md, _id: null, _reply: null, _failed: k });
-        location.hash = '#/new';
+        var busy = d && d._failed !== k && (d.body_md || d.subject);
+        (busy ? ask('쓰던 초안이 있습니다. 덮고 이 편지를 다시 쓸까요?', '덮고 다시 쓰기') : Promise.resolve(true)).then(function (y) {
+          if (!y) return;
+          // 실패 항목은 다시 보내거나 대기열에 넣을 때 지운다(그 전엔 남겨 둔다). id 는 새로(409 였을 수 있으니)
+          store.set(cacheKey('draft'), { to: (l.to || []).join(', '), cc: (l.cc || []).join(', '), subject: l.subject, impact: l.impact, for_program: l.for_program, body_md: l.body_md, _id: null, _reply: null, _failed: k });
+          location.hash = '#/new';
+        });
       };
     });
     var tc = $('#tcopy'); if (tc) tc.onclick = function () {
       // 홈 화면 앱은 사파리와 저장소가 따로다 — 토큰을 옮겨 붙일 때 쓴다
       (navigator.clipboard ? navigator.clipboard.writeText(settings.token) : Promise.reject()).then(function () { toast('토큰을 복사했습니다'); },
-        function () { prompt('토큰 (길게 눌러 복사)', settings.token); });
+        function () { ask('복사하지 못했습니다. 아래를 길게 눌러 복사하세요.', '닫기', null, '<textarea rows="3" readonly>' + esc(settings.token) + '</textarea>'); });
     };
     var mr = $('#mreset'); if (mr) mr.onclick = function () {
       mock.reset(); ackedLocal = {}; store.del(cacheKey('acked')); outbox.save([]); store.del(cacheKey('outbox.failed')); store.del(cacheKey('draft'));
@@ -1339,12 +1365,9 @@
       toast('저장본을 지웠습니다');
     };
     if ($('#logout')) $('#logout').onclick = function () {
-      if (settings.mock) { settings.mock = false; saveSettings(); }
-      else {
-        if (!confirm('토큰을 지우면 다시 붙여 넣어야 합니다. 지울까요?')) return;
-        forgetToken();
-      }
-      ntfy.stop(); watcher.stop(); go('#/login');
+      var out = function () { ntfy.stop(); watcher.stop(); go('#/login'); };
+      if (settings.mock) { settings.mock = false; saveSettings(); out(); }
+      else ask('토큰을 지우면 다시 붙여 넣어야 합니다. 지울까요?', '토큰 지우기').then(function (y) { if (y) { forgetToken(); out(); } });
     };
   }
 

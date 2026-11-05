@@ -93,7 +93,7 @@ const ok = (c, m) => { if (!c) fails++; console.log((c ? 'PASS ' : 'FAIL ') + m)
   ok(await p.evaluate(() => JSON.parse(localStorage.getItem('bm.settings')).token) === TOKEN, '그 뒤 다른 설정 저장해도 토큰 유지');
   ok(await p.evaluate(() => BoardMail.settings.token) === null || await p.evaluate(t => BoardMail.settings.token === t, TOKEN), '메모리 토큰도 맞는 것');
   // 「토큰 지우고 나가기」에서 취소 → 유지
-  await p.click('#logout'); await p.waitForTimeout(200);
+  await p.click('#logout'); await p.waitForSelector('.sheet'); await p.click('.sheet [data-a="0"]'); await p.waitForTimeout(200);
   ok(await p.evaluate(() => JSON.parse(localStorage.getItem('bm.settings')).token) === TOKEN, '나가기 확인 창에서 취소 → 토큰 유지');
   // 다른 창에서 가짜 모드 주소(?mock=1)로 열고 설정 저장해도 실제 토큰·모드는 그대로
   const p3 = await ctx.newPage(); await p3.goto(BASE + '?mock=1#/settings'); await p3.waitForSelector('[data-fs]');
