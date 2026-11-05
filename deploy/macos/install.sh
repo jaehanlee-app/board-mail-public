@@ -116,7 +116,11 @@ case "$BIND" in
   0.0.0.0|::) echo "0.0.0.0 은 쓰지 않는다 — tailscale 또는 serve 를 쓰라" >&2; exit 2 ;;
 esac
 
-if [ "$BIND" = serve ] || [ "$BIND" = tailscale ]; then
+# 작업(백업 말고 사본·다리)이 쓸 서버 주소. tailscale 모드는 IP 가 바뀔 수 있어 비워 두고
+# run_job.sh 가 실행 때마다 `tailscale ip -4` 로 정한다(서버는 그 IP 에만 열려 127.0.0.1 로는 안 닿는다).
+if [ "$BIND" = tailscale ]; then
+  LOCALURL=""
+elif [ "$BIND" = serve ]; then
   LOCALURL="http://127.0.0.1:$PORT"
 else
   LOCALURL="http://$BIND:$PORT"
@@ -173,8 +177,16 @@ fi
 if [ "$START" = 1 ]; then
   for j in $JOBS; do
     lctl bootout "$DOMAIN/$PREFIX.$j" 2>/dev/null || true
-    lctl bootstrap "$DOMAIN" "$DEST/$PREFIX.$j.plist"
-    lctl enable "$DOMAIN/$PREFIX.$j" || true
+    # bootout 은 비동기로 끝날 수 있다 — 내려갈 때까지(최대 10초) 기다린 뒤 올린다
+    if [ "$DRY" = 0 ]; then
+      n=0
+      while launchctl print "$DOMAIN/$PREFIX.$j" >/dev/null 2>&1 && [ "$n" -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
+    fi
+    lctl enable "$DOMAIN/$PREFIX.$j" || true          # 예전에 disable 됐으면 bootstrap 이 거절한다 — 먼저 켠다
+    if ! lctl bootstrap "$DOMAIN" "$DEST/$PREFIX.$j.plist"; then
+      sleep 2
+      lctl bootstrap "$DOMAIN" "$DEST/$PREFIX.$j.plist" || { echo "⚠️  $PREFIX.$j 올리기 실패 — bash $HERE/ctl.sh status 로 보라" >&2; }
+    fi
   done
 fi
 
@@ -208,6 +220,6 @@ cat <<EOF
 
 다음 할 일
   1. 관리자 토큰(폰·가져오기용):  cd "$REPO" && BOARD_MAIL_DB="$DB" $PYTHON -m server.admin issue --admin --label phone
-  2. 직원 토큰 일괄 발급:         cd "$REPO" && BOARD_MAIL_DB="$DB" $PYTHON tools/assign_boards.py plan roster.csv
+  2. 직원 토큰 일괄 발급:         cd "$REPO" && BOARD_MAIL_DB="$DB" $PYTHON tools/provision.py check roster.csv
   3. 상태·재시작·로그:            bash "$HERE/ctl.sh" status | restart | logs | health
 EOF

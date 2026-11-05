@@ -41,7 +41,8 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
-        # 사본은 WAL 머리를 물려받는다 → 닫을 때 `-wal`·`-shm` 이 남는다(세션 H 보고). 사본은 DELETE 모드로.
+        # 사본은 원본의 WAL 모드를 물려받는다 → 열 때마다 <사본>-wal/-shm 이 생겨 백업 폴더에 남는다.
+        # 사본은 롤백 저널(DELETE)로 바꿔 한 파일로 닫는다. 서버는 열 때 다시 WAL 로 바꾼다(store._open).
         dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()

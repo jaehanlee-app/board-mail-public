@@ -147,7 +147,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(text, secret.replace("bmt_" + "A" * 30, "[MASKED]"))
 
     def test_5_ack_closed_only_new(self):
-        """--ack closed: 새로 들어간 닫힌 편지만 받는 게시판에서 읽음, 열린 편지는 안 읽음으로 남는다."""
+        """--ack closed: 닫힌 편지는 받는 게시판 전부에서 읽음(나중 게시판·뒤늦게 닫은 것 포함), 열린 편지는 안 읽음으로."""
         d = pathlib.Path(self.tmp.name) / "ack"
         d.mkdir()
         src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
@@ -168,6 +168,23 @@ class RoundTrip(unittest.TestCase):
         st, page = self.srv.req("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
                                 token=self.admin)
         self.assertIn("open-one", {x["id"] for x in page["letters"]})
+        # 그때 없던 게시판: 닫힌 방송을 가져온 뒤 생긴 게시판에서도 다시 돌리면 읽음이 된다
+        (d / "closed-bcast.md").write_text(src.replace("to: role:lead", "to: all"), encoding="utf-8")
+        self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.srv.store.issue_token("role:late-hire")
+        st, page = self.srv.req("GET", "/v0/boards/role__late-hire/letters?state=unread&limit=500", token=self.admin)
+        self.assertIn("closed-bcast", {x["id"] for x in page["letters"]})
+        rc, rep, out = self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.assertEqual(rep["counts"]["new"], 0)
+        self.assertGreaterEqual(rep["counts"]["acked"], 1, out)
+        st, page = self.srv.req("GET", "/v0/boards/role__late-hire/letters?state=unread&limit=500", token=self.admin)
+        self.assertNotIn("closed-bcast", {x["id"] for x in page["letters"]})
+        # 볼트에서 뒤늦게 닫은 편지도 다음 실행에 읽음으로
+        (d / "open-one.md").write_text(src, encoding="utf-8")                    # status: done 으로 바뀜
+        self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        st, page = self.srv.req("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
+                                token=self.admin)
+        self.assertNotIn("open-one", {x["id"] for x in page["letters"]})
 
     def test_6_state_skips_unchanged(self):
         d = pathlib.Path(self.tmp.name) / "st"
@@ -197,6 +214,98 @@ class RoundTrip(unittest.TestCase):
         rc, rep, out = self.report(vault_export, [str(d), "--since", str(int(r["cursor"]) - 1)] + self.args)
         self.assertEqual(rep["counts"]["in_vault"], 1, out)
         self.assertEqual(sorted(p.name for p in d.iterdir()), ["261105_meta-to-infra_sent.md"])
+
+    def test_8_phone_letter_visible_to_inbox_py(self):
+        """폰 웹처럼 meta 없이 올린 편지도 내보내면 status: open 이라 볼트 inbox.py 가 센다."""
+        import shutil
+        import subprocess
+        st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "user", "to": ["role:r46"], "subject": "폰에서 부탁", "body_md": "해 줘"})
+        self.assertEqual(st, 201)
+        v = pathlib.Path(self.tmp.name) / "phone-vault"
+        box, tools = v / "_meta" / "handoffs", v / "_meta" / "tools"
+        tools.mkdir(parents=True)
+        box.mkdir()
+        shutil.copy(ROOT / "reference" / "inbox.py", tools / "inbox.py")
+        rc, rep, out = self.report(vault_export, [str(box), "--since", str(int(r["cursor"]) - 1)] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1, out)
+        text = (box / (r["id"].replace(":", "__") + ".md")).read_text(encoding="utf-8")
+        self.assertIn("type: handoff\n", text)
+        self.assertIn("status: open\n", text)
+        res = subprocess.run([sys.executable, str(tools / "inbox.py"), "role:r46"], capture_output=True, text=True)
+        self.assertIn(r["id"].replace(":", "__") + ".md", res.stdout)
+
+    def test_9_closed_import_does_not_wake_long_poll(self):
+        """닫힌 볼트 편지를 가져오는 순간 긴 폴링 중인 감시가 깨지 않는다(저장·읽음 한 트랜잭션 — ⊕ ack_for).
+        (예전에는 저장 → 대기자 알림 → 그 뒤 ack 라, 감시가 acked_at=null 로 받아 깼다 — 검토에서 찾음)"""
+        import threading
+        tok = self.srv.store.issue_token("role:poller")["token"]
+        cur = self.srv.req("GET", "/v0/health")[1]["cursor"]          # 지금 맨 끝부터 기다린다
+        got = {}
+
+        def poll():
+            got["r"] = self.srv.req("GET", "/v0/boards/role__poller/letters?state=unread&since=%s&wait=4" % cur,
+                                    token=tok)
+        th = threading.Thread(target=poll)
+        th.start()
+        import time as _t
+        _t.sleep(0.5)
+        d = pathlib.Path(self.tmp.name) / "lp"
+        d.mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        (d / "closed-to-poller.md").write_text(src.replace("to: role:lead", "to: role:poller"), encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1, out)
+        th.join(10)
+        st, page = got["r"]
+        self.assertEqual(st, 200)
+        self.assertEqual([x["id"] for x in page["letters"]], [], "닫힌 편지로 감시가 깼다")
+        self.assertIn("role:poller", rep["results"][0]["acked"])
+        # ack_for 는 관리자만
+        st, r = self.srv.req("POST", "/v0/letters", token=tok, body={"to": ["role:x"], "subject": "s", "body_md": "b",
+                                                                      "ack_for": ["role:x"]})
+        self.assertEqual(st, 403)
+
+    def test_a_same_name_in_subfolders_and_value_masking(self):
+        """(검토) --recursive 에서 a/note.md·b/note.md 가 둘 다 들어가고, frontmatter 원문은 서버와 같은 범위로만 가린다."""
+        d = pathlib.Path(self.tmp.name) / "sub"
+        (d / "a").mkdir(parents=True)
+        (d / "b").mkdir()
+        src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
+        (d / "a" / "note.md").write_text(src, encoding="utf-8")
+        (d / "b" / "note.md").write_text(src.replace("impact: high", "impact: low"), encoding="utf-8")
+        # created 가 없어 원문을 보존하는 꼴 + 키 이름에 token 이 든 평범한 값
+        (d / "budget.md").write_text("---\nfrom: role:coordinator\nto: role:r46\ntoken_budget: 20000000\n---\n\n# 예산\n",
+                                      encoding="utf-8")
+        rc, rep, out = self.report(vault_import, [str(d), "--recursive"] + self.args)
+        c = rep["counts"]
+        self.assertEqual((c["new"], c["same_id_in_folder"], c["masked"]), (3, 0, 0), out)
+        dest = pathlib.Path(self.tmp.name) / "sub-out"
+        since = str(min(int(r["cursor"]) for r in rep["results"]) - 1)
+        rc, erep, out = self.report(vault_export, [str(dest), "--since", since] + self.args)
+        for rel in ("a/note.md", "b/note.md", "budget.md"):
+            self.assertEqual((dest / rel).read_bytes(), (d / rel).read_bytes(), rel)
+
+    def test_b_export_state_retries_failed_letter(self):
+        """(검토) 쓰지 못한 편지가 있으면 --state 커서가 그 앞에서 멈춰 다음 실행이 다시 시도한다."""
+        dest = pathlib.Path(self.tmp.name) / "retry"
+        dest.mkdir()
+        state = pathlib.Path(self.tmp.name) / "retry-state.json"
+        st, r1 = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "role:coordinator", "to": ["role:r46"], "subject": "하나", "body_md": "1"})
+        st, r2 = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "role:coordinator", "to": ["role:r46"], "subject": "둘", "body_md": "2"})
+        since = str(int(r1["cursor"]) - 1)
+        blocker = dest / (r1["id"].replace(":", "__") + ".md")
+        blocker.mkdir()                                       # 파일 자리에 폴더 → 쓰기 실패
+        rc, rep, out = self.report(vault_export, [str(dest), "--since", since, "--state", str(state)] + self.args)
+        self.assertEqual(rep["counts"]["error"], 1, out)
+        self.assertEqual(json.loads(state.read_text())["cursor"], since)
+        blocker.rmdir()
+        rc, rep, out = self.report(vault_export, [str(dest), "--state", str(state)] + self.args)
+        self.assertEqual(rep["counts"]["error"], 0, out)
+        self.assertTrue((dest / (r1["id"].replace(":", "__") + ".md")).is_file())
+        self.assertGreaterEqual(int(json.loads(state.read_text())["cursor"]), int(r2["cursor"]))
 
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""

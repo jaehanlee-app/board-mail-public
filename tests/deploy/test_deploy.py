@@ -136,6 +136,33 @@ class Deploy(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("host=203.0.113.7", log.read_text(encoding="utf-8"))
 
+    def test_jobs_find_server_on_tailscale_ip(self):
+        """tailscale 모드: plist 의 BOARD_MAIL_URL 은 비고, run_job.sh 가 `tailscale ip -4` 로 서버를 찾는다.
+        (예전에는 127.0.0.1 로 가서 100.x 에만 열린 서버에 늘 못 닿았다 — 검토에서 찾음)"""
+        out = self.d / "agents"
+        r = subprocess.run([BASH, str(MAC / "install.sh"), "--dry-run", "--out", str(out),
+                            "--export-dir", str(self.d / "x")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env_ = plistlib.loads((out / "com.board-mail.export.plist").read_bytes())["EnvironmentVariables"]
+        self.assertEqual(env_["BOARD_MAIL_URL"], "")
+        sys.path.insert(0, str(ROOT))
+        from server.tests.helpers import LiveServer
+        srv = LiveServer()
+        try:
+            port = srv.base.rsplit(":", 1)[1]
+            admin = srv.store.issue_token(admin=True)["token"]
+            env = dict(os.environ, TAILSCALE_BIN=str(self._fake_tailscale("127.0.0.1")), BOARD_MAIL_BIND="tailscale",
+                       BOARD_MAIL_URL="", BOARD_MAIL_PORT=port, BOARD_MAIL_ADMIN_TOKEN=admin,
+                       BOARD_MAIL_PYTHON=sys.executable, BOARD_MAIL_LOG_DIR=str(self.d / "logs"),
+                       BOARD_MAIL_EXPORT_DIR=str(self.d / "copy"), BOARD_MAIL_EXPORT_STATE=str(self.d / "es.json"))
+            r = subprocess.run([BASH, str(MAC / "run_job.sh"), "export"], env=env, capture_output=True, text=True,
+                               timeout=60)
+            log = (self.d / "logs" / "export.log").read_text(encoding="utf-8")
+            self.assertEqual(r.returncode, 0, log)
+            self.assertIn("커서 0 → 0", log)
+        finally:
+            srv.close()
+
     def test_rotate_logs(self):
         logs = self.d / "logs"
         logs.mkdir()

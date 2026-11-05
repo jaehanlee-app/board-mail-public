@@ -67,12 +67,15 @@
 
 ### 2.2 세션을 시작할 때
 1. 예전 감시(`inbox_watch.py`)를 걸지 않는다 — 둘 다 걸면 같은 편지로 두 번 깬다.
-2. 게시판 감시를 **백그라운드로** 건다(Claude Code `run_in_background`):
+2. 게시판 감시를 **백그라운드로** 건다(Claude Code `run_in_background`). 래퍼를 거치면 같은 주소 감시가 둘 서지 않는다:
    ```bash
-   python3 ~/board-mail/client/board_watch.py role:coordinator --inbox-py ~/vault/_meta/tools/inbox.py
+   python3 ~/board-mail/tools/session_hook/board_session.py watch role:coordinator --inbox-py ~/vault/_meta/tools/inbox.py
    ```
+   - 래퍼 없이 `client/board_watch.py role:coordinator --inbox-py …` 로 걸어도 동작은 같다(하나만 건다는 것만 사람이 지킨다).
+   - 「이미 돈다」가 나오면 그대로 둔다 — 새 편지가 아니다.
    - 세션이 꺼져 있던 동안 온 안 읽은 편지가 있으면 바로 깬다(놓치지 않는다).
    - `--inbox-py` 는 서버가 멈췄을 때 볼트 편지로 감시를 이어 가는 데 쓴다. 꼭 붙인다.
+3. (권장, 기기마다 한 번) **훅**: `tools/session_hook/settings.example.json` 의 `hooks` 를 Claude Code 설정에 넣고, 작업 폴더에 `.board-mail-address` (첫 줄 = 내 주소) 를 둔다. 그러면 세션을 열 때 걸 명령을 알려 주고(SessionStart), 감시가 꺼진 채 응답을 끝내려 하면 막고 재장전 명령을 알려 준다(Stop) — 재장전을 잊지 않는다. 자세한 규칙은 `docs/POLICY_DRAFT.md`.
 
 ### 2.3 깼을 때 (새 편지)
 감시가 이런 요약을 찍고 끝난다:
@@ -94,7 +97,7 @@
    python3 ~/board-mail/client/board_inbox.py role:coordinator --ack <id>
    ```
    목록 전부: `--ack-all`. **방송·cc 로 받은 편지도 ack 하면 내 게시판에서 빠진다**(볼트의 `## 👁 확인` 줄과 같은 역할).
-4. **재장전** — 요약 끝에 찍힌 감시 명령을 다시 백그라운드로 건다. 잊으면 다음 편지에 안 깬다.
+4. **재장전** — 요약 끝에 찍힌 감시 명령(래퍼를 썼으면 `↻ … board_session.py watch …`)을 다시 백그라운드로 건다. 잊으면 다음 편지에 안 깬다(훅을 깔았으면 Stop 훅이 알려 준다).
 
 닫기(처리 완료)는 예전처럼 **볼트 편지 파일**에 `## ✅ 처리 (`내 주소`, YYMMDD)` 를 덧붙이고 `status: done`. 게시판의 ack 는 「읽음」이지 「처리 완료」가 아니다.
 
@@ -145,10 +148,10 @@
 | 이미 있는 열린 편지로 처음에 깨기 싫다 | 처음 한 번만 `--baseline` 을 붙여 건다. 열린 편지는 `board_inbox.py` 에 그대로 보인다 |
 | 볼트 편지를 고쳤는데 게시판엔 옛 내용 | 게시판은 처음 올린 내용이 정본(같은 id 재전송은 무시). 고친 내용은 새 편지로 알린다. 볼트 파일이 기록 정본이다 |
 
-### 2.7 세션 지침에 넣을 문구 (운영자가 COORDINATION·세션 지침에 반영 — WP8)
+### 2.7 세션 지침에 넣을 문구 (운영자가 COORDINATION·세션 지침에 반영 — WP8, 전체 초안은 `docs/POLICY_DRAFT.md`)
 ```
 편지 감시: 세션 시작 때 run_in_background 로
-  python3 <저장소>/client/board_watch.py <내 주소> --inbox-py <볼트>/_meta/tools/inbox.py
+  python3 <저장소>/tools/session_hook/board_session.py watch <내 주소> --inbox-py <볼트>/_meta/tools/inbox.py
 깨면: board_inbox.py <내 주소> --read → 처리 → --ack <id> → 찍힌 감시 명령으로 재장전.
 보내기: 볼트에 편지 파일을 쓰고 board_send.py <파일>. inbox_watch.py 는 쓰지 않는다(게시판 감시가 폴백을 맡는다).
 ```

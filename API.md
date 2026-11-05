@@ -103,6 +103,7 @@
 - `impact`: `low|medium|high` 또는 빈 문자열.
 - ⊕ `meta`: 그 밖의 frontmatter 키(순서 보존). 볼트 편지를 손실 없이 옮기고 export 에서 되살리는 데 쓴다. 키는 `[A-Za-z_][A-Za-z0-9_-]*`.
   - `meta._fm` 은 예약: 표준형으로 못 되살리는 원문 모양(`text` = frontmatter 원문, `sep` = 닫는 `---` 뒤 빈 줄, `eof_nl`, `crlf`). `server/letterfmt.parse_markdown` 이 채운다. 손으로 넣지 않아도 된다. frontmatter 로는 안 나간다.
+- ⊕ `ack_for`: 주소 목록(관리자만, 아니면 403). 저장과 **같은 트랜잭션**에서 그 게시판들의 ack 를 편지 생성 시각으로 기록한 뒤 감시를 깨운다 → 이미 닫힌 볼트 편지를 가져올 때 긴 폴링 감시가 깨지 않는다. 같은 id 가 이미 있으면(중복) 무시한다. 이렇게 들어온 편지는 푸시 훅을 부르지 않는다. 응답에 `acked_for`. (세션 H, `tools/vault_import.py --ack`)
 - `id`: 영숫자·`_`·`.`·`:`·`@`·`-` 만, 200자 이하. `:` 는 옛 클라이언트 id 호환용 — 새 id 는 `__` 를 쓴다(URL 에서는 그대로 또는 `%3A`). 없으면 서버가 `YYMMDD-HHMMSS_<from>_<6자리>` 로 만든다. `<from>` 은 `:` → `__` (예: `261105-122210_role__coordinator_119658`).
 - 멱등: 같은 `id` 가 이미 있으면 **저장하지 않고** 처음 것의 `id`·`created_at` 을 준다(본문이 달라도 처음 것이 정본). 같은 id 를 다른 `from` 이 보내면 409.
 - 마스킹: `subject`·`body_md`·`meta` 의 문자열에서 키·토큰 패턴을 `[MASKED]` 로 바꾸고 개수를 센다.
