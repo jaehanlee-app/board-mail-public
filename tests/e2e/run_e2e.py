@@ -709,7 +709,7 @@ def write_report(ctx, results, out, t_start):
     L = [f"# board-mail e2e 결과 — {meta['finished_kst']}", "",
          f"- 서버: `{meta['server_cmd'] or meta['base_url']}`",
          f"- 커밋: `{meta.get('git', '?')}` · Python {meta['python']} · {meta['platform']}",
-         f"- 폴링 {ctx.a.poll}s · 부하 {ctx.a.load_boards}게시판 × {ctx.a.load_poll}s × {ctx.a.load_duration:.0f}s",
+         *(getattr(ctx, "header", None) or [f"- 폴링 {ctx.a.poll}s · 부하 {ctx.a.load_boards}게시판 × {ctx.a.load_poll}s × {ctx.a.load_duration:.0f}s"]),
          "- **잠정** 기준은 SPEC 「허용 상한 미확인(P0에서 정함)」이라 하네스 기본값이다.", ""]
     if meta["quirks"]:
         L += ["- 계약(API.md v0)과 다른 응답 모양을 흡수함: " + " · ".join(meta["quirks"]), ""]
