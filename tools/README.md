@@ -19,14 +19,14 @@ Python 3.8+ 표준 라이브러리만. 저장소 루트에서 돌린다. 서버 
 ## 가져오기
 
 ```bash
-python3 tools/vault_import.py ~/vault/_meta/handoffs --dry-run
+python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --dry-run
 ```
 
 ```bash
-python3 tools/vault_import.py ~/vault/_meta/handoffs --report import-report.json
+python3 tools/vault_import.py ~/vault/_meta/handoffs --recursive --report import-report.json
 ```
 
-- id: frontmatter `id:` → 없으면 파일 이름(확장자 뺀 것, 못 쓰는 글자는 `-` 로 바꾸고 해시 10자리를 붙임).
+- id: frontmatter `id:` → 없으면 파일 이름(확장자 뺀 것, 못 쓰는 글자는 `-` 로 바꾸고 해시 10자리를 붙임). **폴더 경로는 넣지 않는다** — `archive/` 로 옮겨도 같은 id 라 내보내기가 되살리지 않고 다시 가져와도 중복이다. 이름이 같은 **다른** 편지(하위 폴더 등)는 이번 실행 안·`--state` 기록·서버 중복 대조로 찾아 `<이름>-<경로 해시 8자>` id 로 따로 올린다(내용까지 같으면 사본 — 하나만). 맨 위 폴더만 보는 실행과 `--recursive` 실행을 섞어도 id 가 같다.
 - 같은 id: 이번 실행 안에서는 첫 파일만 올리고(`폴더 안 같은 id`), 서버에 이미 있으면 서버가 무시(`서버 중복 무시`). 몇 번 돌려도 안전하다.
 - 게시판 배정: `to`·`cc` 주소마다, `to: all` 은 방송. 접두어 없는 `team-infra` 는 `role:lead`·`proj:team-infra` 둘 다. `to` 가 비면 `for_program` 앞, 그것도 없으면 `--orphan-to`(기본 `user`=폰). `all` 과 다른 주소가 섞이면 to=all, 나머지 cc.
 - 접두어 없는 `from` 은 `--from-prefix`(기본 `role`)를 붙인다. `impact` 가 low/medium/high 밖이면 빈 값(원문은 보존).

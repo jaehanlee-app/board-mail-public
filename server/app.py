@@ -207,6 +207,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- 분기 ---------------------------------------------------------------
     def do_OPTIONS(self):
+        self._dispatch("OPTIONS")
+
+    def _options(self):
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -234,9 +237,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             q = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
             parts = [urllib.parse.unquote(p) for p in url.path.split("/") if p]
-            if method in ("POST", "DELETE"):
-                # 본문을 먼저 비워야 keep-alive 연결이 꼬이지 않는다
-                self._raw = self.read_body()
+            # 본문은 메서드와 상관없이 먼저 비운다 — GET 에 본문이 붙어 와도 그 바이트가 다음 요청으로
+            # 읽히지 않게(검토 2: GET + Content-Length 로 응답이 두 개 나갔다)
+            self._raw = self.read_body()
+            if method == "OPTIONS":
+                self._route_name = "options"
+                self._options()
+                return
             handler, args = self._route(method, parts)
             if handler is None:
                 if method == "GET" and self._static(url.path):
@@ -592,12 +599,12 @@ class Handler(BaseHTTPRequestHandler):
             board = p["address"]
             if body.get("board") not in (None, board):
                 raise StoreError(403, "forbidden", "자기 게시판으로만 확인할 수 있다")
-        letter = self.store.get_letter(lid)
+        letter = self.store.letter_brief(lid)       # 편지 전체가 아니라 수신 판정에 드는 것만
         if letter is None:
             raise StoreError(404, "not_found", "편지가 없다")
         if not p["admin"] and not store_mod.is_recipient(letter, board):
             raise StoreError(403, "forbidden", "이 편지의 수신 게시판이 아니다")
-        acked_at, created = self.store.ack(lid, board)
+        acked_at, created = self.store.ack(lid, board, seq=letter["seq"])
         self.send_json(200, {"id": lid, "board": board, "acked_at": acked_at,
                              "created_at": letter["created_at"], "acked": True,
                              "already": not created})
@@ -708,6 +715,15 @@ class BoardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 256           # 80세션이 한꺼번에 다시 붙어도 받는다
+
+    def server_bind(self):
+        # HTTPServer.server_bind 는 socket.getfqdn() 으로 역DNS 를 묻는다 — macOS 에서 DNS 가 늦으면
+        # 30초 넘게 멈춰 기동이 안 됐다(CI macOS 실측, faulthandler 스택). 이름은 안 쓰므로 묻지 않는다(통합 F).
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def __init__(self, addr, store, web_dir=None, quiet=False, push=None, access_log=None):
         super().__init__(addr, Handler)
@@ -828,12 +844,25 @@ def main(argv=None):
               srv.push.cfg["server"] if srv.push else "꺼짐", a.log_file or "stderr"))
     print(msg, flush=True)
     log.info(msg)
+    import signal
+    import threading
+
+    def on_term(signum, frame):
+        # launchctl stop·kill 은 SIGTERM — 기본 동작(바로 끝)은 DB 연결을 안 닫아 `-shm` 이 남고
+        # 백업 복원이 「쓰는 중」으로 막혔다(세션 G 훈련). 받던 요청을 끝내고 닫는다.
+        log.info("신호 %d — 멈춘다", signum)
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, on_term)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        if srv.push:
+            srv.push.stop()
+        srv.store.close()
+        log.info("멈춤")
     return 0
 
 

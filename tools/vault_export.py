@@ -76,7 +76,10 @@ def index_ids(out):
     return idx
 
 
-def export(cli, out, since="0", check=False, overwrite=False):
+GIVE_UP = 3      # 같은 편지가 이만큼 연속으로 실패하면 커서를 더 붙잡지 않는다(상태 파일 fails 에 남아 매번 보고)
+
+
+def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
     counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0,
               "in_vault": 0}
     rows = []
@@ -91,7 +94,8 @@ def export(cli, out, since="0", check=False, overwrite=False):
         except Exception as e:  # noqa: BLE001
             counts["error"] += 1
             rows.append({"id": lt.get("id"), "result": "error", "error": str(e)})
-            hold = _hold(hold, lt)
+            if lt.get("id") not in give_up:
+                hold = _hold(hold, lt)
             continue
         other = idx.get(lt["id"])
         if other is not None and other != rel and not path.exists():
@@ -121,7 +125,8 @@ def export(cli, out, since="0", check=False, overwrite=False):
         except (OSError, UnicodeDecodeError) as e:
             counts["error"] += 1
             rows.append({"id": lt["id"], "file": rel, "result": "error", "error": str(e)})
-            hold = _hold(hold, lt)
+            if lt.get("id") not in give_up:
+                hold = _hold(hold, lt)
             continue
         counts[res] += 1
         rows.append({"id": lt["id"], "file": rel, "result": res})
@@ -160,18 +165,21 @@ def main(argv=None):
         out.mkdir(parents=True, exist_ok=True)
     since = a.since
     state = pathlib.Path(a.state) if a.state else None
+    fails = {}
     if state and state.is_file():
-        since = json.loads(state.read_text(encoding="utf-8")).get("cursor", since)
+        _st = json.loads(state.read_text(encoding="utf-8"))
+        since, fails = _st.get("cursor", since), _st.get("fails", {})
+    give_up = {k for k, n in fails.items() if n >= GIVE_UP}
     try:
         try:
-            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite)
+            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite, give_up)
         except boardhttp.HttpError as e:
             if e.status != 409 or "cursor_ahead" not in str(e.payload):
                 raise
             # 서버 DB 가 바뀌었다(새 DB·복원) — 처음부터 다시. 같은 id 파일은 「같음」이라 겹치지 않는다(통합 F)
             print("ℹ️ 상태 커서(%s)가 서버보다 앞 — 처음부터 다시 내보낸다" % since, file=sys.stderr)
             since = "0"
-            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite)
+            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite, give_up)
     except boardhttp.HttpError as e:
         print("서버 거절: %s" % e, file=sys.stderr)
         return 2
@@ -180,7 +188,14 @@ def main(argv=None):
         return 1
     if state and not a.check:
         tmp = state.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"cursor": cursor}), encoding="utf-8")
+        bad = {r["id"] for r in rows if r["result"] == "error"}
+        fails = {k: (n + 1 if k in bad else n) for k, n in fails.items() if k in bad or n >= GIVE_UP}
+        for k in bad - set(fails):
+            fails[k] = 1
+        tmp.write_text(json.dumps({"cursor": cursor, "fails": fails}, ensure_ascii=False), encoding="utf-8")
+        stuck = sorted(k for k, n in fails.items() if n >= GIVE_UP)
+        if stuck and not a.quiet:
+            print("   ⚠️ %d번 넘게 실패해 커서를 넘긴 편지 %d통 — 손으로 보라: %s" % (GIVE_UP, len(stuck), ", ".join(stuck[:10])))
         os.replace(tmp, state)
     if not a.quiet:
         print("📤 %s — 새로 %d · 같음 %d · 다른 이름으로 있음 %d · 다름 %d · 바꿔 씀 %d · 없음 %d · 오류 %d"

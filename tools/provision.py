@@ -65,7 +65,7 @@ for f in "$HERE"/.config/board-mail/tokens/*; do
   [ -f "$f" ] || continue
   cp "$f" "$DEST/tokens/" && chmod 600 "$DEST/tokens/$(basename "$f")" && n=$((n+1))
 done
-echo "깔았다: $DEST (토큰 $n개). 이 폴더는 지워라."
+echo "깔았다: ${DEST} (토큰 ${n}개). 이 폴더는 지워라."   # ${} — macOS sh(bash 3.2, C 로캘)는 "$n개" 의 한글 바이트를 변수 이름으로 먹는다
 """
 
 

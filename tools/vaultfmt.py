@@ -64,18 +64,23 @@ def parse_fm(fm_body):
 def derive_id(rel_path):
     """frontmatter 에 id 가 없을 때 — 파일 이름(확장자 뺀 것)을 id 로. 못 쓰는 글자면 바꾸고 해시를 붙인다.
 
-    하위 폴더의 파일은 폴더 경로를 앞에 붙인다(`a/b/note.md` → `a.b.note`): `--recursive` 로 읽을 때
-    `a/note.md` 와 `b/note.md` 가 같은 id 가 되어 하나가 「폴더 안 같은 id」로 사라지지 않게.
-    맨 위 폴더의 파일은 예전과 같이 파일 이름 그대로다."""
-    pp = pathlib.PurePosixPath(rel_path)
-    stem = pp.name[:-3] if pp.name.endswith(".md") else pp.name
-    parts = [x for x in pp.parent.parts if x not in ("", ".")]
-    cand = ".".join(parts + [stem])
-    if ID_RE.match(cand):
-        return cand
-    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "-", cand).strip("-._")[:150]
-    h = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:10]
+    폴더 경로는 넣지 않는다: 볼트에서 파일을 `archive/…` 로 옮겨도 id 가 그대로라, 내보내기가 「다른 이름으로
+    있음」을 알아보고 다시 가져와도 중복이 된다. 하위 폴더에 이름이 같은 다른 편지가 있으면 가져오기가
+    그 실행 안에서만 `unique_id` 로 푼다(vault_import.plan)."""
+    stem = pathlib.PurePosixPath(rel_path).name
+    if stem.endswith(".md"):
+        stem = stem[:-3]
+    if ID_RE.match(stem):
+        return stem
+    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "-", stem).strip("-._")[:150]
+    h = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:10]
     return ("%s-%s" % (safe, h)) if safe else ("v-" + h)
+
+
+def unique_id(rel_path):
+    """같은 이름의 다른 편지와 겹칠 때 — 파일 이름 + 경로 해시 8자리."""
+    base = derive_id(rel_path)[:180]
+    return "%s-%s" % (base, hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:8])
 
 
 def mask_head(head):
@@ -106,7 +111,7 @@ def _as_str(v):
     return "" if v is None else str(v)
 
 
-def build_post(text, rel_path, from_prefix="role", orphan_to="user", known=()):
+def build_post(text, rel_path, from_prefix="role", orphan_to="user", force_id=None, known=()):
     """볼트 편지 원문 → (POST 본문, 보고 dict). 보고: notes(정규화한 것), masked."""
     head, fm_body, body = split_letter(text)
     fm = parse_fm(fm_body)
@@ -115,7 +120,9 @@ def build_post(text, rel_path, from_prefix="role", orphan_to="user", known=()):
     # id
     raw_id = fm.get("id")
     had_id = "id" in fm
-    if isinstance(raw_id, str) and ID_RE.match(raw_id):
+    if force_id:
+        lid = force_id
+    elif isinstance(raw_id, str) and ID_RE.match(raw_id):
         lid = raw_id
     else:
         if had_id:

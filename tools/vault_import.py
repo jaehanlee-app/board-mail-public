@@ -51,7 +51,8 @@ def read_text(p):
         return f.read()
 
 
-def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None, known=()):
+def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None,
+         known_ids=None, known=()):
     """→ (항목 목록, 건너뛴 목록). 항목: {path, rel, post, info, selfcheck, sig}.
     unchanged: {rel: [mtime_ns, size]} — 같으면 읽지 않고 건너뛴다(--state)."""
     folder = pathlib.Path(folder)
@@ -64,7 +65,7 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             continue
         try:
             text = read_text(p)
-            post, info = vaultfmt.build_post(text, rel, from_prefix, orphan_to, known)
+            post, info = vaultfmt.build_post(text, rel, from_prefix, orphan_to, known=known)
         except vaultfmt.NotALetter as e:
             skipped.append({"rel": rel, "why": str(e)})
             continue
@@ -80,8 +81,9 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             ok = (r_rel == rel and r_text == text)
         except Exception as e:  # noqa: BLE001 — 보고만
             ok, r_rel = False, str(e)
-        items.append({"path": str(p), "rel": rel, "post": post, "info": info, "sig": sig,
-                      "selfcheck": ok or (info["masked"] > 0 and "masked")})
+        items.append({"path": str(p), "rel": rel, "post": post, "info": info, "sig": sig, "text": text,
+                      "selfcheck": ok or (info["masked"] > 0 and "masked"), "args": (from_prefix, orphan_to), "known": known})
+    _split_name_clashes(items, folder, known_ids or {})
     return items, skipped
 
 
@@ -98,6 +100,56 @@ def ack_boards(cli, post, pool):
         except boardhttp.HttpError:
             pass
     return done
+
+
+def _split_name_clashes(items, folder=None, known_ids=None):
+    """id 를 파일 이름에서 정한(frontmatter id 없는) 편지끼리 id 가 같은데 내용이 다르면(하위 폴더의 같은 이름 등)
+    맨 위 폴더·이름 순 첫 파일만 그 id 를 쓰고 나머지는 경로 해시를 붙인다. 내용까지 같으면 진짜 사본 → 그대로
+    (「폴더 안 같은 id」로 하나만 올린다)."""
+    groups = {}
+    for it in items:
+        if not it["info"]["had_id"]:
+            groups.setdefault(it["post"]["id"], []).append(it)
+    here = {it["rel"] for it in items}
+    taken = {}                       # 지난 실행(--state)에서 그 id 를 쓴 다른 파일 — 아직 있으면 겹침, 없으면 옮긴 것
+    for rel, lid in (known_ids or {}).items():
+        if rel not in here and folder is not None and (pathlib.Path(folder) / rel).is_file():
+            taken.setdefault(lid, rel)
+    for lid, grp in groups.items():
+        if lid in taken:
+            for it in grp:
+                _reassign(it, taken[lid])
+            continue
+        if len(grp) < 2:
+            continue
+        grp.sort(key=lambda it: (it["rel"].count("/"), it["rel"]))
+        first = grp[0]["text"]
+        for it in grp[1:]:
+            if it["text"] == first:
+                continue
+            _reassign(it, grp[0]["rel"])
+
+
+def _reassign(it, other_rel):
+    post, info = vaultfmt.build_post(it["text"], it["rel"], *it["args"], force_id=vaultfmt.unique_id(it["rel"]),
+                                     known=it.get("known", ()))
+    info["notes"].append("같은 이름의 다른 편지(%s)와 겹쳐 id 를 %s 로" % (other_rel, post["id"]))
+    sim = dict(post, created_at="")
+    r_rel, r_text = vaultfmt.render_letter(sim)
+    it.update(post=post, info=info,
+              selfcheck=(r_rel == it["rel"] and r_text == it["text"]) or (info["masked"] > 0 and "masked"))
+
+
+def stored_rel(letter):
+    """서버 편지가 가져올 때 어느 파일이었나(vault_fmt 의 파일 이름, 없으면 <id>.md)."""
+    h = (letter.get("meta") or {}).get(vaultfmt.HINT_KEY)
+    if not h:
+        return None
+    try:
+        _, payload = vaultfmt.decode_hint(h)
+    except ValueError:
+        return None
+    return payload.get("f") or (letter["id"] + ".md")
 
 
 def main(argv=None):
@@ -125,9 +177,10 @@ def main(argv=None):
         print("폴더가 없다: %s" % folder, file=sys.stderr)
         return 2
     state_path = pathlib.Path(a.state) if a.state else None
-    state = {}
+    state, state_ids = {}, {}
     if state_path and state_path.is_file():
-        state = json.loads(state_path.read_text(encoding="utf-8")).get("files", {})
+        _st = json.loads(state_path.read_text(encoding="utf-8"))
+        state, state_ids = _st.get("files", {}), _st.get("ids", {})
     cli = None
     known = []
     if not a.dry_run:
@@ -144,7 +197,7 @@ def main(argv=None):
             return 2
 
     items, skipped = plan(folder, a.recursive, set(a.status) if a.status else None,
-                          a.from_prefix, a.orphan_to, state if state_path else None, known)
+                          a.from_prefix, a.orphan_to, state if state_path else None, known_ids=state_ids, known=known)
 
     # 배정표용 — 서버가 아는 게시판 + 이번 편지들에 나오는 전체 주소
     pool = set(known)
@@ -209,6 +262,16 @@ def main(argv=None):
                 body = dict(post, ack_for=targets) if targets else post
             try:
                 st, out = cli.req("POST", "/v0/letters", body)
+                if out.get("duplicate") and not it["info"]["had_id"]:
+                    # 파일 이름에서 만든 id 가 서버의 다른 편지와 겹쳤나? (다른 파일이 아직 있고 본문이 다르면 겹침)
+                    _, old = cli.req("GET", "/v0/letters/" + post["id"].replace(":", "%3A"))
+                    orel = stored_rel(old)
+                    if orel and orel != rel and (folder / orel).is_file() and old.get("body_md") != post["body_md"]:
+                        _reassign(it, orel)
+                        post = it["post"]
+                        res["id"], res["notes"] = post["id"], it["info"]["notes"]
+                        body = dict(post, ack_for=body["ack_for"]) if "ack_for" in body else post
+                        st, out = cli.req("POST", "/v0/letters", body)
                 res["result"] = "duplicate" if out.get("duplicate") else "new"
                 res["cursor"] = out.get("cursor")
                 counts[res["result"]] += 1
@@ -254,8 +317,9 @@ def main(argv=None):
         for it in items:
             if it["rel"] in ok:
                 state[it["rel"]] = it["sig"]
+                state_ids[it["rel"]] = it["post"]["id"]
         tmp = state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"files": state}, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps({"files": state, "ids": state_ids}, ensure_ascii=False), encoding="utf-8")
         tmp.replace(state_path)
     if a.report:
         pathlib.Path(a.report).write_text(json.dumps(

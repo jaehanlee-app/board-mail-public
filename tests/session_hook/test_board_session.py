@@ -155,6 +155,26 @@ class Wrapper(unittest.TestCase):
             other.kill()
             other.wait()
 
+    @unittest.skipIf(os.name == "nt", "fcntl 없음")
+    def test_client_lock_counts_as_watching(self):
+        """client/board_watch.py 의 OS 잠금(state/<주소>.json.lock)이 잡혀 있으면 감시 중 — 래퍼 없이 건 감시도.
+        board_watch 가 코드 3(이미 감시 중)으로 끝나면 래퍼도 「이미 돈다」로 끝나고 상태를 woke 로 바꾸지 않는다."""
+        import fcntl
+        lp = self.d / "cfg" / "state" / "role__coordinator.json.lock"
+        lp.parent.mkdir(parents=True)
+        fh = open(lp, "a+")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            self.assertEqual(self.run_("status", "role:coordinator").returncode, 0)
+            self.assertEqual(self.run_("hook-stop", inp="{}", env=dict(self.env, BOARD_MAIL_ADDR="role:coordinator")).stdout, "")
+        finally:
+            fh.close()
+        self.assertEqual(self.run_("status", "role:coordinator").returncode, 1)
+        self.go.touch()
+        r = self.run_("watch", "role:coordinator", env=dict(self.env, FAKE_RC="3"))
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("이미 돈다", r.stdout)
+
     @unittest.skipUnless((ROOT / "client" / "board_watch.py").is_file(), "client/ 없음 (PR #1 합쳐진 뒤)")
     def test_real_client(self):
         sys.path.insert(0, str(ROOT))

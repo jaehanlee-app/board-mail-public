@@ -55,10 +55,13 @@ const [, , base, shotDir] = process.argv;
       await page.fill('input[name=to]', to);
       await page.fill('input[name=subject]', subject);
       await page.fill('textarea[name=body_md]', body);
+      // 앞 단계의 토스트(「읽음으로 표시했습니다」)가 아직 떠 있을 수 있다 — 토스트가 아니라 대기열에 실제로 들어갈 때까지 본다(통합 F)
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.hidden = true; t.textContent = ''; } });
       await page.tap('form#f button[type=submit]');
-      await page.waitForSelector('#toast:not([hidden])', { timeout: T });
+      await page.waitForFunction(() => window.BoardMail.outbox.list().some((x) => x.kind === 'letter'), null, { timeout: T }).catch(() => {});
+      await page.waitForSelector('#toast:not([hidden])', { timeout: T }).catch(() => {});
       const toast = await page.textContent('#toast');
-      const outbox = await page.evaluate(() => window.BoardMail.outbox.list().map((x) => x.body && x.body.id));
+      const outbox = await page.evaluate(() => window.BoardMail.outbox.list().filter((x) => x.kind === 'letter').map((x) => x.body && x.body.id));
       return { toast, outbox, shot: await shot('offline-queued') };
     },
     async online() {
