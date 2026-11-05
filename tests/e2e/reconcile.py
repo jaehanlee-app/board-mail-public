@@ -69,8 +69,7 @@ def reconcile(vault, admin, tokens=None, dry=False, base=None, timeout=10.0):
                 except Exception as e:      # 계속 대조하고 실패만 모은다(재시도는 다음 실행에서 같은 id)
                     rep["upload_failed"].append({"id": lid, "error": str(e)[:200]})
                     continue
-                if x.get("board_sync"):                 # 폴백 사본만 synced 로 — 손편지는 그대로 둔다
-                    fb.write_vault(vault, dict(v, id=lid), "synced", replace=True)
+                fb.mark_synced(path)
             rep["uploaded"].append(lid)
             continue
         s = srv[lid][1]
@@ -80,16 +79,21 @@ def reconcile(vault, admin, tokens=None, dry=False, base=None, timeout=10.0):
                                     "vault": {k: v[k] for k in d}, "server": {k: s[k] for k in d}})
             continue
         rep["same"] += 1
-        if x.get("board_sync") and x.get("board_sync") != "synced":   # 폴백 사본만 표시(원본·손편지는 안 건드림)
+        if x.get("board_sync") == "pending":
             if not dry:
-                fb.write_vault(vault, dict(v, id=lid), "synced", replace=True)
+                fb.mark_synced(path)
             rep["marked_synced"].append(lid)
 
-    for lid, (_, s) in sorted(srv.items()):
+    for lid, (it, s) in sorted(srv.items()):
         if lid not in vlt:
-            if not dry and fb.write_vault(vault, s, "synced") is None:
-                rep.setdefault("kept_existing", []).append(lid)   # 같은 이름 파일이 있다 — 덮지 않음
+            if not dry and os.path.exists(os.path.join(fb.box(vault), fb.fname(lid))):
+                rep.setdefault("kept_existing", []).append(lid)   # 같은 이름 파일(원본)이 있다 — 덮지 않음(통합 F)
                 continue
+            if not dry:
+                if it.get("markdown") and ("id: " + lid) in it["markdown"]:
+                    fb.write_raw(vault, lid, it["markdown"])        # 서버 마크다운 그대로(meta·frontmatter 보존)
+                else:
+                    fb.write_vault(vault, s, "synced")
             rep["written"].append(lid)
     return rep
 

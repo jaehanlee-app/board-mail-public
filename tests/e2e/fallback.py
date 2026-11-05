@@ -111,7 +111,6 @@ def read_vault(vault):
             # vault_import 와 같은 규칙: id 가 없으면 파일 이름이 id(통합 F 검토 — 안 그러면 「서버에만 있음」으로
             # 보고 같은 이름으로 다시 써 원본을 덮었다)
             x["id"] = _derive_id(n)
-            x["_derived"] = True
         if not x or not x["id"]:
             continue
         if x["id"] in out:
@@ -120,18 +119,31 @@ def read_vault(vault):
     return out, dup
 
 
-def write_vault(vault, d, sync, replace=False):
-    """폴백 사본을 쓴다. 이미 있는 파일은 **이 도구가 쓴 것(board_sync 있음)** 이고 replace=True 일 때만 바꾼다
-    — 손편지·가져온 원본(정본)을 덮지 않는다(통합 F 검토). 안 쓰면 None."""
+def mark_synced(path):
+    """볼트 원본은 건드리지 않고 `board_sync:` 한 줄만 synced 로 바꾼다(정본 보존 — 다른 frontmatter·본문 그대로)."""
+    with open(path, encoding="utf-8", newline="") as fh:
+        t = fh.read()
+    t2, n = re.subn(r"(?m)^board_sync:[ \t]*\S*[ \t]*$", "board_sync: synced", t, count=1)
+    if n and t2 != t:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(t2)
+        os.replace(tmp, path)
+
+
+def write_raw(vault, lid, text):
+    """서버 export 마크다운을 바이트 그대로 볼트에 쓴다(id 는 frontmatter 에 있음)."""
+    os.makedirs(box(vault), exist_ok=True)
+    p = os.path.join(box(vault), fname(lid))
+    with open(p + ".tmp", "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+    os.replace(p + ".tmp", p)
+    return p
+
+
+def write_vault(vault, d, sync):
     os.makedirs(box(vault), exist_ok=True)
     p = os.path.join(box(vault), fname(d["id"]))
-    if os.path.exists(p):
-        if not replace:
-            return None
-        with open(p, encoding="utf-8") as fh:
-            old = parse_markdown(fh.read())
-        if not old or not old.get("board_sync"):
-            return None
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(to_markdown(d, sync))

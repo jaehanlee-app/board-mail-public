@@ -15,6 +15,7 @@
 반환: 0=모든 합격 기준 통과 · 1=불합격 있음 · 2=실행 오류
 """
 import argparse
+import collections
 import datetime
 import json
 import os
@@ -147,7 +148,7 @@ class Poller(threading.Thread):
     오류(서버 내려감 등)는 세고 계속 돈다 — 재접속 회수 확인용.
     """
 
-    def __init__(self, ctx, addr, interval, mode="cursor", jitter=True, timeout=None, start_cursor="baseline"):
+    def __init__(self, ctx, addr, interval, mode="cursor", jitter=True, timeout=None, start_cursor="baseline", wait=None):
         super().__init__(daemon=True)
         self.ctx, self.addr, self.interval, self.mode = ctx, addr, interval, mode
         self.cl = ctx.c(addr, timeout)
@@ -160,6 +161,9 @@ class Poller(threading.Thread):
         self.cursor = None
         self.ready = threading.Event()
         self.start_cursor = start_cursor
+        self.wait = wait                 # 긴 폴링(API v1 ⊕ wait=초): 빈 답이면 바로 다시 묻는다
+        if wait:
+            self.cl.timeout = max(self.cl.timeout, wait + 10)
 
     def _timed(self, fn, *a, **k):
         t0 = time.monotonic()
@@ -182,11 +186,16 @@ class Poller(threading.Thread):
         if self.jitter:
             self.stop_evt.wait(random.random() * self.interval)
         while not self.stop_evt.is_set():
+            t0 = time.monotonic()
             try:
                 self.poll_once()
             except Exception as e:
                 self._err(e)
-            self.stop_evt.wait(self.interval)
+                self.stop_evt.wait(max(self.interval, 0.5))
+                continue
+            # 짧은 폴링이면 쉰다. 긴 폴링인데 서버가 바로 빈 답을 줬으면(wait 무시) 짧은 폴링처럼 쉰다(board_watch 와 같은 규칙)
+            if not self.wait or time.monotonic() - t0 < 0.2:
+                self.stop_evt.wait(self.interval)
 
     def _err(self, e):
         with self.lock:
@@ -197,7 +206,7 @@ class Poller(threading.Thread):
     def poll_once(self):
         while True:
             if self.mode == "cursor":
-                ls, nxt = self._timed(self.cl.list_page, self.addr, since=self.cursor)
+                ls, nxt = self._timed(self.cl.list_page, self.addr, since=self.cursor, wait=self.wait)
             elif self.mode == "both":     # wp2-client board_watch 방식: since + state=unread
                 ls, nxt = self._timed(self.cl.list_page, self.addr, since=self.cursor, state="unread")
             else:
@@ -225,7 +234,7 @@ class Poller(threading.Thread):
 
     def stop(self):
         self.stop_evt.set()
-        self.join(10)
+        self.join(0.5 if self.wait else 10)    # 긴 폴링 중인 스레드는 기다리지 않는다(데몬)
 
 
 def wait_until(pred, timeout, step=0.05):
@@ -296,6 +305,7 @@ def s2_noloss(ctx, R):
     for p in pollers.values():
         p.ready.wait(10)
     sent, lock = {}, threading.Lock()   # id → 받아야 할 게시판 집합
+    sent_from = {}
     resp_ids, errs, dup_flags = [], [], []
 
     def sender(frm, n):
@@ -312,6 +322,7 @@ def s2_noloss(ctx, R):
             want = set(rec) if to == ["all"] else set(to) | set(cc)
             with lock:
                 sent[lid] = want
+                sent_from[lid] = frm
             try:
                 r = cl.post(d)
                 resp_ids.append((lid, (r or {}).get("id")))
@@ -396,6 +407,21 @@ def s2_noloss(ctx, R):
             all(dup_flags))
     R.check("올리기 오류", len(errs), "0", not errs)
     R.check("ack 후 unread 잔여", unread_left, "0", unread_left == 0)
+    # 접두어 없는 이름 · 내가 보낸 방송
+    s0 = ctx.c("proj:e2e-s0")
+    bare = bm.new_id("proj:e2e-s0")
+    s0.post(bm.letter("proj:e2e-s0", ["e2e-r3"], subject="bare", body="접두어 없는 이름", lid=bare))
+    r3 = {bm.lid_of(x) for x in ctx.c("proj:e2e-r3").list_all("proj:e2e-r3")[0]}
+    R.check("접두어 없는 이름 `e2e-r3` 앞 편지 → proj:e2e-r3 게시판", bare in r3, "True", bare in r3)
+    own = [x for x, w in sent.items() if w == set(rec)]          # 방송(수신 6곳 전부)
+    own_seen = [x for x in own if x in _board_of(ctx, sent_from[x])]
+    R.check(f"내가 보낸 방송({len(own)}통)은 내 게시판에 안 뜸", len(own_seen), "0", not own_seen and len(own) > 0)
+
+
+def _board_of(ctx, addr, _cache={}):
+    if addr not in _cache:
+        _cache[addr] = {bm.lid_of(x) for x in ctx.c(addr).list_all(addr)[0]}
+    return _cache[addr]
 
 
 def _quiet(fn, *a):
@@ -473,7 +499,7 @@ def s3_restart(ctx, R):
             time.sleep(0.03)
     w = threading.Thread(target=writer)
     w.start()
-    time.sleep(0.6)
+    wait_until(lambda: len(confirmed) >= max(2, len(plan) // 4), 10)
     n_before_kill = len(confirmed)
     srv.kill()
     time.sleep(1.0)
@@ -483,6 +509,9 @@ def s3_restart(ctx, R):
                             "post_fail_while_down": stats.get("post_fail", 0),
                             "max_post_wait_s": f3(max(gaps) if gaps else None)}
     R.check("쓰는 중 SIGKILL → health 응답", sec(rec2), f"≤ {a.recover_limit:.0f}s", rec2 <= a.recover_limit)
+    R.check("정말 쓰는 중에 죽였나 (죽일 때 확정 < 전체 · 다운 중 실패 > 0)",
+            f"확정 {n_before_kill}/{len(plan)} · 실패 {stats.get('post_fail', 0)}", "< 전체 · > 0",
+            0 < n_before_kill < len(plan) and stats.get("post_fail", 0) > 0)
     wait_until(lambda: all(x in watcher.acked_at for x in plan), 10)
     watcher.stop()
     full, _, _ = rc_.list_all(rcv)
@@ -539,6 +568,7 @@ def s4_fallback(ctx, R):
                  for n in os.listdir(fb.box(vault)))
     R.check("폴백 사본 비밀 마스킹", "노출" if leaked else "가림", "가림", not leaked)
 
+    before = {lid: open(os.path.join(fb.box(vault), fb.fname(lid)), encoding="utf-8").read() for _, lid in down_ids}
     rec = srv.start()
     R.metrics["restart_to_health_s"] = f3(rec)
     adm = ctx.admin()
@@ -557,6 +587,9 @@ def s4_fallback(ctx, R):
     if r1["export_has_id_in_markdown"] is not None:
         R.check("export 마크다운에 같은 id 포함 (WP4)", r1["export_has_id_in_markdown"], "True",
                 r1["export_has_id_in_markdown"], hard=False)
+    kept = sum(open(os.path.join(fb.box(vault), fb.fname(lid)), encoding="utf-8").read()
+               == before[lid].replace("board_sync: pending", "board_sync: synced") for lid in before)
+    R.check("대조가 볼트 원본을 다시 쓰지 않음 (board_sync 한 줄만 바뀜)", f"{kept}/{len(before)}", "전부", kept == len(before))
     r2 = rc.reconcile(vault, adm, toks)
     ch2 = len(r2["uploaded"]) + len(r2["written"]) + len(r2["marked_synced"]) + len(r2["mismatch"])
     R.check("2차 대조(재실행): 변화·불일치", ch2, "0 (멱등)", ch2 == 0)
@@ -581,10 +614,10 @@ def s4_fallback(ctx, R):
             len(r3["mismatch"]) == 1 and r3["mismatch"][0]["fields"] == ["body_md"])
 
 
-def s5_load(ctx, R):
+def s5_load(ctx, R, wait=None):
     a = ctx.a
     boards = [f"proj:load-{i:02d}" for i in range(a.load_boards)]
-    pollers = [Poller(ctx, b, a.load_poll, "cursor") for b in boards]
+    pollers = [Poller(ctx, b, a.load_poll, "cursor", wait=wait) for b in boards]
     for p in pollers:
         p.start()
     for p in pollers:
@@ -592,6 +625,16 @@ def s5_load(ctx, R):
     for p in pollers:                      # 기준선 잡는 요청은 부하 통계에서 뺀다
         with p.lock:
             p.req_times.clear()
+    if wait:
+        try:
+            h = bm.Client(ctx.base, None).health()
+        except Exception:
+            h = {}
+        if "waiting" not in (h or {}):
+            for p in pollers:
+                p.stop()
+            R.skipped = "서버가 긴 폴링(health.waiting)을 모름"
+            return
     rss0 = ctx.server.rss_kb() if ctx.server else None
     t_post, to_of, post_err = {}, {}, []
     stop = threading.Event()
@@ -615,7 +658,12 @@ def s5_load(ctx, R):
     t0 = time.monotonic()
     s = threading.Thread(target=sender)
     s.start()
-    time.sleep(a.load_duration)
+    time.sleep(a.load_duration / 2)
+    try:
+        waiting = bm.Client(ctx.base, None).health().get("waiting")
+    except Exception:
+        waiting = None
+    time.sleep(a.load_duration / 2)
     stop.set()
     s.join()
     drain = a.load_poll * 2 + 5
@@ -636,14 +684,23 @@ def s5_load(ctx, R):
                       "req_time": {k: f3(v) for k, v in rs.items()}, "latency": {k: f3(v) for k, v in ls.items()},
                       "server_rss_kb": [rss0, rss1], "post_errors": len(post_err),
                       "err_samples": [e for p in pollers for e in p.err_samples][:3] + post_err[:2]})
-    R.check(f"{len(boards)}게시판 × {a.load_poll}s 폴링 {a.load_duration:.0f}s — 요청 수",
-            f"{len(rt)} ({len(rt) / wall:.1f} req/s)", "기록", True, hard=False)
-    R.check("폴링 응답 시간 p95", sec(rs.get("p95")), f"≤ {a.load_p95:.2f}s (잠정)", rs["n"] and rs["p95"] <= a.load_p95)
+    R.metrics["health_waiting_mid"] = waiting
+    if wait:
+        R.check(f"{len(boards)}게시판 긴 폴링 wait={wait} {a.load_duration:.0f}s — 요청 수",
+                f"{len(rt)} ({len(rt) / wall:.1f} req/s)", f"< 짧은 폴링 {len(boards) / a.load_poll:.0f} req/s",
+                len(rt) / wall < len(boards) / a.load_poll)
+        R.check("중간 /v0/health waiting (붙어 기다리는 감시 수)", waiting, f"≥ {int(len(boards) * 0.8)}",
+                isinstance(waiting, int) and waiting >= len(boards) * 0.8)
+    else:
+        R.check(f"{len(boards)}게시판 × {a.load_poll}s 폴링 {a.load_duration:.0f}s — 요청 수",
+                f"{len(rt)} ({len(rt) / wall:.1f} req/s)", "기록", True, hard=False)
+        R.check("폴링 응답 시간 p95", sec(rs.get("p95")), f"≤ {a.load_p95:.2f}s (잠정)", rs["n"] and rs["p95"] <= a.load_p95)
     R.check("폴링 응답 시간 최대", sec(rs.get("max")), "기록", True, hard=False)
     R.check("요청 오류(폴링+올리기)", errs + len(post_err), "0", errs + len(post_err) == 0)
-    lim = 2 * a.load_poll + 2 * a.lat_slack
-    R.check(f"부하 중 전달 지연 중앙값 (n={ls['n']})", sec(ls.get("median")), f"≤ {a.load_poll + a.lat_slack:.1f}s (잠정)",
-            ls["n"] and ls["median"] <= a.load_poll + a.lat_slack)
+    lim = (1.0 + a.lat_slack) if wait else 2 * a.load_poll + 2 * a.lat_slack
+    lmed = 0.5 if wait else a.load_poll + a.lat_slack
+    R.check(f"부하 중 전달 지연 중앙값 (n={ls['n']})", sec(ls.get("median")), f"≤ {lmed:.1f}s (잠정)",
+            ls["n"] and ls["median"] <= lmed)
     R.check("부하 중 전달 지연 최대", sec(ls.get("max")), f"≤ {lim:.1f}s (잠정)", ls["n"] and ls["max"] <= lim)
     R.check("부하 중 누락", len(miss), "0", not miss)
     R.check("부하 중 중복 수신", len(dup), "0", not dup)
@@ -661,7 +718,7 @@ def s6_mask(ctx, R):
     leaks = sum(f in blob for f in fakes) + sum(f in exb for f in fakes)
     R.check("비밀 패턴 2종 — 편지·export 에 원문 노출", leaks, "0", leaks == 0)
     mc = (r or {}).get("masked_count", g.get("masked_count"))
-    R.check("masked_count 기록", mc, "≥ 2 (응답 필드는 계약상 선택)", isinstance(mc, int) and mc >= 2, hard=False)
+    R.check("masked_count 기록 (API v1 응답 필드)", mc, "≥ 2", isinstance(mc, int) and mc >= 2)
 
 
 def s7_auth(ctx, R):
@@ -679,16 +736,68 @@ def s7_auth(ctx, R):
     s_spoof = status(lambda: c0.post(bm.letter("proj:e2e-r1", ["proj:e2e-r2"], subject="spoof")))
     s_adm = status(lambda: ctx.admin().list_page("proj:e2e-r1"))
     R.check("남의 게시판 목록 (r0 토큰으로 r1)", s_other, "401/403", s_other in (401, 403))
-    R.check("토큰 없음", s_none, "401", s_none in (401, 403))
-    R.check("틀린 토큰", s_bad, "401", s_bad in (401, 403))
-    R.check("남의 이름으로 올리기 (r0 토큰, from=r1)", s_spoof, "401/403", s_spoof in (401, 403), hard=False)
+    R.check("토큰 없음", s_none, "401", s_none == 401)
+    R.check("틀린 토큰", s_bad, "401", s_bad == 401)
+    R.check("남의 이름으로 올리기 (r0 토큰, from=r1)", s_spoof, "403", s_spoof == 403)
     R.check("관리자 토큰으로 아무 게시판", s_adm, "200", s_adm == 200)
+
+
+def s8_backup(ctx, R):
+    """WP1 백업·복원: 서버가 도는 중 백업 → 더 받음 → 멈춤 → 복원 → 백업 시점까지 보존, 뒤의 것은 같은 id 재전송으로 회수."""
+    a = ctx.a
+    if not ctx.server or not a.wp1:
+        R.skipped = "--wp1 서버가 아님(server/backup.py 필요)"
+        return
+    bk = os.path.join(os.path.abspath(a.wp1), "server", "backup.py")
+    db = os.path.join(ctx.dir, "board.db")
+    bdir = os.path.join(ctx.dir, "backups")
+    frm, rcv = "proj:e2e-s2", "proj:e2e-r4"
+    snd = ctx.c(frm)
+    before, after = [], []
+    for i in range(10):
+        lid = bm.new_id(frm)
+        snd.post(bm.letter(frm, [rcv], subject=f"bk {i}", body="백업 전", lid=lid))
+        before.append(lid)
+    ctx.c(rcv).ack(before[0])
+    p = subprocess.run([sys.executable, bk, "backup", "--db", db, "--dir", bdir], capture_output=True, text=True)
+    files = sorted(f for f in os.listdir(bdir) if f.endswith(".sqlite3")) if os.path.isdir(bdir) else []
+    R.check("서버가 도는 중 backup", f"rc={p.returncode} · 파일 {len(files)}", "rc=0 · 1", p.returncode == 0 and len(files) == 1)
+    if not files:
+        R.notes.append("backup 출력: " + (p.stdout + p.stderr)[-300:])
+        return
+    f = os.path.join(bdir, files[-1])
+    v = subprocess.run([sys.executable, bk, "verify", f], capture_output=True, text=True)
+    R.check("backup verify", v.returncode, "0", v.returncode == 0)
+    later = []
+    for i in range(5):
+        lid = bm.new_id(frm)
+        d = bm.letter(frm, [rcv], subject=f"bk-after {i}", body="백업 뒤", lid=lid)
+        snd.post(d)
+        later.append(d)
+    ctx.server.stop()
+    r = subprocess.run([sys.executable, bk, "restore", f, "--db", db], capture_output=True, text=True)
+    R.check("서버 멈춤 → restore", r.returncode, "0", r.returncode == 0)
+    t = ctx.server.start()
+    R.check("복원 뒤 기동 → health", sec(t), f"≤ {a.recover_limit:.0f}s", t <= a.recover_limit)
+    got = {bm.lid_of(x) for x in ctx.c(rcv).list_all(rcv)[0]}
+    un = {bm.lid_of(x) for x in ctx.c(rcv).list_all(rcv, state="unread")[0]}
+    R.check("백업 시점 편지 보존 · 그 시점 ack 보존", f"{len(set(before) & got)}/10 · ack {before[0] not in un}", "10/10 · True",
+            set(before) <= got and before[0] not in un)
+    lost = [d["id"] for d in later if d["id"] not in got]
+    R.check("백업 뒤 편지는 복원으로 사라짐(기대한 손실 — 기록)", f"{len(lost)}/5", "기록", True, hard=False)
+    for d in later:                       # 회수: 보낸 쪽이 같은 id 로 다시(또는 볼트 대조 reconcile)
+        snd.post(d)
+    got2 = collections.Counter(bm.lid_of(x) for x in ctx.c(rcv).list_all(rcv)[0])
+    ok = all(got2.get(d["id"]) == 1 for d in later) and all(got2.get(x) == 1 for x in before)
+    R.check("같은 id 재전송으로 회수 → 15통 각 1번", ok, "True", ok)
 
 
 SCEN = [("auth", "S7 권한 분리", s7_auth), ("latency", "S1 전달 지연", s1_latency),
         ("noloss", "S2 누락 0 · 중복 0", s2_noloss), ("mask", "S6 비밀 마스킹", s6_mask),
         ("restart", "S3 서버 재시작 후 복구", s3_restart), ("fallback", "S4 폴백 · reconcile", s4_fallback),
-        ("load", "S5 80게시판 동시 폴링 부하", s5_load)]
+        ("load", "S5 80게시판 동시 폴링 부하", s5_load),
+        ("backup", "S8 백업·복원 (WP1)", s8_backup),
+        ("loadwait", "S5b 80게시판 긴 폴링(wait=25) 부하", lambda c, R: s5_load(c, R, wait=25))]
 
 
 # ───────────────────────── 보고 ─────────────────────────
@@ -709,16 +818,16 @@ def write_report(ctx, results, out, t_start):
     L = [f"# board-mail e2e 결과 — {meta['finished_kst']}", "",
          f"- 서버: `{meta['server_cmd'] or meta['base_url']}`",
          f"- 커밋: `{meta.get('git', '?')}` · Python {meta['python']} · {meta['platform']}",
-         f"- 폴링 {ctx.a.poll}s · 부하 {ctx.a.load_boards}게시판 × {ctx.a.load_poll}s × {ctx.a.load_duration:.0f}s",
+         *(getattr(ctx, "header", None) or [f"- 폴링 {ctx.a.poll}s · 부하 {ctx.a.load_boards}게시판 × {ctx.a.load_poll}s × {ctx.a.load_duration:.0f}s"]),
          "- **잠정** 기준은 SPEC 「허용 상한 미확인(P0에서 정함)」이라 하네스 기본값이다.", ""]
     if meta["quirks"]:
         L += ["- 계약(API.md v0)과 다른 응답 모양을 흡수함: " + " · ".join(meta["quirks"]), ""]
-    ok_all = all(r.passed or r.skipped for r in results)
+    ok_all = bool(results) and all(r.passed for r in results)     # 건너뜀도 합격이 아니다
     L += [f"**종합: {'🟢 합격' if ok_all else '🔴 불합격 있음'}**", "",
           "| 시나리오 | 항목 | 측정값 | 기준 | 판정 |", "|---|---|---|---|---|"]
     for r in results:
         if r.skipped:
-            L.append(f"| {r.title} | — | 건너뜀: {r.skipped} | — | ⏭ |")
+            L.append(f"| {r.title} | — | 건너뜀: {r.skipped} | — | ⏭ (합격 아님) |")
             continue
         if r.error:
             L.append(f"| {r.title} | 실행 오류 | `{r.error.splitlines()[-1][:150]}` | — | 🔴 |")
@@ -764,6 +873,7 @@ def main():
     ap.add_argument("--seed", type=int)
     a = ap.parse_args()
     if a.wp1:
+        a.wp1 = os.path.abspath(a.wp1)
         sv = os.path.join(os.path.abspath(a.wp1), "server")
         if not os.path.isfile(os.path.join(sv, "app.py")):
             raise SystemExit(f"--wp1: {sv}/app.py 가 없다")

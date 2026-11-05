@@ -6,6 +6,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,8 +22,46 @@ CASES = [  # (고장, 돌릴 시나리오, 떨어져야 할 항목의 일부 문
 ]
 
 
+def broken_client(kind):
+    """client/ 를 임시로 복사해 일부러 고장 낸다 — integ_e2e 가 잡는지 보려고."""
+    d = tempfile.mkdtemp(prefix="bm-badclient-")
+    src = os.path.join(os.path.dirname(os.path.dirname(HERE)), "client")
+    for f in os.listdir(src):
+        if f.endswith(".py"):
+            shutil.copy(os.path.join(src, f), d)
+    w = os.path.join(d, "board_watch.py")
+    t = open(w, encoding="utf-8").read()
+    if kind == "forget":       # 알린 id·커서를 안 남김 → 재장전마다 같은 편지로 다시 깸
+        pairs = [("if not lid or lid in seen or lid in ids", "if not lid or lid in ids"),
+                 ("        if nxt:\n            self.cursor = nxt\n        self.save()", "        self.save()")]
+    else:                      # skip: 묶음의 마지막 편지를 알리지 않음 → 누락
+        pairs = [("        return new, nxt\n", "        return (new[:-1] if len(new) > 1 else new), nxt\n")]
+    for a, b in pairs:
+        assert a in t, (kind, a)
+        t = t.replace(a, b)
+    open(w, "w", encoding="utf-8").write(t)
+    return d
+
+
+CLIENT_CASES = [("forget", "중복"), ("skip", "누락")]
+
+
 def main():
     ok = True
+    for kind, expect in CLIENT_CASES:
+        out = tempfile.mkdtemp(prefix="bm-self-c-")
+        d = broken_client(kind)
+        subprocess.run([sys.executable, os.path.join(HERE, "integ_e2e.py"), "--wp1", os.path.dirname(os.path.dirname(HERE)),
+                        "--quick", "--only", "reload", "--reloads", "60", "--client-dir", d, "--out", out],
+                       capture_output=True, text=True, timeout=600)
+        res = json.load(open(os.path.join(out, "results.json"), encoding="utf-8"))["results"]
+        failed = [c["item"] for r in res for c in r["checks"] if c["hard"] and not c["pass"]]
+        errored = [r["key"] for r in res if r["error"]]
+        good = any(expect in f for f in failed) and not errored
+        print(f"{'✅' if good else '🔴'} 고장 낸 클라이언트({kind}) → C2 재장전 불합격이어야 함: 잡은 항목 {failed[:3]}"
+              + (f" · 실행오류 {errored}" if errored else ""))
+        ok &= good
+        shutil.rmtree(d, ignore_errors=True)
     for fault, only, expect in CASES:
         out = tempfile.mkdtemp(prefix="bm-self-")
         cmd = MOCK + (f" --fault {fault}" if fault else "")
@@ -36,7 +75,7 @@ def main():
             good = not failed and not errored
             print(f"{'✅' if good else '🔴'} 정상 목 서버 → 합격이어야 함: 불합격 {failed} 오류 {errored}")
         else:
-            good = any(expect in f for f in failed) or bool(errored)
+            good = any(expect in f for f in failed) and not errored      # 실행 오류는 「잡음」이 아니다
             print(f"{'✅' if good else '🔴'} --fault {fault} → [{only}] 불합격이어야 함: 잡은 항목 {failed[:4]}"
                   + (f" · 실행오류 {errored}" if errored else ""))
         ok &= good
