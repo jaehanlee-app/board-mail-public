@@ -10,14 +10,16 @@
 | # | 항목 | v0 (처음 표) | v1 (확정) | 고친 곳 |
 |---|---|---|---|---|
 | 1 | 편지 목록 응답 | 「`next_cursor` 포함」만 | `{board, letters:[…], next_cursor:"<문자열>", has_more}`. 오래된 순, 빈 쪽이면 `next_cursor` = 받은 `since` | 클라이언트: `has_more:false` 면 쪽 넘김 멈춤 |
-| 2 | 같은 id 재전송 | 「중복으로 무시」 | 새로 저장 **201** `duplicate:false`, 같은 id 재전송 **200** `duplicate:true` + 처음 것의 `id`·`created_at`. 같은 id·다른 `from` 은 **409** `id_conflict` | 변경 없음(클라이언트·웹 둘 다 200/409 를 성공으로 처리함을 시험으로 확인) |
+| 2 | 같은 id 재전송 | 「중복으로 무시」 | 새로 저장 **201** `duplicate:false`, 같은 id 재전송 **200** `duplicate:true` + 처음 것의 `id`·`created_at`(본문이 달라도 처음 것이 정본). 같은 id·다른 `from` 은 **409** `id_conflict` = 성공 아님 | 클라이언트: 200 `duplicate` = 「중복 무시」 성공(코드 0), 409 = 충돌 오류(코드 2). 웹: 같은 화면 재전송은 같은 id |
 | 3 | 게시판 목록 | 없음 | **`GET /v0/boards`** → `{boards:[{address, url}]}`. 관리자 = 전부, 게시판 토큰 = 자기 것 | 웹: 로그인 때 토큰 확인을 `/v0/boards` 로(이전: 설정의 첫 게시판 목록) |
-| 4 | 편지 id 안 `:` | `YYMMDD-HHMMSS_<from>_<6자리>` (`<from>` 표기 미정) | `<from>` 은 `:`→`__` (`261105-122210_role__coordinator_119658`). id 에 **`:` 금지**(400 `bad_id`) — URL 경로·볼트 파일명(Windows)에 그대로 쓴다 | 클라이언트: `role:coordinator` 꼴로 만들던 것을 `role__coordinator` 로. 옛 `:` id 가 적힌 편지 파일은 보낼 때 `__` 로 바꾸고 파일의 `id:` 줄도 고친다 |
+| 4 | 편지 id 안 `:` | `YYMMDD-HHMMSS_<from>_<6자리>` (`<from>` 표기 미정) | **새 id** 의 `<from>` 은 `:`→`__` (`261105-122210_role__coordinator_119658`) — 서버·클라이언트·웹 모두. 서버는 `:` 가 든 **옛 id 도 받는다**(`[A-Za-z0-9_.:@-]`). 같은 id 는 바꾸지 않고 그대로 보낸다(바꿔 다시 올리면 두 통이 된다). URL 에서는 `%3A`. export `filename` 은 `:`→`__`(Windows 안전), frontmatter `id:` 는 원래 값 | 클라이언트·웹: 새 id 를 `role__coordinator` 꼴로. 서버: `:` id 수용·파일명 변환(세션 A 68adbee) |
 | 5 | 토큰 오류 | 없음 | 토큰 없음·틀림·폐기 **401** `unauthorized`, 남의 게시판·남의 `from` **403** `forbidden`. `/v0/health` 만 토큰 없이 | 클라이언트: 401/403 을 구분해 알리고 코드 2(폴백 안 함). ASCII 아닌 토큰은 죽지 않고 401 과 같이. 웹: 403 문구 |
 | 6 | 장기 폴링 | 없음(몇 초 폴링) | 목록에 **`wait=<초>`**(최대 30): 줄 편지가 없으면 그 게시판 앞 새 편지가 생길 때까지 붙들었다 답한다. 시간이 다 되면 빈 목록 | 클라이언트 `board_watch --wait`(기본 25, 0=끔). 장기 폴링 중엔 `--interval` 만큼 쉬지 않음. 서버가 `wait` 를 무시하면 간격 폴링으로. `--baseline` 첫 폴링은 장기 폴링 안 함(기다리는 사이 온 편지가 기준에 묻히던 결함) |
 | 7 | 기본 포트 | 없음 | **8787** | 클라이언트 기본값 8765 → 8787 |
-| 8 | 폰 ack | 없음 | 관리자 토큰 ack 는 `{"board": …}` 가 없으면 board **`user`** 로 기록. 세션 게시판의 안 읽음은 그대로 남는다(폰이 읽어도 세션은 깬다) | 웹: 편지 객체 `acks[]` 에 `user` 가 있으면 「확인함」 |
+| 8 | 폰 ack·읽음 | 없음 | 관리자 토큰 ack 는 `{"board": …}` 가 없으면 board **`user`** 로 기록. 세션 게시판의 안 읽음은 그대로 남는다(폰이 읽어도 세션은 깬다). 목록에 ⊕ `reader=<주소>`(관리자만): 읽음 판정·`acked_at` 을 그 주소 ack 로 — 폰은 `reader=user` | 서버: `reader`(세션 A 68adbee). 웹: 편지 `acks[]` 의 `user` 로 「읽음」 유지 |
 | 9 | 편지 객체 | 없음 | 아래 「편지 객체」 — 목록 원소엔 `why`·`acked_at` 추가 | 변경 없음 |
+| 10 | 클라이언트 토큰 환경변수 | 없음 | `$BOARD_TOKEN` 과 `$BOARD_MAIL_TOKEN`(서버 README 이름) 둘 다 | 클라이언트(세션 B c973852) |
+| 11 | meta 전송 | 없음 | `board_send` 는 나머지 frontmatter 를 기본으로 `meta` 에 실어 보낸다(`--no-meta` 로 끔) → export 가 원문 + `id:` 와 같다 | 클라이언트(세션 B c973852) |
 
 ## 끝점 요약
 
@@ -35,7 +37,7 @@
 | GET | `/v0/export?since=<cursor>` | 볼트 사본 내보내기용(같은 id, 마크다운+frontmatter) |
 | GET | `/v0/health` | 상태 (토큰 없이) |
 
-편지 id 형식: `YYMMDD-HHMMSS_<from:→__>_<6자리 난수>`. 시간은 Asia/Seoul.
+편지 id 형식: `YYMMDD-HHMMSS_<from:→__>_<6자리 난수>`. 시간은 Asia/Seoul. 옛 `:` 꼴 id 도 받는다(변경점 4).
 비밀 마스킹: 올리기 시점에 키·토큰 패턴을 가리고 `masked_count` 기록.
 
 ---
@@ -70,7 +72,7 @@
 - 권한: 게시판 토큰은 **자기 주소로만** `from` 을 쓴다(아니면 403). 관리자 토큰은 아무 `from`. `from` 을 빼면 토큰 주소.
 - `impact`: `low|medium|high` 또는 빈 문자열.
 - ⊕ `meta`: 그 밖의 frontmatter 키(순서 보존). 볼트 편지를 손실 없이 옮기고 export 에서 되살리는 데 쓴다. 키는 `[A-Za-z_][A-Za-z0-9_-]*`.
-- `id`: 영숫자·`_`·`.`·`-` 만, 200자 이하(`:` 금지 — URL 경로에 그대로 쓴다). 없으면 서버가 `YYMMDD-HHMMSS_<from>_<6자리>` 로 만든다. `<from>` 은 `:` → `__` (예: `261105-122210_role__coordinator_119658`).
+- `id`: 영숫자·`_`·`.`·`:`·`@`·`-` 만, 200자 이하. `:` 는 옛 클라이언트 id 호환용 — 새 id 는 `__` 를 쓴다(URL 에서는 `%3A`). 없으면 서버가 `YYMMDD-HHMMSS_<from>_<6자리>` 로 만든다. `<from>` 은 `:` → `__` (예: `261105-122210_role__coordinator_119658`).
 - 멱등: 같은 `id` 가 이미 있으면 **저장하지 않고** 처음 것의 `id`·`created_at` 을 준다(본문이 달라도 처음 것이 정본). 같은 id 를 다른 `from` 이 보내면 409.
 - 마스킹: `subject`·`body_md`·`meta` 의 문자열에서 키·토큰 패턴을 `[MASKED]` 로 바꾸고 개수를 센다.
 - 응답: 새로 저장 `201`, 중복 `200`.

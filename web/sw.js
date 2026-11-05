@@ -3,7 +3,7 @@
  * (토큰이 붙은 응답을 Cache Storage 에 두지 않기 위해서).
  * 판을 올릴 때 CACHE 이름을 바꾼다.
  */
-var CACHE = 'board-mail-shell-v1';
+var CACHE = 'board-mail-shell-v2';
 var SHELL = [
   './', 'index.html', 'app.css', 'app.js', 'md.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -39,7 +39,7 @@ self.addEventListener('fetch', function (e) {
   );
 });
 
-// ── 푸시: 자리만 ──
+// ── 푸시: Web Push 자리 ── (지금 쓰는 알림은 ntfy: app.js 의 ntfy 와 tools/ntfy_bridge.py)
 // 푸시 경로(텔레그램 / 자체 ntfy / Web Push)는 사용자 결정 대기(SPEC 「사용자 결정 사항」).
 // Web Push 로 정해지면 서버가 보낼 내용은 {title, body, url} JSON 을 가정한다. 본문엔 비밀·편지 전문을 싣지 않는다.
 self.addEventListener('push', function (e) {
@@ -54,7 +54,7 @@ self.addEventListener('notificationclick', function (e) {
   e.notification.close();
   var target = (e.notification.data && e.notification.data.url) || './';
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then(function (cs) {
-    for (var i = 0; i < cs.length; i++) if ('focus' in cs[i]) { cs[i].navigate(target); return cs[i].focus(); }
+    for (var i = 0; i < cs.length; i++) if ('focus' in cs[i]) { cs[i].postMessage({ type: 'open', url: target }); return cs[i].focus(); }
     return self.clients.openWindow(target);
   }));
 });

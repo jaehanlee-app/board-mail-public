@@ -1,13 +1,19 @@
 /* board-mail 폰 웹 (WP3) — 바닐라 JS, 빌드 없음.
- * 계약: ../API.md v0. 서버가 /web/ 으로 이 폴더를 서빙하고, API 는 같은 출처의 /v0/… 라고 본다
- * (설정에서 API 주소를 바꿀 수 있다).
- * 가짜 데이터 모드: 로그인 화면의 「가짜 데이터로 보기」 또는 주소 끝 ?mock=1 → web/mock/*.json 사용.
+ * 계약: ../API.md v0 (세션 A 「v0 상세」 포함). 서버가 이 폴더를 /web/ 으로 서빙하고 API 는 같은 출처 /v0/….
+ * 가짜 데이터: 로그인 화면 「가짜 데이터로 보기」, ?mock=1(작은 묶음), ?mock=big(게시판 80 × 편지 수천 — 속도 시험).
+ *
+ * 읽음 두 가지 (서버 규칙: 관리자 ack 는 board "user" 로 기록된다)
+ *   - 「안 읽음」  = 내가(user) 아직 ack 안 함  → acks 에 board "user" 없음
+ *   - 「미처리」   = 그 게시판(받는 직원)이 아직 ack 안 함 → 게시판 목록 원소의 acked_at == null
+ *   게시판 목록 숫자는 「미처리」다(직원이 아직 안 본 편지 — 관전용). 사용자가 폰에서 읽어도 직원 몫은 줄지 않는다.
  */
 (function () {
   'use strict';
 
-  var VERSION = 'wp3-0.1';
+  var VERSION = 'wp3-0.2';
+  var ME = 'user';
   var $ = function (s, el) { return (el || document).querySelector(s); };
+  var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
   var esc = MD.escape;
 
   // ───────── 저장소(localStorage) ─────────
@@ -15,17 +21,41 @@
     get: function (k, d) {
       try { var v = localStorage.getItem('bm.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; }
     },
-    set: function (k, v) { try { localStorage.setItem('bm.' + k, JSON.stringify(v)); } catch (e) { /* 용량 초과 등 무시 */ } },
-    del: function (k) { try { localStorage.removeItem('bm.' + k); } catch (e) {} }
+    set: function (k, v) {
+      var s = JSON.stringify(v);
+      try { localStorage.setItem('bm.' + k, s); return true; } catch (e) {
+        // 용량 초과: 오래된 캐시부터 지우고 한 번 더
+        store.evict(); try { localStorage.setItem('bm.' + k, s); return true; } catch (e2) { return false; }
+      }
+    },
+    del: function (k) { try { localStorage.removeItem('bm.' + k); } catch (e) {} },
+    evict: function () {
+      try {
+        var items = [];
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (/^bm\.(mock)?cache\.(letter|letters|list)\./.test(k)) {
+            var at = 0; try { at = JSON.parse(localStorage.getItem(k)).at || 0; } catch (e) {}
+            items.push([at, k]);
+          }
+        }
+        items.sort(function (a, b) { return a[0] - b[0]; });
+        items.slice(0, Math.max(1, Math.ceil(items.length / 2))).forEach(function (x) { localStorage.removeItem(x[1]); });
+      } catch (e) {}
+    }
   };
 
   var DEFAULT_BOARDS = ['role:coordinator', 'role:lead', 'proj:server-tools', 'proj:client-tools'];
   var settings = Object.assign({
-    token: '', base: '', from: 'user', boards: DEFAULT_BOARDS.slice(), mock: false
+    token: '', base: '', from: ME, boards: DEFAULT_BOARDS.slice(), mock: false,
+    fontScale: 1, ntfy: { enabled: false, url: '' }
   }, store.get('settings', {}));
-  if (/[?&]mock=1\b/.test(location.search)) settings.mock = true;
+  if (!settings.ntfy) settings.ntfy = { enabled: false, url: '' };
+  var mq = location.search.match(/[?&]mock=(1|big)\b/);
+  if (mq) settings.mock = mq[1];
+  if (settings.mock === true) settings.mock = '1';
   function saveSettings() { store.set('settings', settings); }
-  function loggedIn() { return settings.mock || !!settings.token; }
+  function loggedIn() { return !!settings.mock || !!settings.token; }
 
   // ───────── 유틸 ─────────
   function boardPath(addr) { return encodeURIComponent(String(addr).replace(/:/g, '__')); }
@@ -44,17 +74,19 @@
     l.to = asList(l.to); l.cc = asList(l.cc);
     l.subject = l.subject || l.title || '(제목 없음)';
     l.body_md = l.body_md != null ? l.body_md : (l.body || '');
+    l.acks = Array.isArray(l.acks) ? l.acks : [];
     return l;
   }
   function seoulParts(d) {
     var p = {};
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Seoul', year: '2-digit', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
-    }).formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+    SEOUL.formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
     if (p.hour === '24') p.hour = '00';
     return p;
   }
+  var SEOUL = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Seoul', year: '2-digit', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  });
   function letterDate(l) {
     if (l.created_at) {
       var d = new Date(typeof l.created_at === 'number' && l.created_at < 1e12 ? l.created_at * 1000 : l.created_at);
@@ -64,35 +96,48 @@
     if (m) return new Date('20' + m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + '+09:00');
     return null;
   }
+  var todayKey = null;
   function fmtTime(d, long) {
     if (!d) return '';
-    var p = seoulParts(d), n = seoulParts(new Date());
+    var p = seoulParts(d);
     var hm = p.hour + ':' + p.minute;
     if (long) return '20' + p.year + '-' + p.month + '-' + p.day + ' ' + hm + ':' + p.second;
-    if (p.year === n.year && p.month === n.month && p.day === n.day) return hm;
+    if (!todayKey) { var n = seoulParts(new Date()); todayKey = n.year + n.month + n.day; setTimeout(function () { todayKey = null; }, 60000); }
+    if (p.year + p.month + p.day === todayKey) return hm;
     return (+p.month) + '/' + (+p.day) + ' ' + hm;
   }
-  function slug(addr) { return String(addr || 'user').trim().replace(/:/g, '__').replace(/[^\w.-]/g, '-'); }
+  function slug(addr) { return String(addr || ME).trim().replace(/:/g, '__').replace(/[^\w.-]/g, '-'); }
   function newLetterId(from) {
     var p = seoulParts(new Date());
     var r = new Uint32Array(1); crypto.getRandomValues(r);
     return p.year + p.month + p.day + '-' + p.hour + p.minute + p.second + '_' + slug(from) + '_' + String(r[0] % 1000000).padStart(6, '0');
   }
-  // 목록 미리보기 한 줄: 머리줄·표 구분줄·서식 기호를 뺀 본문 앞부분
+  function mineRead(l) {
+    if (ackedLocal[l.id]) return true;
+    if (l.acks && l.acks.some(function (a) { return a.board === ME; })) return true;
+    return false;
+  }
   function previewText(l) {
     return MD.stripFrontmatter(String(l.body_md || '')).split('\n')
-      .filter(function (x) { return x.trim() && !/^\s*(#|\|?\s*:?-{2,}|```|~~~|---)/.test(x) && x.trim() !== '# ' + l.subject; })
-      .join(' ').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, function (_, t, a) { return a || t; })
-      .replace(/[*`>|]+|^\s*[-+]\s/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+      .filter(function (x) { return x.trim() && !/^\s*(#|\|?\s*:?-{2,}|```|~~~|---)/.test(x); })
+      .slice(0, 6).join(' ').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, function (_, t, a) { return a || t; })
+      .replace(/[*`>|]+|(^|\s)[-+]\s/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
   }
-  function isReadField(l) {
-    if (l.acked || l.acked_at || l.read === true || l.read_at || l.state === 'read' || l.state === 'acked') return true;
-    // API v1: 편지 객체의 acks[] — 폰(관리자 토큰)이 확인하면 서버가 board "user" 로 기록한다
-    return Array.isArray(l.acks) && l.acks.some(function (a) { return a && a.board === (settings.from || 'user'); });
+  // 동시에 n개까지만 (게시판 80개 → 요청 80개를 한꺼번에 쏘지 않는다)
+  function pool(items, n, fn) {
+    var i = 0, out = new Array(items.length);
+    function next() {
+      if (i >= items.length) return Promise.resolve();
+      var k = i++;
+      return Promise.resolve().then(function () { return fn(items[k], k); }).then(function (v) { out[k] = v; }, function (e) { out[k] = { error: e }; }).then(next);
+    }
+    var ws = []; for (var j = 0; j < Math.min(n, items.length); j++) ws.push(next());
+    return Promise.all(ws).then(function () { return out; });
   }
+  function debounce(fn, ms) { var t; return function () { var a = arguments, s = this; clearTimeout(t); t = setTimeout(function () { fn.apply(s, a); }, ms); }; }
 
   // ───────── 오류 ─────────
-  function ApiError(status, msg) { this.status = status; this.message = msg; }
+  function ApiError(status, msg, code) { this.status = status; this.message = msg; this.code = code; }
   ApiError.prototype = Object.create(Error.prototype);
   function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0; }
 
@@ -106,12 +151,12 @@
         return res.text().then(function (t) {
           var data = null;
           try { data = t ? JSON.parse(t) : null; } catch (e) { data = t; }
-          if (!res.ok) throw new ApiError(res.status, (data && (data.error || data.detail || data.message)) || ('HTTP ' + res.status));
+          if (!res.ok) throw new ApiError(res.status, (data && (data.message || data.error || data.detail)) || ('HTTP ' + res.status), data && data.error);
           return data;
         });
       }, function () { throw new ApiError(0, '서버에 닿지 않습니다'); });
     },
-    // 게시판 목록: API v1 GET /v0/boards → {boards:[{address,url}]}. 404 등 옛 서버면 설정의 목록을 쓴다.
+    // ⊕ GET /v0/boards → {boards:[{address,url,unread?}]}. 없으면(404/405) null → 설정 목록
     boards: function () {
       return real.req('GET', '/v0/boards').then(function (r) {
         var list = pickList(r, ['boards', 'items', 'data']);
@@ -124,19 +169,24 @@
         throw e;
       });
     },
-    // 커서를 따라가며 다 모은다(시제품 규모라 상한 20쪽)
+    // 커서(seq 문자열)·has_more 를 따라 다 모은다. addr 가 null 이면 관리자 전체 목록 ⊕ GET /v0/letters
     letters: function (addr, state) {
       var all = [], seen = {}, pages = 0;
+      var path = addr == null ? '/v0/letters' : '/v0/boards/' + boardPath(addr) + '/letters';
       function page(cursor) {
-        var q = [];
+        var q = ['limit=500'];
         if (cursor) q.push('since=' + encodeURIComponent(cursor));
         if (state) q.push('state=' + state);
-        return real.req('GET', '/v0/boards/' + boardPath(addr) + '/letters' + (q.length ? '?' + q.join('&') : '')).then(function (r) {
+        return real.req('GET', path + '?' + q.join('&')).then(function (r) {
           var list = pickList(r, ['letters', 'items', 'data']), fresh = 0;
-          list.forEach(function (l) { if (l && l.id && !seen[l.id]) { seen[l.id] = 1; all.push(normLetter(l)); fresh++; } });
+          for (var i = 0; i < list.length; i++) {
+            var l = list[i];
+            if (l && l.id && !seen[l.id]) { seen[l.id] = 1; all.push(normLetter(l)); fresh++; }
+          }
           var next = r && !Array.isArray(r) ? r.next_cursor : null;
+          var more = r && r.has_more === true || (r && r.has_more === undefined && next && next !== cursor && fresh > 0);
           pages++;
-          if (next && next !== cursor && fresh > 0 && pages < 20) return page(next);
+          if (more && next && next !== cursor && pages < 100) return page(next);
           return all;
         });
       }
@@ -152,35 +202,59 @@
     health: function () { return real.req('GET', '/v0/health'); }
   };
 
-  // ───────── 가짜 API (web/mock/) ─────────
+  // ───────── 가짜 API (web/mock/ 또는 생성) — 서버 응답 모양을 그대로 흉내 ─────────
   var mock = {
     _data: null,
     load: function () {
       if (mock._data) return Promise.resolve(mock._data);
-      return Promise.all([
+      var p = settings.mock === 'big' ? Promise.resolve(bigMock()) : Promise.all([
         fetch('mock/boards.json').then(function (r) { return r.json(); }),
         fetch('mock/letters.json').then(function (r) { return r.json(); })
-      ]).then(function (x) { mock._data = { boards: x[0], letters: x[1] }; return mock._data; });
+      ]).then(function (x) { return { boards: x[0], letters: x[1] }; });
+      return p.then(function (d) { mock._data = d; return d; });
     },
-    delay: function (v) { return new Promise(function (ok) { setTimeout(function () { ok(v); }, 150); }); },
+    delay: function (v) { return new Promise(function (ok) { setTimeout(function () { ok(v); }, settings.mock === 'big' ? 5 : 120); }); },
     all: function () {
       return mock.load().then(function (d) {
-        var sent = store.get('mock.sent', []);
-        var acks = store.get('mock.acks', {});
-        return d.letters.concat(sent).map(function (l) {
-          l = normLetter(l); l.acked_at = l.acked_at || acks[l.id] || null; return l;
-        });
+        var sent = store.get('mock.sent', []), extra = store.get('mock.acks', {});
+        if (!mock._merged || mock._mergedN !== sent.length + ':' + Object.keys(extra).length) {
+          mock._merged = d.letters.concat(sent).map(function (l) {
+            l = normLetter(l);
+            var e = extra[l.id];
+            if (e) Object.keys(e).forEach(function (b) {
+              if (!l.acks.some(function (a) { return a.board === b; })) l.acks = l.acks.concat([{ board: b, acked_at: e[b] }]);
+            });
+            return l;
+          });
+          mock._mergedN = sent.length + ':' + Object.keys(extra).length;
+        }
+        return mock._merged;
       });
+    },
+    // 서버 규칙 흉내: to(접두어 없는 이름 포함)·cc·방송(내가 보낸 방송 제외)
+    inBoard: function (l, addr) {
+      var stem = addr.split(':').slice(1).join(':');
+      if (l.to.indexOf(addr) !== -1 || (stem && l.to.indexOf(stem) !== -1)) return 'to';
+      if (l.cc.indexOf(addr) !== -1) return 'cc';
+      if (l.to.indexOf('all') !== -1 && l.from !== addr) return 'all';
+      return null;
     },
     boards: function () {
       return mock.load().then(function (d) { return mock.delay(d.boards.map(function (a) { return { address: a }; })); });
     },
     letters: function (addr, state) {
       return mock.all().then(function (ls) {
-        return mock.delay(ls.filter(function (l) {
-          var mine = l.to.indexOf(addr) !== -1 || l.cc.indexOf(addr) !== -1 || l.to.indexOf('all') !== -1;
-          return mine && (state !== 'unread' || !l.acked_at);
-        }));
+        var out = [];
+        for (var i = 0; i < ls.length; i++) {
+          var l = ls[i];
+          if (addr == null) { out.push(l); continue; }
+          var why = mock.inBoard(l, addr);
+          if (!why) continue;
+          var a = l.acks.filter(function (x) { return x.board === addr; })[0];
+          if (state === 'unread' && a) continue;
+          out.push(Object.assign({}, l, { why: [why], acked_at: a ? a.acked_at : null }));
+        }
+        return mock.delay(out);
       });
     },
     letter: function (id) {
@@ -192,29 +266,56 @@
     },
     ack: function (id) {
       var acks = store.get('mock.acks', {});
-      if (!acks[id]) acks[id] = new Date().toISOString();
+      acks[id] = acks[id] || {};
+      if (!acks[id][ME]) acks[id][ME] = new Date().toISOString();
       store.set('mock.acks', acks);
-      return mock.delay({ id: id, acked_at: acks[id] });
+      return mock.delay({ id: id, board: ME, acked: true, acked_at: acks[id][ME] });
     },
     post: function (l) {
       var sent = store.get('mock.sent', []);
       var dup = sent.filter(function (x) { return x.id === l.id; })[0];
       if (dup) return mock.delay({ id: dup.id, created_at: dup.created_at, duplicate: true });
-      var rec = Object.assign({}, l, { created_at: new Date().toISOString() });
+      var rec = Object.assign({}, l, { created_at: new Date().toISOString(), acks: [] });
       sent.push(rec); store.set('mock.sent', sent);
-      return mock.delay({ id: rec.id, created_at: rec.created_at });
+      return mock.delay({ id: rec.id, created_at: rec.created_at, duplicate: false });
     },
-    health: function () { return mock.delay({ ok: true, mock: true }); },
-    reset: function () { store.del('mock.sent'); store.del('mock.acks'); }
+    health: function () { return mock.delay({ ok: true, api: 'v0', version: 'mock' }); },
+    reset: function () { store.del('mock.sent'); store.del('mock.acks'); mock._merged = null; }
   };
+
+  // 속도 시험용: 게시판 80개, 편지 N통(기본 80×150=12,000). 같은 씨앗이면 같은 데이터.
+  function bigMock() {
+    var nb = +(location.search.match(/[?&]boards=(\d+)/) || [0, 80])[1];
+    var per = +(location.search.match(/[?&]per=(\d+)/) || [0, 150])[1];
+    var seed = 7; function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    var boards = [];
+    for (var i = 0; i < nb; i++) boards.push((i % 3 ? 'proj:' : 'role:') + 'staff-' + String(i + 1).padStart(2, '0'));
+    var letters = [], t0 = Date.parse('2026-10-20T09:00:00+09:00'), n = nb * per;
+    var imp = ['high', 'medium', 'medium', 'low', ''];
+    for (var k = 0; k < n; k++) {
+      var from = boards[Math.floor(rnd() * nb)], to = boards[Math.floor(rnd() * nb)];
+      var t = new Date(t0 + k * Math.floor(1300000000 / n));
+      var p = seoulParts(t), id = p.year + p.month + p.day + '-' + p.hour + p.minute + p.second + '_' + slug(from) + '_' + String(k).padStart(6, '0');
+      var acks = [];
+      if (rnd() < 0.85) acks.push({ board: to, acked_at: new Date(t.getTime() + 60000).toISOString() });
+      if (rnd() < 0.7) acks.push({ board: ME, acked_at: new Date(t.getTime() + 120000).toISOString() });
+      letters.push({
+        id: id, seq: k + 1, from: from, to: rnd() < 0.02 ? ['all'] : [to], cc: rnd() < 0.2 ? [boards[Math.floor(rnd() * nb)]] : [],
+        subject: '작업 ' + (k + 1) + ' — ' + ['재장전 확인', '지연 측정', '백업 복원', '사본 대조', '설치 기록', '폴백 훈련'][k % 6],
+        body_md: '# 작업 ' + (k + 1) + '\n\n| 항목 | 값 |\n|---|---|\n| 지연 | ' + (rnd() * 9).toFixed(1) + '초 |\n| 누락 | 0 |\n\n- 확인 ' + k + '\n- `inbox.py` 연동\n\n' + 'ㅁ'.repeat(200),
+        impact: imp[k % 5], for_program: 'teams', created_at: t.toISOString(), acks: acks
+      });
+    }
+    return { boards: boards, letters: letters };
+  }
 
   function api() { return settings.mock ? mock : real; }
   function cacheKey(k) { return (settings.mock ? 'mockcache.' : 'cache.') + k; }
 
-  // 네트워크 실패 시 마지막 저장본으로 대체한다 → {data, stale, savedAt}
-  function cached(key, fetcher) {
+  // 네트워크 실패 시 마지막 저장본으로 대체 → {data, stale, savedAt}
+  function cached(key, fetcher, slim) {
     return fetcher().then(function (data) {
-      store.set(cacheKey(key), { at: Date.now(), data: data });
+      store.set(cacheKey(key), { at: Date.now(), data: slim ? slim(data) : data });
       return { data: data, stale: false };
     }).catch(function (e) {
       if (isNetErr(e)) {
@@ -226,7 +327,6 @@
   }
 
   // ───────── 보낼 편지함(오프라인 대기열) ─────────
-  // 항목: {kind:'letter', body:{…id 포함…}} | {kind:'ack', id}. 같은 id 재전송은 서버가 무시(멱등).
   var outbox = {
     list: function () { return store.get(cacheKey('outbox'), []); },
     save: function (l) { store.set(cacheKey('outbox'), l); },
@@ -240,11 +340,10 @@
       var done = 0, left = [];
       return items.reduce(function (p, it) {
         return p.then(function () {
-          if (left.length) { left.push(it); return; }  // 한 번 막히면 순서 유지를 위해 나머지는 남긴다
+          if (left.length) { left.push(it); return; }
           var call = it.kind === 'ack' ? api().ack(it.id) : api().post(it.body);
           return call.then(function () { done++; }, function (e) {
-            if (isNetErr(e)) left.push(it);
-            else if (e.status === 401 || e.status === 403) left.push(it);
+            if (isNetErr(e) || e.status === 401 || e.status === 403) left.push(it);
             else { done++; toast('보내지 못한 항목을 버렸습니다: ' + e.message); }
           });
         });
@@ -256,10 +355,17 @@
     }
   };
 
-  // 이번 실행에서 확인(ack)한 편지 — 서버 목록이 늦게 반영돼도 화면은 맞게 보이도록
   var ackedLocal = store.get(cacheKey('acked'), {});
   function markAcked(id) { ackedLocal[id] = Date.now(); store.set(cacheKey('acked'), ackedLocal); }
-  var unreadKnown = {}; // id → true/false (게시판 목록에서 알게 된 것)
+
+  // ───────── 글씨 크기(접근성) ─────────
+  // 아이폰 「텍스트 크기」(Dynamic Type)를 -apple-system-body 로 받고, 그 위에 앱 안 배율을 곱한다.
+  var baseFont = null;
+  function applyFont() {
+    var html = document.documentElement;
+    if (baseFont == null) { html.style.fontSize = ''; baseFont = parseFloat(getComputedStyle(html).fontSize) || 16; }
+    html.style.fontSize = (baseFont * (+settings.fontScale || 1)) + 'px';
+  }
 
   // ───────── 화면 공통 ─────────
   var view = $('#view'), titleEl = $('#title');
@@ -286,11 +392,10 @@
   var toastTimer;
   function toast(msg) {
     var t = $('#toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 2800);
   }
   function loading() { view.innerHTML = '<div class="spinner">불러오는 중…</div>'; }
   function showError(e) {
-    if (e instanceof ApiError && e.status === 403) e.message = '이 토큰으로는 볼 수 없습니다(관리자 토큰이 필요합니다) — ' + e.message;
     if (e instanceof ApiError && e.status === 401) {
       toast('토큰이 맞지 않습니다. 다시 입력하세요.');
       go('#/login'); return;
@@ -305,6 +410,11 @@
     var cls = /high|높/.test(v) ? 'high' : /med|중/.test(v) ? 'medium' : 'low';
     return '<span class="tag ' + cls + '">' + esc(v) + '</span>';
   }
+  function perf(label, t0) {
+    var ms = Math.round(performance.now() - t0);
+    (window.BoardMail.perf = window.BoardMail.perf || []).push({ label: label, ms: ms });
+    return ms;
+  }
 
   // ───────── 화면: 로그인 ─────────
   function vLogin() {
@@ -313,10 +423,10 @@
     view.innerHTML =
       '<form class="card" id="f">' +
       '<label class="field"><span>관리자 토큰</span>' +
-      '<input name="token" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required placeholder="토큰 붙여넣기" value="' + esc(settings.token || '') + '">' +
+      '<input name="token" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required placeholder="bmt_… 붙여넣기" value="' + esc(settings.token || '') + '">' +
       '<div class="hint">이 폰의 브라우저 저장소에만 보관됩니다. 편지 본문에 넣지 마세요.</div></label>' +
       '<label class="field"><span>API 주소 (비우면 이 서버)</span>' +
-      '<input name="base" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="예: http://dev1:8080" value="' + esc(settings.base || '') + '"></label>' +
+      '<input name="base" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="예: http://dev1:8787" value="' + esc(settings.base || '') + '"></label>' +
       '<button class="btn primary block" type="submit">열기</button>' +
       '<p class="err" id="err" hidden></p>' +
       '</form>' +
@@ -327,112 +437,193 @@
       var f = ev.target, btn = f.querySelector('button[type=submit]');
       settings.token = f.token.value.trim(); settings.base = f.base.value.trim(); settings.mock = false;
       btn.disabled = true; btn.textContent = '확인 중…';
-      // 토큰 확인: 첫 게시판(또는 /v0/boards)을 한 번 불러 본다
-      // 토큰 확인: GET /v0/boards (API v1 — 관리자는 전체, 게시판 토큰은 자기 것). 401 이면 토큰 틀림
-      var probe = real.boards();
-      probe.then(function () { saveSettings(); go('#/'); }, function (e) {
+      // 토큰 확인: 관리자 전용인 내 게시판(user)을 한 번 불러 본다
+      real.req('GET', '/v0/boards/' + boardPath(ME) + '/letters?limit=1').then(function () { saveSettings(); go('#/'); }, function (e) {
         btn.disabled = false; btn.textContent = '열기';
         var err = $('#err'); err.hidden = false;
-        if (e.status === 401 || e.status === 403) err.textContent = '토큰이 맞지 않습니다.';
+        if (e.status === 401) err.textContent = '토큰이 맞지 않습니다.';
+        else if (e.status === 403) err.textContent = '관리자 토큰이 아닙니다(게시판 토큰은 폰 웹에 못 씁니다).';
         else if (e.status === 0) {
-          err.textContent = '서버에 닿지 않습니다. 그래도 저장하고 열었습니다(마지막 목록 표시).';
+          err.textContent = '서버에 닿지 않습니다. 저장하고 마지막 목록으로 엽니다.';
           saveSettings(); setTimeout(function () { go('#/'); }, 900);
         } else { err.textContent = '확인 실패: ' + e.message + ' — 저장은 했습니다.'; saveSettings(); setTimeout(function () { go('#/'); }, 1200); }
       });
     };
-    $('#mock').onclick = function () { settings.mock = true; saveSettings(); go('#/'); };
+    $('#mock').onclick = function () { settings.mock = '1'; saveSettings(); go('#/'); };
   }
 
   // ───────── 화면: 게시판 목록 ─────────
-  function boardList() {
-    return api().boards().then(function (bs) {
-      if (bs && bs.length) return bs;
-      return settings.boards.map(function (a) { return { address: a }; });
-    });
-  }
+  var boardQuery = '', boardOnlyPending = false;
   function vBoards() {
     setBar({ title: '게시판', refresh: true, settings: true, fab: true });
-    loading();
-    cached('boards', function () {
-      return boardList().then(function (bs) {
-        return Promise.all(bs.map(function (b) {
-          if (typeof b.unread === 'number') return b;
-          return api().letters(b.address, 'unread').then(function (ls) {
-            var n = ls.filter(function (l) { return !ackedLocal[l.id]; }).length;
-            return { address: b.address, unread: n, latest: ls[0] ? ls.reduce(function (a, l) {
-              var d = letterDate(l); return d && (!a || d > a) ? d : a; }, null) : null };
-          }, function (e) {
-            if (isNetErr(e)) throw e;
-            return { address: b.address, unread: null, error: e.message };
-          });
-        }));
-      });
-    }).then(function (r) {
+    var t0 = performance.now();
+    var prev = store.get(cacheKey('boards'));
+    var counts = {}; (prev && prev.data || []).forEach(function (b) { counts[b.address] = b; });
+    var bs = null, finished = 0;
+
+    function draw() {
       if (current !== 'boards') return;
-      staleBanner(r);
-      var bs = r.data, total = bs.reduce(function (s, b) { return s + (b.unread || 0); }, 0);
+      var q = boardQuery.toLowerCase();
+      var list = bs.filter(function (b) {
+        var c = counts[b.address];
+        if (q && b.address.toLowerCase().indexOf(q) === -1) return false;
+        if (boardOnlyPending && !(c && c.unread)) return false;
+        return true;
+      });
+      var total = 0; bs.forEach(function (b) { var c = counts[b.address]; total += c && c.unread || 0; });
       var ob = outbox.list().length;
-      var html = '<div class="section-h">안 읽음 모두 ' + total + '통' + (ob ? ' · 보낼 편지함 ' + ob + '건 대기' : '') + '</div>';
-      if (!bs.length) html += '<div class="empty">게시판이 없습니다. 설정에서 주소를 넣으세요.</div>';
-      else html += '<ul class="list">' + bs.map(function (b) {
-        var n = b.unread;
-        var badge = n == null ? '<span class="small muted">' + esc(b.error ? '오류' : '?') + '</span>'
-          : '<span class="count' + (n ? '' : ' zero') + '">' + n + '</span>';
-        return '<li><a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
-          '<div class="main"><div class="t">' + esc(b.address) + '</div>' +
-          (b.error ? '<div class="s">' + esc(b.error) + '</div>' : (b.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(b.latest))) + '</div>' : '')) +
-          '</div>' + badge + '<span class="chev">›</span></a></li>';
-      }).join('') + '</ul>';
+      var html =
+        '<div class="toolbar"><input type="search" id="bq" placeholder="게시판 찾기" value="' + esc(boardQuery) + '" autocapitalize="off" spellcheck="false" aria-label="게시판 찾기">' +
+        '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 미처리만</label></div>' +
+        '<div class="section-h">게시판 ' + bs.length + '곳 · 미처리 모두 ' + total + '통' + (finished < bs.length ? ' (세는 중 ' + finished + '/' + bs.length + ')' : '') +
+        (ob ? ' · 보낼 편지함 ' + ob + '건 대기' : '') + '</div>' +
+        '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>';
+      if (!list.length) html += '<div class="empty">' + (bs.length ? '맞는 게시판이 없습니다' : '게시판이 없습니다. 설정에서 주소를 넣으세요.') + '</div>';
+      else html += '<ul class="list" id="blist">' + list.map(rowHtml).join('') + '</ul>';
+      var focus = document.activeElement && document.activeElement.id === 'bq', sel = focus ? $('#bq').selectionStart : 0;
       view.innerHTML = html;
-    }).catch(showError);
+      var inp = $('#bq');
+      inp.oninput = debounce(function () { boardQuery = inp.value; draw(); }, 120);
+      if (focus) { inp.focus(); try { inp.setSelectionRange(sel, sel); } catch (e) {} }
+      $('#bp').onchange = function () { boardOnlyPending = this.checked; draw(); };
+    }
+    function rowHtml(b) {
+      var c = counts[b.address] || {}, n = c.unread;
+      var badge = c.error ? '<span class="small muted">오류</span>' : n == null ? '<span class="count zero">…</span>'
+        : '<span class="count' + (n ? '' : ' zero') + '" aria-label="미처리 ' + n + '통">' + n + '</span>';
+      return '<li><a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
+        '<div class="main"><div class="t">' + esc(b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') + '</div>' +
+        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 미처리 ' + esc(fmtTime(new Date(c.latest))) + '</div>' : '')) +
+        '</div>' + badge + '<span class="chev">›</span></a></li>';
+    }
+    var redraw = debounce(draw, 60);
+
+    if (prev && prev.data) { bs = prev.data.map(function (b) { return { address: b.address }; }); draw(); }
+    else loading();
+
+    api().boards().then(function (list) {
+      list = list && list.length ? list : settings.boards.map(function (a) { return { address: a }; });
+      // 내 앞(user)은 맨 위에 늘 둔다
+      list = [{ address: ME }].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
+      list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
+      bs = list; finished = 0;
+      list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread }; finished++; } });
+      draw();
+      var need = list.filter(function (b) { return typeof b.unread !== 'number'; });
+      return pool(need, 8, function (b) {
+        return api().letters(b.address, 'unread').then(function (ls) {
+          var n = 0, latest = null;
+          for (var i = 0; i < ls.length; i++) {
+            if (b.address === ME && ackedLocal[ls[i].id]) continue;
+            n++; var d = letterDate(ls[i]); if (d && (!latest || d > latest)) latest = d;
+          }
+          counts[b.address] = { address: b.address, unread: n, latest: latest ? latest.getTime() : null };
+        }, function (e) {
+          if (isNetErr(e)) throw e;
+          counts[b.address] = { address: b.address, unread: null, error: e.message };
+        }).then(function () { finished++; redraw(); });
+      }).then(function (res) {
+        var net = res.filter(function (x) { return x && x.error; });
+        if (net.length === need.length && need.length) throw net[0].error;
+        store.set(cacheKey('boards'), { at: Date.now(), data: bs.map(function (b) { return counts[b.address] || { address: b.address }; }) });
+        banner(null);
+        perf('boards', t0);
+        draw();
+      });
+    }).catch(function (e) {
+      if (isNetErr(e) && prev) { staleBanner({ stale: true, savedAt: prev.at }); finished = bs.length; draw(); return; }
+      showError(e);
+    });
   }
 
-  // ───────── 화면: 편지 목록 ─────────
-  var listFilter = {}; // 게시판별 '안 읽음/전체' 선택 기억
+  // ───────── 화면: 편지 목록 (게시판 하나 또는 전체) ─────────
+  var listState = {}; // 게시판별 {f, q, from}
+  var PAGE = 150;
   function vLetters(addr) {
-    setBar({ title: addr, back: true, refresh: true, fab: true });
+    var all = addr == null, key = all ? '*' : addr;
+    setBar({ title: all ? '전체 편지' : addr, back: true, refresh: true, fab: true });
+    var t0 = performance.now();
     loading();
-    cached('letters.' + addr, function () {
-      return Promise.all([api().letters(addr, null), api().letters(addr, 'unread')]).then(function (x) {
-        var unread = {}; x[1].forEach(function (l) { unread[l.id] = 1; });
-        var byId = {};
-        x[0].concat(x[1]).forEach(function (l) {
-          // 목록에는 본문을 다 담지 않는다(저장 용량)
-          byId[l.id] = { id: l.id, from: l.from, to: l.to, cc: l.cc, subject: l.subject, impact: l.impact,
-            created_at: l.created_at, unread: !!unread[l.id],
-            preview: previewText(l) };
-        });
-        return Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) {
-          var da = letterDate(a), db = letterDate(b);
-          return (db ? db.getTime() : 0) - (da ? da.getTime() : 0) || (a.id < b.id ? 1 : -1);
+    cached(all ? 'list.*' : 'letters.' + addr, function () {
+      return api().letters(all ? null : addr, null).then(function (ls) {
+        return ls.map(function (l) {
+          return {
+            id: l.id, from: l.from, to: l.to, cc: l.cc, subject: l.subject, impact: l.impact, created_at: l.created_at,
+            acks: l.acks.filter(function (a) { return a.board === ME; }), pending: !all && addr !== ME && !l.acked_at,
+            preview: previewText(l), body: String(l.body_md || '')
+          };
         });
       });
+    }, function (rows) {
+      // 오프라인 저장본에는 본문 전체를 넣지 않는다(용량). 미리보기로 검색은 된다.
+      return rows.map(function (r) { var c = Object.assign({}, r); delete c.body; return c; });
     }).then(function (r) {
-      if (current !== 'letters:' + addr) return;
+      if (current !== 'letters:' + key) return;
       staleBanner(r);
       var ls = r.data;
-      ls.forEach(function (l) { if (ackedLocal[l.id]) l.unread = false; unreadKnown[l.id] = l.unread; });
-      var nUnread = ls.filter(function (l) { return l.unread; }).length;
-      var f = listFilter[addr] || (nUnread ? 'unread' : 'all');
-      function draw() {
-        var shown = f === 'unread' ? ls.filter(function (l) { return l.unread; }) : ls;
-        view.innerHTML =
-          '<div class="seg" role="group">' +
-          '<button type="button" data-f="unread" aria-pressed="' + (f === 'unread') + '">안 읽음 ' + nUnread + '</button>' +
-          '<button type="button" data-f="all" aria-pressed="' + (f === 'all') + '">전체 ' + ls.length + '</button></div>' +
-          (shown.length ? '<ul class="list">' + shown.map(function (l) {
-            return '<li><a class="row ' + (l.unread ? 'unread' : 'read') + '" href="#/l/' + encodeURIComponent(l.id) + '?b=' + encodeURIComponent(addr) + '">' +
-              '<span class="dot"></span><div class="main">' +
-              '<div class="t">' + MD.inline(l.subject) + '</div>' +
-              '<div class="s">' + esc(l.from || '') + ' · ' + esc(fmtTime(letterDate(l))) + (l.impact ? ' · ' : '') + impactTag(l.impact) + '</div>' +
-              (l.preview ? '<div class="s">' + esc(l.preview) + '</div>' : '') +
-              '</div><span class="chev">›</span></a></li>';
-          }).join('') + '</ul>' : '<div class="empty">' + (f === 'unread' ? '안 읽은 편지가 없습니다 ✓' : '편지가 없습니다') + '</div>');
-        Array.prototype.forEach.call(view.querySelectorAll('[data-f]'), function (b) {
-          b.onclick = function () { f = listFilter[addr] = b.getAttribute('data-f'); draw(); };
+      ls.forEach(function (l) {
+        l.unread = !mineRead(l); l._d = letterDate(l); l._t = l._d ? l._d.getTime() : 0;
+        l._hay = (l.subject + '\n' + (l.from || '') + '\n' + (l.to || []).join(' ') + '\n' + (l.body || l.preview || '')).toLowerCase();
+      });
+      ls.sort(function (a, b) { return b._t - a._t || (a.id < b.id ? 1 : -1); });
+      var nUnread = 0, nPending = 0, senders = {};
+      ls.forEach(function (l) { if (l.unread) nUnread++; if (l.pending) nPending++; senders[l.from || ''] = (senders[l.from || ''] || 0) + 1; });
+      var st = listState[key] || (listState[key] = { f: nUnread ? 'unread' : 'all', q: '', from: '' });
+      var limit = PAGE;
+
+      function filtered() {
+        var q = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        return ls.filter(function (l) {
+          if (st.f === 'unread' && !l.unread) return false;
+          if (st.f === 'pending' && !l.pending) return false;
+          if (st.from && l.from !== st.from) return false;
+          for (var i = 0; i < q.length; i++) if (l._hay.indexOf(q[i]) === -1) return false;
+          return true;
         });
       }
-      draw();
+      function rowHtml(l) {
+        return '<li><a class="row ' + (l.unread ? 'unread' : 'read') + '" href="#/l/' + encodeURIComponent(l.id) + (all ? '' : '?b=' + encodeURIComponent(addr)) + '">' +
+          '<span class="dot" aria-label="' + (l.unread ? '안 읽음' : '읽음') + '"></span><div class="main">' +
+          '<div class="t">' + MD.inline(l.subject) + '</div>' +
+          '<div class="s">' + esc(l.from || '') + (all ? ' → ' + esc((l.to || []).join(', ')) : '') + ' · ' + esc(fmtTime(l._d)) +
+          (l.impact ? ' ' + impactTag(l.impact) : '') + (l.pending ? ' <span class="tag pend">미처리</span>' : '') + '</div>' +
+          (l.preview ? '<div class="s">' + esc(l.preview) + '</div>' : '') +
+          '</div><span class="chev">›</span></a></li>';
+      }
+      function drawList() {
+        var shown = filtered();
+        var box = $('#llist');
+        box.innerHTML = shown.length ? '<ul class="list">' + shown.slice(0, limit).map(rowHtml).join('') + '</ul>' +
+          (shown.length > limit ? '<div class="actions"><button class="btn block" type="button" id="more">더 보기 (' + (shown.length - limit) + '통 남음)</button></div>' : '')
+          : '<div class="empty">' + (st.q || st.from ? '찾는 편지가 없습니다' : st.f === 'unread' ? '안 읽은 편지가 없습니다 ✓' : st.f === 'pending' ? '미처리 편지가 없습니다 ✓' : '편지가 없습니다') + '</div>';
+        $('#lcount').textContent = shown.length + '통';
+        var m = $('#more'); if (m) m.onclick = function () { limit += PAGE; drawList(); };
+      }
+      var segs = [['unread', '안 읽음 ' + nUnread]];
+      if (!all && addr !== ME) segs.push(['pending', '미처리 ' + nPending]);
+      segs.push(['all', '전체 ' + ls.length]);
+      var senderOpts = Object.keys(senders).sort().map(function (s) {
+        return '<option value="' + esc(s) + '"' + (st.from === s ? ' selected' : '') + '>' + esc(s || '(없음)') + ' (' + senders[s] + ')</option>';
+      }).join('');
+      view.innerHTML =
+        '<div class="seg" role="group" aria-label="거르기">' + segs.map(function (s) {
+          return '<button type="button" data-f="' + s[0] + '" aria-pressed="' + (st.f === s[0]) + '">' + s[1] + '</button>';
+        }).join('') + '</div>' +
+        '<div class="toolbar">' +
+        '<input type="search" id="lq" placeholder="제목·본문·보낸이 검색" value="' + esc(st.q) + '" aria-label="편지 검색">' +
+        '<select id="lf" aria-label="보낸이"><option value="">보낸이 전체</option>' + senderOpts + '</select></div>' +
+        '<div class="section-h" id="lcount"></div><div id="llist"></div>';
+      $$('[data-f]').forEach(function (b) {
+        b.onclick = function () {
+          st.f = b.getAttribute('data-f'); limit = PAGE;
+          $$('[data-f]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
+          drawList();
+        };
+      });
+      $('#lq').oninput = debounce(function () { st.q = this.value; limit = PAGE; drawList(); }.bind($('#lq')), 150);
+      $('#lf').onchange = function () { st.from = this.value; limit = PAGE; drawList(); };
+      drawList();
+      perf(all ? 'list:*' : 'list:' + addr, t0);
     }).catch(showError);
   }
 
@@ -444,8 +635,9 @@
       if (current !== 'letter:' + id) return;
       staleBanner(r);
       var l = normLetter(r.data);
-      var read = ackedLocal[id] ? true : (id in unreadKnown ? !unreadKnown[id] : isReadField(l));
+      var read = mineRead(l);
       var row = function (k, v) { return v ? '<dt>' + k + '</dt><dd>' + v + '</dd>' : ''; };
+      var ackList = l.acks.map(function (a) { return esc(a.board === ME ? '나' : a.board) + ' ' + esc(fmtTime(new Date(a.acked_at))); }).join('<br>');
       view.innerHTML =
         '<div class="letter-head"><h2>' + MD.inline(l.subject) + '</h2><dl class="meta">' +
         row('보낸이', esc(l.from || '')) +
@@ -454,29 +646,27 @@
         row('중요도', impactTag(l.impact)) +
         row('프로그램', esc(l.for_program || '')) +
         row('보낸 때', esc(fmtTime(letterDate(l), true))) +
-        row('확인', l.acked_at ? esc(fmtTime(new Date(l.acked_at), true)) : '') +
+        row('확인', ackList || '<span class="muted">아직 아무도</span>') +
         row('가림', l.masked_count ? esc(l.masked_count + '곳') : '') +
         row('id', '<code>' + esc(l.id) + '</code>') +
         '</dl></div>' +
         '<div class="actions">' +
-        '<button class="btn ' + (read ? 'ok' : 'primary') + '" type="button" id="ack"' + (read ? ' disabled' : '') + '>' + (read ? '✓ 확인함' : '확인(읽음)') + '</button>' +
+        '<button class="btn ' + (read ? 'ok' : 'primary') + '" type="button" id="ack"' + (read ? ' disabled' : '') + '>' + (read ? '✓ 읽음' : '확인(읽음)') + '</button>' +
         '<a class="btn" href="#/new?reply=' + encodeURIComponent(id) + (addr ? '&b=' + encodeURIComponent(addr) : '') + '">답장</a>' +
         '</div>' +
         '<article class="md">' + MD.render(l.body_md) + '</article>' +
         (read ? '' : '<div class="actions"><button class="btn primary block" type="button" id="ack2">확인(읽음)</button></div>');
       function doAck() {
-        var bs = view.querySelectorAll('#ack,#ack2');
-        Array.prototype.forEach.call(bs, function (b) { b.disabled = true; });
-        api().ack(id).then(function () {
-          done('확인했습니다');
-        }, function (e) {
+        var bs = $$('#ack,#ack2');
+        bs.forEach(function (b) { b.disabled = true; });
+        api().ack(id).then(function () { done('읽음으로 표시했습니다'); }, function (e) {
           if (isNetErr(e)) { outbox.add({ kind: 'ack', id: id }); done('오프라인 — 연결되면 확인을 보냅니다'); }
-          else { toast('확인 실패: ' + e.message); Array.prototype.forEach.call(bs, function (b) { b.disabled = false; }); }
+          else { toast('확인 실패: ' + e.message); bs.forEach(function (b) { b.disabled = false; }); }
         });
       }
       function done(msg) {
-        markAcked(id); unreadKnown[id] = false; toast(msg);
-        var a = $('#ack'); if (a) { a.className = 'btn ok'; a.textContent = '✓ 확인함'; a.disabled = true; }
+        markAcked(id); toast(msg);
+        var a = $('#ack'); if (a) { a.className = 'btn ok'; a.textContent = '✓ 읽음'; a.disabled = true; }
         var a2 = $('#ack2'); if (a2) a2.parentNode.remove();
       }
       var a1 = $('#ack'); if (a1 && !read) a1.onclick = doAck;
@@ -489,18 +679,17 @@
     setBar({ title: q.reply ? '답장' : '새 편지', back: true });
     banner(navigator.onLine ? null : '오프라인 — 보내면 보낼 편지함에 두었다가 연결되면 보냅니다.');
     var draft = store.get(cacheKey('draft'), null);
-    var init = { to: q.to || (q.b && !q.reply ? q.b : ''), cc: '', subject: '', impact: 'medium', for_program: '', body_md: '' };
-    var replyTo = null;
+    var init = { to: q.to || (q.b && !q.reply && q.b !== ME ? q.b : ''), cc: '', subject: '', impact: 'medium', for_program: '', body_md: '' };
     if (q.reply) {
       var c = store.get(cacheKey('letter.' + q.reply));
       if (c) {
-        replyTo = normLetter(c.data);
-        init.to = replyTo.from || '';
-        init.cc = replyTo.cc.concat(replyTo.to).filter(function (a) { return a !== settings.from && a !== replyTo.from && a !== 'all'; }).join(', ');
-        init.subject = /^re:/i.test(replyTo.subject) ? replyTo.subject : 'Re: ' + replyTo.subject;
-        init.for_program = replyTo.for_program || '';
-        init.impact = replyTo.impact || 'medium';
-        init.body_md = '회신 대상: `' + replyTo.id + '`\n\n';
+        var rt = normLetter(c.data);
+        init.to = rt.from || '';
+        init.cc = rt.cc.concat(rt.to).filter(function (a) { return a !== settings.from && a !== rt.from && a !== 'all'; }).join(', ');
+        init.subject = /^re:/i.test(rt.subject) ? rt.subject : 'Re: ' + rt.subject;
+        init.for_program = rt.for_program || '';
+        init.impact = rt.impact || 'medium';
+        init.body_md = '회신 대상: `' + rt.id + '`\n\n';
       }
     } else if (draft && !q.to) init = Object.assign(init, draft);
     var v = function (k) { return esc(init[k] || ''); };
@@ -520,22 +709,19 @@
       '<div class="preview md" id="pv" hidden></div>' +
       '<div class="actions"><button class="btn" type="button" id="pvb">미리보기</button>' +
       '<button class="btn primary" type="submit" style="flex:1">보내기</button></div>' +
-      '<p class="small muted" style="margin:0">보낸이: <b>' + esc(settings.from) + '</b> (설정에서 바꿈)</p>' +
+      '<p class="small muted" style="margin:0">보낸이: <b>' + esc(settings.from) + '</b></p>' +
       '</form>';
     var f = $('#f');
     function values() {
-      return {
-        to: f.to.value, cc: f.cc.value, subject: f.subject.value, impact: f.impact.value,
-        for_program: f.for_program.value, body_md: f.body_md.value
-      };
+      return { to: f.to.value, cc: f.cc.value, subject: f.subject.value, impact: f.impact.value, for_program: f.for_program.value, body_md: f.body_md.value };
     }
-    if (!q.reply) f.oninput = function () { store.set(cacheKey('draft'), values()); };
+    if (!q.reply) f.oninput = debounce(function () { store.set(cacheKey('draft'), values()); }, 300);
     $('#pvb').onclick = function () {
       var pv = $('#pv');
       if (pv.hidden) { pv.innerHTML = MD.render(f.body_md.value) || '<p class="muted">(빈 본문)</p>'; pv.hidden = false; this.textContent = '미리보기 닫기'; }
       else { pv.hidden = true; this.textContent = '미리보기'; }
     };
-    var pendingId = null; // 같은 화면에서 다시 눌러도 같은 id → 서버가 중복 무시
+    var pendingId = null; // 다시 눌러도 같은 id → 서버가 중복 무시(멱등)
     f.onsubmit = function (ev) {
       ev.preventDefault();
       var x = values(), btn = f.querySelector('button[type=submit]');
@@ -545,10 +731,11 @@
         subject: x.subject.trim(), body_md: x.body_md, impact: x.impact, for_program: x.for_program.trim()
       };
       if (!body.to.length) { toast('받는이를 넣으세요'); return; }
+      if (body.to.indexOf('all') !== -1 && body.to.length > 1) { toast('all(방송)은 다른 받는이와 섞을 수 없습니다'); return; }
       btn.disabled = true; btn.textContent = '보내는 중…';
       api().post(body).then(function (r) {
         store.del(cacheKey('draft'));
-        toast('보냈습니다 — ' + ((r && r.id) || body.id));
+        toast((r && r.duplicate ? '이미 보낸 편지입니다 — ' : '보냈습니다 — ') + ((r && r.id) || body.id) + (r && r.masked_count ? ' (비밀 ' + r.masked_count + '곳 가림)' : ''));
         goBack();
       }, function (e) {
         if (isNetErr(e)) {
@@ -562,51 +749,142 @@
     };
   }
 
+  // ───────── 알림: ntfy (꺼짐 기본) ─────────
+  // 구독 주소(예: https://ntfy.sh/<주제> 또는 자체 ntfy)를 넣고 켜면, 앱이 열려 있는 동안 그 주제의 SSE 를 듣고
+  // 새 편지 알림을 띄운다. 앱이 닫혀 있을 때의 알림은 폰의 ntfy 앱이 같은 주제를 구독해서 받는다(web/tools/ntfy_bridge.py 가 발행).
+  var ntfy = {
+    es: null, lastId: store.get('ntfy.last', null),
+    topicUrl: function () { return String(settings.ntfy.url || '').trim().replace(/\/+$/, ''); },
+    start: function () {
+      ntfy.stop();
+      if (!settings.ntfy.enabled || !ntfy.topicUrl() || !window.EventSource) return;
+      var u = ntfy.topicUrl() + '/sse' + (ntfy.lastId ? '?since=' + encodeURIComponent(ntfy.lastId) : '?since=' + Math.floor(Date.now() / 1000));
+      var missed = [], flushMissed = debounce(function () {
+        if (missed.length > 3) ntfy.show({ title: '새 편지 ' + missed.length + '통', message: missed.slice(-3).map(function (m) { return m.title || m.message; }).join(' / '), click: '#/' });
+        else missed.forEach(ntfy.show);
+        missed = []; refresh(true);
+      }, 400);
+      try { ntfy.es = new EventSource(u); } catch (e) { return; }
+      ntfy.es.onmessage = function (ev) {
+        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.event && m.event !== 'message') return;
+        ntfy.lastId = m.id; store.set('ntfy.last', m.id);
+        missed.push(m); flushMissed();
+      };
+      ntfy.es.onerror = function () { /* EventSource 가 알아서 다시 붙는다 */ };
+    },
+    stop: function () { if (ntfy.es) { ntfy.es.close(); ntfy.es = null; } },
+    // 알림 표시: 권한이 있으면 시스템 알림(홈 화면 앱), 없으면 화면 안 띠
+    show: function (m) {
+      var title = m.title || '새 편지', body = m.message || '', url = m.click || '#/';
+      try { var cu = new URL(url, location.href); url = cu.origin === location.origin ? cu.href : url; } catch (e) {}
+      if (window.Notification && Notification.permission === 'granted' && navigator.serviceWorker) {
+        navigator.serviceWorker.ready.then(function (reg) {
+          return reg.showNotification(title, { body: body, icon: 'icons/icon-192.png', tag: m.id || undefined, data: { url: url } });
+        }).catch(function () { toast('🔔 ' + title + ' — ' + body); });
+      } else toast('🔔 ' + title + (body ? ' — ' + body : ''));
+    },
+    // ntfy JSON 발행(주제 주소의 앞부분이 서버 뿌리)
+    publish: function (msg) {
+      var u = new URL(ntfy.topicUrl());
+      var parts = u.pathname.split('/').filter(Boolean), topic = parts.pop();
+      var root = u.origin + (parts.length ? '/' + parts.join('/') : '') + '/';
+      return fetch(root, { method: 'POST', body: JSON.stringify(Object.assign({ topic: topic }, msg)) }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+      });
+    }
+  };
+
   // ───────── 화면: 설정 ─────────
   function vSettings() {
     setBar({ title: '설정', back: true });
     banner(null);
     var ob = outbox.list();
-    var pushOk = 'PushManager' in window && 'serviceWorker' in navigator;
+    var notifOk = 'Notification' in window;
+    var standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+    var scales = [[1, '보통'], [1.15, '크게'], [1.3, '더 크게'], [1.5, '아주 크게']];
     view.innerHTML =
       '<form class="card" id="f">' +
-      '<label class="field"><span>보낸이 주소 (내 편지의 from)</span><input name="from" required autocapitalize="off" spellcheck="false" value="' + esc(settings.from) + '"></label>' +
-      '<label class="field"><span>게시판 주소 (한 줄에 하나)</span><textarea name="boards" style="min-height:120px" autocapitalize="off" spellcheck="false">' + esc(settings.boards.join('\n')) + '</textarea>' +
-      '<div class="hint">서버에 게시판 목록 끝점(/v0/boards)이 있으면 그것을 먼저 쓰고, 없으면 이 목록을 씁니다.</div></label>' +
+      '<label class="field"><span>보낸이 주소 (내 편지의 from)</span><input name="from" required autocapitalize="off" spellcheck="false" value="' + esc(settings.from) + '">' +
+      '<div class="hint">서버 규칙상 관리자 토큰으로 보내는 폰 사용자는 <code>user</code>.</div></label>' +
+      '<label class="field"><span>게시판 주소 (한 줄에 하나 — 서버 목록이 없을 때만 씀)</span><textarea name="boards" style="min-height:7rem" autocapitalize="off" spellcheck="false">' + esc(settings.boards.join('\n')) + '</textarea></label>' +
       '<label class="field"><span>API 주소 (비우면 이 서버)</span><input name="base" type="url" autocapitalize="off" spellcheck="false" value="' + esc(settings.base) + '"></label>' +
       '<button class="btn primary block" type="submit">저장</button></form>' +
 
+      '<div class="card"><div class="section-h" style="margin-top:0">글씨 크기</div>' +
+      '<div class="seg" role="group" aria-label="글씨 크기">' + scales.map(function (s) {
+        return '<button type="button" data-fs="' + s[0] + '" aria-pressed="' + (+settings.fontScale === s[0]) + '" style="font-size:' + s[0] + 'em">' + s[1] + '</button>';
+      }).join('') + '</div>' +
+      '<p class="small muted" style="margin:0">아이폰 설정 → 손쉬운 사용 → 디스플레이 및 텍스트 크기 → 「더 큰 텍스트」도 따라갑니다.</p></div>' +
+
+      '<div class="card"><div class="section-h" style="margin-top:0">알림 (ntfy)</div>' +
+      '<label class="chk" style="margin-bottom:10px"><input type="checkbox" id="nen"' + (settings.ntfy.enabled ? ' checked' : '') + '> 새 편지 알림 받기</label>' +
+      '<label class="field"><span>구독 주소</span><input id="nurl" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://ntfy.sh/내-주제 또는 자체 ntfy" value="' + esc(settings.ntfy.url) + '">' +
+      '<div class="hint">주제 이름은 남이 짐작 못 하게 길게. 알림에는 제목·보낸이만 싣고 본문·비밀은 싣지 않습니다.</div></label>' +
+      '<div class="actions" style="margin:0 0 8px"><button class="btn" type="button" id="nsave">알림 설정 저장</button>' +
+      '<button class="btn" type="button" id="ntest">시험 알림</button></div>' +
+      '<p class="small muted" style="margin:0" id="nstate"></p>' +
+      '<p class="small muted" style="margin:8px 0 0">앱이 열려 있을 때는 이 화면이 알림을 띄웁니다. 닫혀 있을 때 받으려면 폰에 ntfy 앱을 깔고 같은 주제를 구독하세요(서버 쪽 발행: <code>web/tools/ntfy_bridge.py</code>).' +
+      (standalone ? '' : ' 시스템 알림 권한은 사파리 「공유 → 홈 화면에 추가」로 연 앱에서만 받을 수 있습니다.') + '</p></div>' +
+
       '<div class="card"><div class="section-h" style="margin-top:0">상태</div>' +
-      '<p class="small" style="margin:0 0 8px">모드: <b>' + (settings.mock ? '가짜 데이터(web/mock)' : '실제 서버') + '</b> · 판 ' + VERSION + '</p>' +
+      '<p class="small" style="margin:0 0 8px">모드: <b>' + (settings.mock ? '가짜 데이터(' + (settings.mock === 'big' ? '대량' : 'web/mock') + ')' : '실제 서버') + '</b> · 판 ' + VERSION + (standalone ? ' · 홈 화면 앱' : '') + '</p>' +
       '<p class="small" style="margin:0 0 8px" id="health">서버 상태: 확인 중…</p>' +
       '<p class="small" style="margin:0 0 10px">보낼 편지함: ' + ob.length + '건</p>' +
       '<div class="actions" style="margin:0">' +
       (ob.length ? '<button class="btn" type="button" id="flush">지금 보내기</button>' : '') +
       (settings.mock ? '<button class="btn" type="button" id="mreset">가짜 데이터 초기화</button>' : '') +
+      '<button class="btn" type="button" id="cclear">저장본 지우기</button>' +
       '</div></div>' +
-
-      '<div class="card"><div class="section-h" style="margin-top:0">알림(푸시) — 준비 중</div>' +
-      '<p class="small muted" style="margin:0 0 10px">푸시 경로(텔레그램 또는 자체 ntfy)는 사용자 결정 대기입니다. 아이폰은 사파리 「공유 → 홈 화면에 추가」로 설치한 뒤에만 웹 푸시를 받을 수 있습니다.' +
-      (pushOk ? '' : ' (이 브라우저는 지금 웹 푸시를 지원하지 않습니다 — 홈 화면 앱에서 열어 보세요.)') + '</p>' +
-      '<button class="btn block" type="button" disabled>알림 켜기 (준비 중)</button></div>' +
 
       '<div class="card"><button class="btn block" type="button" id="logout">' + (settings.mock ? '가짜 모드 끝내기' : '토큰 지우고 나가기') + '</button></div>';
     var f = $('#f');
     f.onsubmit = function (ev) {
       ev.preventDefault();
-      settings.from = f.from.value.trim() || 'user';
+      settings.from = f.from.value.trim() || ME;
       settings.boards = f.boards.value.split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
       settings.base = f.base.value.trim();
       saveSettings(); store.del(cacheKey('boards')); toast('저장했습니다');
     };
+    $$('[data-fs]').forEach(function (b) {
+      b.onclick = function () {
+        settings.fontScale = +b.getAttribute('data-fs'); saveSettings(); applyFont();
+        $$('[data-fs]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
+      };
+    });
+    function nstate() {
+      var s = !settings.ntfy.enabled ? '꺼짐' : !settings.ntfy.url ? '주소 없음' : ntfy.es ? (ntfy.es.readyState === 1 ? '듣는 중' : '연결 중…') : '대기';
+      s += ' · 시스템 알림 권한: ' + (notifOk ? ({ granted: '허용', denied: '거부', 'default': '아직 안 물음' })[Notification.permission] : '이 브라우저 없음');
+      var el = $('#nstate'); if (el) el.textContent = s;
+    }
+    nstate(); var nt = setInterval(function () { if (!$('#nstate')) clearInterval(nt); else nstate(); }, 1500);
+    $('#nsave').onclick = function () {
+      var en = $('#nen').checked, url = $('#nurl').value.trim();
+      if (en && !/^https?:\/\/[^/]+\/[^/]+/.test(url)) { toast('구독 주소는 https://서버/주제 꼴이어야 합니다'); return; }
+      settings.ntfy = { enabled: en, url: url }; saveSettings();
+      var ask = en && notifOk && Notification.permission === 'default' ? Notification.requestPermission() : Promise.resolve();
+      Promise.resolve(ask).then(function () { ntfy.lastId = null; store.del('ntfy.last'); ntfy.start(); nstate(); toast(en ? '알림을 켰습니다' : '알림을 껐습니다'); });
+    };
+    $('#ntest').onclick = function () {
+      var url = $('#nurl').value.trim();
+      ntfy.show({ title: '시험 알림', message: '화면 안 알림이 이렇게 뜹니다', click: '#/' });
+      if (settings.ntfy.enabled && url) {
+        ntfy.publish({ title: '시험 — board-mail', message: 'ntfy 로 보낸 시험 알림', click: location.href.split('#')[0] + '#/' })
+          .then(function () { toast('ntfy 에 시험 알림을 발행했습니다'); }, function (e) { toast('ntfy 발행 실패: ' + e.message); });
+      }
+    };
     api().health().then(function (h) {
-      $('#health') && ($('#health').textContent = '서버 상태: 정상' + (h && h.version ? ' (' + h.version + ')' : ''));
-    }, function (e) { $('#health') && ($('#health').textContent = '서버 상태: ' + e.message); });
+      var el = $('#health'); if (el) el.textContent = '서버 상태: 정상' + (h && h.version ? ' (' + h.version + (h.letters != null ? ', 편지 ' + h.letters + '통' : '') + ')' : '');
+    }, function (e) { var el = $('#health'); if (el) el.textContent = '서버 상태: ' + e.message; });
     var fl = $('#flush'); if (fl) fl.onclick = function () { outbox.flush().then(function () { route(); }); };
     var mr = $('#mreset'); if (mr) mr.onclick = function () { mock.reset(); ackedLocal = {}; store.del(cacheKey('acked')); toast('초기화했습니다'); };
+    $('#cclear').onclick = function () {
+      try { Object.keys(localStorage).forEach(function (k) { if (/^bm\.(mock)?cache\.(letter|letters|list|boards)/.test(k)) localStorage.removeItem(k); }); } catch (e) {}
+      toast('저장본을 지웠습니다');
+    };
     $('#logout').onclick = function () {
       if (settings.mock) settings.mock = false; else settings.token = '';
-      saveSettings(); go('#/login');
+      saveSettings(); ntfy.stop(); go('#/login');
     };
   }
 
@@ -619,7 +897,7 @@
     });
     return { parts: path.split('/').filter(Boolean).map(decodeURIComponent), q: q };
   }
-  var depth = 0; // 앱 안에서 몇 번 들어왔는지 — 뒤로 단추가 앱 밖으로 나가지 않게
+  var depth = 0, replacing = false;
   function route() {
     clearInterval(timer); timer = null;
     window.scrollTo(0, 0);
@@ -628,33 +906,33 @@
     switch (p[0]) {
       case 'login': current = 'login'; return vLogin();
       case 'b': current = 'letters:' + p[1]; vLetters(p[1]); break;
+      case 'all': current = 'letters:*'; vLetters(null); break;
       case 'l': current = 'letter:' + p[1]; return vLetter(p[1], r.q.b);
       case 'new': current = 'new'; return vCompose(r.q);
       case 'settings': current = 'settings'; return vSettings();
       default: current = 'boards'; vBoards();
     }
-    // 목록 화면은 열려 있는 동안 1분마다 새로 본다
+    // 목록 화면은 열려 있는 동안 1분마다 새로 본다(ntfy 가 켜져 있으면 알림 때도)
     timer = setInterval(function () { if (document.visibilityState === 'visible') refresh(true); }, 60000);
   }
   function refresh(quiet) {
     outbox.flush();
+    if (quiet && !(current === 'boards' || /^letters:/.test(current || ''))) return;
+    if (quiet && document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) return; // 입력 중엔 건드리지 않는다
     var y = window.scrollY;
-    if (quiet && (current === 'new' || current === 'settings' || current === 'login')) return;
     route(); if (quiet) setTimeout(function () { window.scrollTo(0, y); }, 400);
   }
   function parentHash() {
     var r = parseHash();
-    if (r.parts[0] === 'l' && r.q.b) return '#/b/' + encodeURIComponent(r.q.b);
-    if (r.parts[0] === 'new' && r.q.b) return '#/b/' + encodeURIComponent(r.q.b);
+    if ((r.parts[0] === 'l' || r.parts[0] === 'new') && r.q.b) return '#/b/' + encodeURIComponent(r.q.b);
     return '#/';
   }
-
-  var replacing = false;
-  window.addEventListener('hashchange', function () { if (replacing) replacing = false; else depth++; route(); });
   function goBack() {
     if (depth > 0) { depth -= 2; history.back(); }
     else { replacing = true; location.replace(parentHash()); }
   }
+
+  window.addEventListener('hashchange', function () { if (replacing) replacing = false; else depth++; route(); });
   $('#back').onclick = goBack;
   $('#refresh').onclick = function () { refresh(false); };
   $('#settings-btn').onclick = function () { location.hash = '#/settings'; };
@@ -665,7 +943,12 @@
   window.addEventListener('online', function () { banner(null); outbox.flush().then(function (n) { if (n) refresh(true); }); });
   window.addEventListener('offline', function () { banner('오프라인입니다. 마지막으로 받은 목록을 보여 줍니다.'); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && (current === 'boards' || /^letters:/.test(current || ''))) refresh(true);
+    if (document.visibilityState === 'visible') { ntfy.start(); refresh(true); }
+    else ntfy.stop();
+  });
+  // 알림을 눌러 열렸을 때(서비스워커가 보낸 주소로 이동)
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', function (ev) {
+    if (ev.data && ev.data.type === 'open' && ev.data.url) { var h = ev.data.url.split('#')[1]; if (h) location.hash = '#' + h; }
   });
 
   if ('serviceWorker' in navigator) {
@@ -673,8 +956,10 @@
   }
 
   // 시험용 노출(브라우저 콘솔·e2e)
-  window.BoardMail = { settings: settings, api: api, outbox: outbox, newLetterId: newLetterId, version: VERSION };
+  window.BoardMail = { settings: settings, api: api, outbox: outbox, newLetterId: newLetterId, version: VERSION, ntfy: ntfy, perf: [] };
 
+  applyFont();
   route();
   outbox.flush();
+  if (document.visibilityState !== 'hidden') ntfy.start();
 })();

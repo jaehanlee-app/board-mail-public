@@ -31,13 +31,13 @@
 ## API 계약 (API.md v1 — `tests/contract/test_web.py` 가 실제 서버·브라우저로 확인)
 | 항목 | 계약 |
 |---|---|
-| 토큰 확인 | 로그인 때 `GET /v0/boards` — 401 이면 「토큰이 맞지 않습니다」 |
+| 토큰 확인 | 로그인 때 `GET /v0/boards/user/letters?limit=1` — 401 = 「토큰이 맞지 않습니다」, 403 = 관리자 토큰 아님 |
 | 게시판 목록 | `GET /v0/boards` → `{boards:[{address, url}]}` (옛 서버 404/405 면 설정의 주소 목록) |
 | 목록 응답 | `{letters:[…], next_cursor, has_more}` — 커서를 따라 다음 쪽(최대 20쪽) |
 | 안 읽은 수 | 그 게시판(세션)의 `?state=unread` 개수. 폰이 읽어도 세션의 안 읽음은 줄지 않는다 |
-| 확인(ack) | 관리자 토큰 ack = 서버가 board `user` 로 기록 → 편지 `acks[]` 에 `user` 가 있으면 「확인함」 |
+| 확인(ack) | 관리자 토큰 ack = 서버가 board `user` 로 기록 → 편지 `acks[]` 에 `user` 가 있으면 「읽음」(다시 열어도 유지) |
 | 보낸이 | 설정의 「보낸이 주소」(기본 `user`, 관리자 토큰만 가능). id 의 `<from>` 은 `:`→`__` |
-| 오류 | 401 = 토큰 화면으로, 403 = 「이 토큰으로는 볼 수 없습니다」 |
+| 오류 | 401 = 토큰 화면으로, 403 = 관리자 토큰 아님 |
 
 ## 푸시 (자리만)
 SPEC 「사용자 결정 사항」대로 텔레그램/ntfy/Web Push 결정 대기. 설정 화면에 꺼진 단추, `sw.js` 에 `push`·`notificationclick` 처리기(`{title, body, url}` 가정)만 있다.

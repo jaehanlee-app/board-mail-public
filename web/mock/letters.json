@@ -13,8 +13,17 @@
   "impact": "high",
   "for_program": "teams",
   "created_at": "2026-11-04T18:12:05+09:00",
-  "acked_at": "2026-11-04T18:40:11+09:00",
-  "masked_count": 0
+  "masked_count": 0,
+  "acks": [
+   {
+    "board": "role:lead",
+    "acked_at": "2026-11-04T18:40:11+09:00"
+   },
+   {
+    "board": "user",
+    "acked_at": "2026-11-04T19:02:00+09:00"
+   }
+  ]
  },
  {
   "id": "261105-091502_role__lead_115523",
@@ -31,8 +40,8 @@
   "impact": "high",
   "for_program": "teams",
   "created_at": "2026-11-05T09:15:02+09:00",
-  "acked_at": null,
-  "masked_count": 0
+  "masked_count": 0,
+  "acks": []
  },
  {
   "id": "261105-103011_proj__server-tools_903311",
@@ -46,8 +55,13 @@
   "impact": "medium",
   "for_program": "",
   "created_at": "2026-11-05T10:30:11+09:00",
-  "acked_at": null,
-  "masked_count": 1
+  "masked_count": 1,
+  "acks": [
+   {
+    "board": "proj:client-tools",
+    "acked_at": "2026-11-05T10:31:40+09:00"
+   }
+  ]
  },
  {
   "id": "261105-110000_role__coordinator_000001",
@@ -61,8 +75,8 @@
   "impact": "low",
   "for_program": "",
   "created_at": "2026-11-05T11:00:00+09:00",
-  "acked_at": null,
-  "masked_count": 0
+  "masked_count": 0,
+  "acks": []
  },
  {
   "id": "261105-113045_proj__client-tools_220871",
@@ -78,8 +92,8 @@
   "impact": "medium",
   "for_program": "teams",
   "created_at": "2026-11-05T11:30:45+09:00",
-  "acked_at": null,
-  "masked_count": 0
+  "masked_count": 0,
+  "acks": []
  },
  {
   "id": "261105-120512_proj__e2e_551200",
@@ -95,8 +109,8 @@
   "impact": "medium",
   "for_program": "teams",
   "created_at": "2026-11-05T12:05:12+09:00",
-  "acked_at": null,
-  "masked_count": 0
+  "masked_count": 0,
+  "acks": []
  },
  {
   "id": "261105-121500_role__lead_771234",
@@ -110,7 +124,22 @@
   "impact": "high",
   "for_program": "teams",
   "created_at": "2026-11-05T12:15:00+09:00",
-  "acked_at": null,
+  "masked_count": 0,
+  "acks": []
+ },
+ {
+  "id": "261105-122030_role__coordinator_310001",
+  "from": "role:coordinator",
+  "to": [
+   "user"
+  ],
+  "cc": [],
+  "subject": "사용자께 — 호스트 결정 부탁드립니다",
+  "body_md": "# 결정 요청\n\n세 가지를 정해 주세요.\n\n1. 호스트: **dev1** / NAS\n2. 푸시: 텔레그램 / `ntfy`\n3. 폰 Tailscale 가입\n\n```text\n권고: dev1 · ntfy · 가입\n```\n",
+  "impact": "high",
+  "for_program": "teams",
+  "created_at": "2026-11-05T12:20:30+09:00",
+  "acks": [],
   "masked_count": 0
  }
 ]

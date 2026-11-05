@@ -21,6 +21,7 @@ const step = (s) => steps.push(s);
     const err = await page.textContent('#err');
     if (!/토큰이 맞지 않습니다/.test(err)) throw new Error('틀린 토큰 문구: ' + err);
     step('wrong-token');
+    apiErrors.length = 0;          // 틀린 토큰의 401 은 기대한 것 — 여기부터는 오류 응답 0
 
     // 2) 관리자 토큰 → 게시판 목록(GET /v0/boards)
     await page.fill('input[name=token]', token);
@@ -50,7 +51,8 @@ const step = (s) => steps.push(s);
     await page.reload();
     await page.waitForSelector('#ack');
     const label = await page.textContent('#ack');
-    if (!label.includes('확인함')) throw new Error('새로 열면 확인 상태가 사라짐: ' + label);
+    const disabled = await page.$eval('#ack', (b) => b.disabled);
+    if (!/확인함|읽음/.test(label) || !disabled) throw new Error('새로 열면 확인 상태가 사라짐: ' + label);
     step('ack-persist');
 
     // 6) 새 편지 쓰기 → POST /v0/letters (from user)
@@ -67,7 +69,7 @@ const step = (s) => steps.push(s);
     if (resp.status() !== 201) throw new Error('보내기 ' + resp.status() + ' ' + JSON.stringify(j));
     sentId = j.id;
     step('compose');
-    const bad = apiErrors.filter((e) => !e.includes('/v0/boards') || !e.startsWith('401'));
+    const bad = apiErrors;
     if (bad.length) throw new Error('API 오류 응답: ' + bad.join(', '));
     console.log(JSON.stringify({ ok: true, steps, sent_id: sentId }));
   } catch (e) {
