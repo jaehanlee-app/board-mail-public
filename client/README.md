@@ -1,6 +1,6 @@
 # client/ — WP2 감시·재장전·편지함 (세션 B)
 
-API 계약 `API.md` v0 기준. Python 3.8+ 표준 라이브러리만. macOS·Windows 공용.
+API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리만. macOS·Windows 공용.
 
 | 파일 | 하는 일 | 현행 대응 |
 |---|---|---|
@@ -12,7 +12,7 @@ API 계약 `API.md` v0 기준. Python 3.8+ 표준 라이브러리만. macOS·Win
 ## 설정
 
 ```
-~/.config/board-mail/server            # http://dev1:8765  (또는 $BOARD_URL)
+~/.config/board-mail/server            # http://dev1:8787  (또는 $BOARD_URL)
 ~/.config/board-mail/token             # 이 기기 기본 토큰 (또는 $BOARD_TOKEN)
 ~/.config/board-mail/tokens/role__coordinator # 주소별 토큰 — 한 기기에 세션 여럿일 때
 ~/.config/board-mail/state/role__coordinator.json   # 감시 커서·알린 id (자동)
@@ -29,7 +29,7 @@ API 계약 `API.md` v0 기준. Python 3.8+ 표준 라이브러리만. macOS·Win
 2. 새 편지가 오면 감시가 요약을 찍고 끝난다 → 세션이 깬다. 출력 예:
    ```
    📬 role:coordinator 앞 새 편지 1통 (게시판)
-      🔴 high   role:lead          게시판 자리 승인  [261105-121500_role:lead_123456]
+      🔴 high   role:lead          게시판 자리 승인  [261105-121500_role__lead_123456]
       → 읽기·확인: python3 …/board_inbox.py role:coordinator
    ↻ 처리 뒤 재장전하라 (run_in_background):
        python3 …/board_watch.py role:coordinator --inbox-py …
@@ -76,12 +76,14 @@ python3 -m unittest discover -s client/tests -v
 ```
 `tests/fake_server.py`가 API v0을 메모리로 흉내 낸다(커서=순번, 쪽당 2통으로 쪽 나눔 시험). 깨움·재장전 중복 없음·첫 실행 회수·baseline·내 방송 무시·인증 거절·일시 500·볼트 폴백·서버 복구 복귀·실제 프로세스 종료를 본다.
 
-## 서버(세션 A)에 기대는 가정 — 다르면 알려 달라
-- 목록 응답은 `{"letters": [...], "next_cursor": "..."}` (`items`·맨 배열도 받아 준다).
-- `since=<cursor>`는 그 커서 **이후** 편지, 빈 쪽이면 목록 끝.
-- 편지 객체 필드: `id, from, to, cc, subject, body_md, impact, for_program, created_at`.
-- 같은 id 재전송은 200(+`duplicate`) 또는 409.
-- 5xx·접속 실패 = 불통(폴백), 4xx = 설정 문제.
+## 서버와의 계약 (API.md v1 — `tests/contract/` 가 실제 서버로 확인)
+- 목록 응답 `{"letters": [...], "next_cursor": "...", "has_more": bool}` — `has_more:false` 면 쪽 넘김을 멈춘다(`items`·맨 배열도 받아 준다).
+- `since=<cursor>`는 그 커서 **이후** 편지, 빈 쪽이면 `next_cursor` = `since`.
+- 같은 id 재전송은 200 + `duplicate:true` (409 = 같은 id·다른 from, 이것도 「이미 있음」).
+- id 의 `<from>` 은 `:`→`__` (`261105-121500_role__coordinator_123456`). 옛 `:` id 는 보낼 때 고쳐 파일에도 적는다.
+- 401(토큰 틀림)·403(남의 게시판) = 코드 2, 폴백 안 함. 5xx·접속 실패 = 불통(폴백).
+- **장기 폴링**: `board_watch` 는 `wait=25`(`--wait`, 0=끔)로 묻는다. 서버가 붙들고 있다가 새 편지가 오면 바로 답하므로 깨움 지연이 거의 0 이다. 서버가 `wait` 를 무시하면 `--interval` 간격 폴링으로 돌아간다. `--baseline` 의 첫 폴링은 장기 폴링하지 않는다.
+- 기본 서버 `http://127.0.0.1:8787`.
 
 ## 아직 안 한 것
 - 같은 기기 초인종(`확인하라 — <파일명>`) 호환: 볼트 폴백 경로는 inbox.py를 그대로 쓰므로 영향 없음. 게시판 경로 연동은 P1 시험 뒤.

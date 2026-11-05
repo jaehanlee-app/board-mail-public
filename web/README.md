@@ -28,15 +28,16 @@
 - 오프라인에서 보낸 편지·ack 는 「보낼 편지함」에 두었다가 연결되면 보낸다. 편지 id 는 폰이 미리 만들어(`YYMMDD-HHMMSS_<from>_<6자리>`, 서울 시각) 재전송해도 서버가 중복 무시(API.md 멱등).
 - API 응답은 Cache Storage 에 넣지 않는다(토큰 붙은 응답을 SW 캐시에 남기지 않으려고).
 
-## API v0 에 대해 가정한 것 (세션 A 확인 필요)
-| 항목 | 가정 | 없을 때 |
-|---|---|---|
-| 게시판 목록 | `GET /v0/boards` → `[주소…]` 또는 `{boards:[{address, unread?}]}` | 404/405 이면 **설정의 주소 목록** 사용(기본: role:coordinator, role:lead, proj:server-tools, proj:client-tools) |
-| 목록 응답 | `{letters:[…], next_cursor}` (배열만 와도 됨) | 커서가 바뀌고 새 글이 있으면 다음 쪽(최대 20쪽) |
-| 안 읽은 수 | `?state=unread` 결과 개수 | — |
-| 편지 필드 | `id, from, to[], cc[], subject, body_md, impact, for_program, created_at, acked_at?, masked_count?` | `to`/`cc` 가 문자열이어도 쪼갬. `created_at` 없으면 id 에서 시각 |
-| 오류 | 401/403 = 토큰 틀림 → 토큰 화면 | — |
-| 보낸이 | 설정의 「보낸이 주소」(기본 `user`) | id 의 `<from>` 은 `:`→`__` |
+## API 계약 (API.md v1 — `tests/contract/test_web.py` 가 실제 서버·브라우저로 확인)
+| 항목 | 계약 |
+|---|---|
+| 토큰 확인 | 로그인 때 `GET /v0/boards` — 401 이면 「토큰이 맞지 않습니다」 |
+| 게시판 목록 | `GET /v0/boards` → `{boards:[{address, url}]}` (옛 서버 404/405 면 설정의 주소 목록) |
+| 목록 응답 | `{letters:[…], next_cursor, has_more}` — 커서를 따라 다음 쪽(최대 20쪽) |
+| 안 읽은 수 | 그 게시판(세션)의 `?state=unread` 개수. 폰이 읽어도 세션의 안 읽음은 줄지 않는다 |
+| 확인(ack) | 관리자 토큰 ack = 서버가 board `user` 로 기록 → 편지 `acks[]` 에 `user` 가 있으면 「확인함」 |
+| 보낸이 | 설정의 「보낸이 주소」(기본 `user`, 관리자 토큰만 가능). id 의 `<from>` 은 `:`→`__` |
+| 오류 | 401 = 토큰 화면으로, 403 = 「이 토큰으로는 볼 수 없습니다」 |
 
 ## 푸시 (자리만)
 SPEC 「사용자 결정 사항」대로 텔레그램/ntfy/Web Push 결정 대기. 설정 화면에 꺼진 단추, `sw.js` 에 `push`·`notificationclick` 처리기(`{title, body, url}` 가정)만 있다.

@@ -77,10 +77,10 @@ class Watch:
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         })
 
-    def poll(self):
+    def poll(self, wait=None):
         """서버 한 번 → 새 편지 목록. Unreachable/ApiError 는 위로."""
         letters, nxt = self.c.all_letters(self.a.addr, since=self.cursor, state="unread",
-                                          wait=self.a.wait)
+                                          wait=self.a.wait if wait is None else wait)
         seen = set(self.seen)
         new, ids = [], set()
         for l in letters:
@@ -140,15 +140,27 @@ def run(a):
     need_base = w.fresh and a.baseline   # 첫 성공 폴링을 기준으로 삼는다
     log(f"👀 {a.addr} 감시 시작 — {c.server} · {a.interval:g}초 간격 · 상태 {w.path}")
 
-    last = 0.0
+    held = False             # 바로 앞 폴링을 서버가 장기 폴링으로 붙들고 있었나
     while True:
         if not first:
-            gap = a.fallback_interval if fallback is not None else a.interval
-            # 장기 폴링으로 이미 기다린 만큼은 빼고 쉰다(서버가 wait 를 무시해도 간격은 지킨다)
-            time.sleep(max(0.0, gap - (time.monotonic() - last)))
-        last = time.monotonic()
+            if fallback is not None:
+                time.sleep(a.fallback_interval)
+            elif not held:
+                # 장기 폴링을 안 쓰거나(--wait 0) 서버가 wait 를 무시한 경우에만 간격만큼 쉰다.
+                # 장기 폴링이 실제로 서버에서 기다렸다면 곧바로 다음 장기 폴링에 들어간다.
+                time.sleep(a.interval)
+            else:
+                time.sleep(0.2)
+        # 기준 잡기 폴링은 장기 폴링하지 않는다 — 기다리는 동안 온 편지가 기준에 묻혀 안 깨는 것을 막는다
+        wait = 0 if need_base else a.wait
+        t0 = time.monotonic()
+        held = False
         try:
-            new, nxt = w.poll()
+            new, nxt = w.poll(wait=wait)
+            # 빈 답이 wait 의 절반도 안 돼 왔으면 서버가 장기 폴링을 안 한 것(옛 서버) → 다음엔 간격만큼 쉰다
+            held = wait > 0 and (bool(new) or time.monotonic() - t0 >= wait * 0.5)
+            if need_base and wait == 0 and a.wait > 0:
+                held = True                               # 기준 잡은 직후엔 쉬지 않고 장기 폴링으로
         except bc.ApiError as e:
             if e.status in (401, 403):
                 why = "토큰이 틀렸거나 폐기됐다" if e.status == 401 else f"이 토큰은 {a.addr} 게시판 것이 아니다"

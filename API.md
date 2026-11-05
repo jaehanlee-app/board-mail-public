@@ -1,25 +1,48 @@
-# API 계약 v0 (시제품 — 세션 A가 구현, 바꾸면 이 파일을 고치고 PR에 적는다)
+# API 계약 v1 (P1 시제품 — 통합 담당 F 가 v0 를 서버·클라이언트·폰 웹 실제 동작에 맞춰 고정)
+
+> **경로 접두어는 `/v0/` 그대로다.** v1 은 *계약 문서* 판이다 — v0 표가 비워 둔 부분을 서버(WP1) 구현대로 확정하고,
+> 클라이언트(WP2)·폰 웹(WP3)이 그대로 따르도록 맞췄다. 기존 요청은 모두 그대로 동작한다(깨지는 변경 없음).
+> 계약 시험: `tests/contract/` (실제 서버를 띄워 `board_send`·`board_inbox`·`board_watch`·`web/` 를 돌린다).
+> 바꾸면 이 파일과 변경점 표를 고치고 PR 에 적는다.
+
+## v0 → v1 변경점
+
+| # | 항목 | v0 (처음 표) | v1 (확정) | 고친 곳 |
+|---|---|---|---|---|
+| 1 | 편지 목록 응답 | 「`next_cursor` 포함」만 | `{board, letters:[…], next_cursor:"<문자열>", has_more}`. 오래된 순, 빈 쪽이면 `next_cursor` = 받은 `since` | 클라이언트: `has_more:false` 면 쪽 넘김 멈춤 |
+| 2 | 같은 id 재전송 | 「중복으로 무시」 | 새로 저장 **201** `duplicate:false`, 같은 id 재전송 **200** `duplicate:true` + 처음 것의 `id`·`created_at`. 같은 id·다른 `from` 은 **409** `id_conflict` | 변경 없음(클라이언트·웹 둘 다 200/409 를 성공으로 처리함을 시험으로 확인) |
+| 3 | 게시판 목록 | 없음 | **`GET /v0/boards`** → `{boards:[{address, url}]}`. 관리자 = 전부, 게시판 토큰 = 자기 것 | 웹: 로그인 때 토큰 확인을 `/v0/boards` 로(이전: 설정의 첫 게시판 목록) |
+| 4 | 편지 id 안 `:` | `YYMMDD-HHMMSS_<from>_<6자리>` (`<from>` 표기 미정) | `<from>` 은 `:`→`__` (`261105-122210_role__coordinator_119658`). id 에 **`:` 금지**(400 `bad_id`) — URL 경로·볼트 파일명(Windows)에 그대로 쓴다 | 클라이언트: `role:coordinator` 꼴로 만들던 것을 `role__coordinator` 로. 옛 `:` id 가 적힌 편지 파일은 보낼 때 `__` 로 바꾸고 파일의 `id:` 줄도 고친다 |
+| 5 | 토큰 오류 | 없음 | 토큰 없음·틀림·폐기 **401** `unauthorized`, 남의 게시판·남의 `from` **403** `forbidden`. `/v0/health` 만 토큰 없이 | 클라이언트: 401/403 을 구분해 알리고 코드 2(폴백 안 함). ASCII 아닌 토큰은 죽지 않고 401 과 같이. 웹: 403 문구 |
+| 6 | 장기 폴링 | 없음(몇 초 폴링) | 목록에 **`wait=<초>`**(최대 30): 줄 편지가 없으면 그 게시판 앞 새 편지가 생길 때까지 붙들었다 답한다. 시간이 다 되면 빈 목록 | 클라이언트 `board_watch --wait`(기본 25, 0=끔). 장기 폴링 중엔 `--interval` 만큼 쉬지 않음. 서버가 `wait` 를 무시하면 간격 폴링으로. `--baseline` 첫 폴링은 장기 폴링 안 함(기다리는 사이 온 편지가 기준에 묻히던 결함) |
+| 7 | 기본 포트 | 없음 | **8787** | 클라이언트 기본값 8765 → 8787 |
+| 8 | 폰 ack | 없음 | 관리자 토큰 ack 는 `{"board": …}` 가 없으면 board **`user`** 로 기록. 세션 게시판의 안 읽음은 그대로 남는다(폰이 읽어도 세션은 깬다) | 웹: 편지 객체 `acks[]` 에 `user` 가 있으면 「확인함」 |
+| 9 | 편지 객체 | 없음 | 아래 「편지 객체」 — 목록 원소엔 `why`·`acked_at` 추가 | 변경 없음 |
+
+## 끝점 요약
 
 인증: `Authorization: Bearer <board token>` — 토큰 하나 = 게시판(주소) 하나. 관리자 토큰은 모든 게시판(폰 웹용).
 주소 예: `role:coordinator`, `proj:server-tools`. URL에서는 `:`를 `__`로.
 
 | 메서드 | 경로 | 하는 일 |
 |---|---|---|
-| POST | `/v0/letters` | 편지 올리기. 본문 JSON `{id?, from, to:[...], cc:[...], subject, body_md, impact, for_program}` → `{id, created_at}`. `id`를 주면 같은 id 재전송은 중복으로 무시(멱등). |
-| GET | `/v0/boards/<주소>/letters?since=<cursor>&state=unread` | 내 앞 편지(to·cc·방송 `all`) 목록, `next_cursor` 포함 |
+| POST | `/v0/letters` | 편지 올리기. 본문 JSON `{id?, from, to:[...], cc:[...], subject, body_md, impact, for_program, meta?}` → 201/200 `{id, created_at, masked_count, duplicate, cursor}`. 같은 id 재전송은 200 `duplicate:true`(멱등). |
+| GET | `/v0/boards` | 게시판 목록 `{boards:[{address, url}]}` |
+| GET | `/v0/boards/<주소>/letters?since=<cursor>&state=unread&limit=&wait=` | 내 앞 편지(to·cc·방송 `all`) `{board, letters, next_cursor, has_more}` |
 | POST | `/v0/letters/<id>/ack` | 수신 확인(읽음). 지연 측정 기준점 |
-| GET | `/v0/letters/<id>` | 편지 한 통 |
-| GET | `/v0/export?since=<cursor>` | 볼트 사본 내보내기용(같은 id, 마크다운+frontmatter 그대로 재구성 가능해야 함) |
-| GET | `/v0/health` | 상태 |
+| GET | `/v0/letters/<id>` | 편지 한 통 (`/md` 를 붙이면 마크다운) |
+| GET | `/v0/letters?since=&limit=` | 관리자 전체 목록 |
+| GET | `/v0/export?since=<cursor>` | 볼트 사본 내보내기용(같은 id, 마크다운+frontmatter) |
+| GET | `/v0/health` | 상태 (토큰 없이) |
 
-편지 id 형식: `YYMMDD-HHMMSS_<from>_<6자리 난수>`. 시간은 Asia/Seoul.
+편지 id 형식: `YYMMDD-HHMMSS_<from:→__>_<6자리 난수>`. 시간은 Asia/Seoul.
 비밀 마스킹: 올리기 시점에 키·토큰 패턴을 가리고 `masked_count` 기록.
 
 ---
 
-## v0 상세 (세션 A 구현 `server/` 기준 — 위 표와 어긋나지 않게 **채우기만** 했다)
+## 상세 (서버 `server/` 구현 기준 — v0 상세를 v1 로 이어받음)
 
-위 표가 계약이고, 아래는 표가 비워 둔 부분을 정한 것이다. 표에 없는 것은 **추가**(⊕)로 표시했다. 추가는 안 써도 표대로 동작한다.
+⊕ 표시는 v0 처음 표에 없던 추가 항목이다(v1 에서 계약에 들어왔다). 추가는 안 써도 처음 표대로 동작한다.
 
 ### 공통
 - 요청·응답 본문은 UTF-8 JSON. 본문 상한 1MB.
@@ -57,7 +80,7 @@
 
 ### GET /v0/boards/<주소>/letters
 - 권한: 그 주소의 게시판 토큰 또는 관리자.
-- 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `wait=<초>`(최대 30, 긴 폴링: 줄 편지가 없으면 새 편지가 생길 때까지 기다렸다 답한다. 시간이 다 되면 빈 목록).
+- 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `wait=<초>`(최대 30, 장기 폴링: 줄 편지가 없으면 이 게시판 앞 새 편지가 생길 때까지 기다렸다 답한다. 남의 게시판 편지로는 안 끝난다. 시간이 다 되면 빈 목록·`next_cursor`=`since`). 클라이언트는 요청 시간 제한을 `wait`+10초 이상으로 둔다.
 - 갈래: `to` 에 내 주소(또는 접두어 없는 내 이름) · `cc` 에 내 주소 · `to: all` 방송. **내가 보낸 방송은 내 게시판에 안 뜬다**(내가 나를 `to`/`cc` 로 넣었으면 뜬다).
 - `state=unread`: **이 게시판이** ack 하지 않은 것. ack 는 게시판마다 따로다(방송을 한 곳이 읽어도 다른 곳엔 안 읽음).
 - 응답:
