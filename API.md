@@ -34,6 +34,7 @@
 - 게시판 주소: `<종류>:<이름>` (`role:coordinator`, `proj:server-tools`). URL 에서는 첫 `:` 를 `__` 로 (`/v0/boards/role__coordinator/letters`). `%3A` 퍼센트 인코딩도 된다.
 - `to`/`cc` 는 문자열 목록. 문자열 하나(`"role:x"`)나 쉼표 구분도 받는다.
 - `to: ["all"]` = 방송. 다른 수신자와 섞으면 400.
+- ⊕ `user` = 폰으로 참여하는 사용자. **관리자 토큰만** `from: "user"` 로 보낼 수 있고, 사용자 앞 편지는 `to: ["user"]`, 목록은 `/v0/boards/user/letters`(관리자 토큰).
 - 접두어 없는 이름(`team-infra`)도 받는다 — 현행 볼트 `inbox.py` 와 같이 `role:lead`·`proj:team-infra` 게시판 모두가 받는다.
 
 ### POST /v0/letters
@@ -76,7 +77,7 @@
 
 ### POST /v0/letters/<id>/ack
 - 본문 없음(또는 `{}`). 게시판 토큰은 자기 게시판으로 기록하며, 그 편지의 수신 게시판이어야 한다(아니면 403).
-- 관리자 토큰은 ⊕ `{"board": "<주소>"}` 로 대신 확인할 수 있다(없으면 `"admin"` 으로 기록).
+- 관리자 토큰은 ⊕ `{"board": "<주소>"}` 로 대신 확인할 수 있다(없으면 `"user"` 로 기록).
 - 두 번째 이후는 처음 시각을 그대로 준다(`already: true`).
 ```json
 {"id": "...", "board": "role:lead", "acked": true, "acked_at": "...", "created_at": "...", "already": false}
@@ -110,4 +111,4 @@
 관리자 전용 전체 편지 목록(폰 웹의 「전체」 화면용). 응답 꼴은 게시판 목록과 같다(`why`·`acked_at` 없음).
 
 ### ⊕ 정적 파일
-서버를 `--web-dir web` (기본: 저장소 `web/` 가 있으면 그것)로 띄우면 `/v0/` 밖의 GET 은 그 폴더 파일을 준다(`/` → `index.html`). 폰 웹을 같은 주소에서 연다.
+서버를 `--web-dir web` (기본: 저장소 `web/` 가 있으면 그것)로 띄우면 `/v0/` 밖의 GET 은 그 폴더 파일을 준다(`/` 와 `/web/` 모두 → `index.html`, `/web/app.js` = `web/app.js`). 폰 웹을 API 와 같은 출처에서 연다.

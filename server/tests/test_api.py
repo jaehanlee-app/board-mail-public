@@ -286,6 +286,31 @@ class ApiTest(unittest.TestCase):
         st, _ = self.post(self.meta, letter("role:coordinator", ["role:lead"], id=a["id"]))
         self.assertEqual(st, 200)
 
+    def test_phone_user(self):
+        """폰 웹: 관리자 토큰으로 from=user 로 보내고, user 앞 편지를 받고, user 로 확인한다."""
+        st, b = self.post(self.admin, letter("user", ["role:coordinator"]))
+        self.assertEqual(st, 201)
+        self.assertIn(self.post(self.meta, letter("user", ["role:coordinator"]))[0], (400, 403))
+        _, r = self.post(self.meta, letter("role:coordinator", ["user"]))
+        _, ub = self.inbox(self.admin, "user")
+        self.assertEqual([x["id"] for x in ub["letters"]], [r["id"]])
+        st, ak = self.s.req("POST", "/v0/letters/%s/ack" % r["id"], self.admin)
+        self.assertEqual(ak["board"], "user")
+
+    def test_static_web(self):
+        import pathlib, tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        pathlib.Path(d.name, "index.html").write_text("<h1>폰</h1>", encoding="utf-8")
+        pathlib.Path(d.name, "app.js").write_text("1", encoding="utf-8")
+        self.s.srv.web_dir = pathlib.Path(d.name).resolve()
+        for path in ("/", "/web/", "/index.html"):
+            st, body = self.s.req("GET", path, raw=True)
+            self.assertEqual((st, body), (200, "<h1>폰</h1>"), path)
+        self.assertEqual(self.s.req("GET", "/web/app.js", raw=True), (200, "1"))
+        self.assertEqual(self.s.req("GET", "/../../etc/passwd", raw=True)[0], 404)
+        self.assertEqual(self.s.req("GET", "/web/%2e%2e/%2e%2e/etc/passwd", raw=True)[0], 404)
+
     def test_unknown_route(self):
         self.assertEqual(self.s.req("GET", "/v0/nothing", self.admin)[0], 404)
         self.assertEqual(self.s.req("GET", "/", self.admin, raw=True)[0], 404)

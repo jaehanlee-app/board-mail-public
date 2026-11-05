@@ -170,7 +170,10 @@ class Handler(BaseHTTPRequestHandler):
         root = self.server.web_dir
         if not root:
             return False
-        rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
+        rel = urllib.parse.unquote(path).lstrip("/")
+        if rel == "web" or rel.startswith("web/"):     # 폰 웹은 /web/ 아래로도 연다
+            rel = rel[4:]
+        rel = rel or "index.html"
         target = (root / rel).resolve()
         if root not in target.parents and target != root:
             return False
@@ -178,6 +181,12 @@ class Handler(BaseHTTPRequestHandler):
             target = target / "index.html"
         if not target.is_file():
             return False
+        if path.rstrip("/") == "/web" and not path.endswith("/"):
+            self.send_response(301)                   # 상대 경로(app.js 등)가 맞게 풀리도록
+            self.send_header("Location", "/web/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
         data = target.read_bytes()
         ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
@@ -281,8 +290,8 @@ class Handler(BaseHTTPRequestHandler):
         p = self.principal()
         body = self._body if isinstance(self._body, dict) else {}
         if p["admin"]:
-            board = body.get("board") or "admin"
-            if board != "admin":
+            board = body.get("board") or store_mod.USER
+            if board != store_mod.USER:
                 store_mod._check_addr(board, "board", allow_stem=False)
         else:
             board = p["address"]

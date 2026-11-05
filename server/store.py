@@ -23,6 +23,7 @@ DEFAULT_DB = pathlib.Path(__file__).resolve().parent / "data" / "board-mail.sqli
 ADDR_RE = re.compile(r"^[a-z][a-z0-9_\-]*:[A-Za-z0-9_.@\-]+$")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}$")
 BROADCAST = "all"
+USER = "user"          # 폰으로 참여하는 사용자 — 관리자 토큰만 이 이름을 쓴다
 IMPACTS = ("low", "medium", "high")
 
 SCHEMA = """
@@ -285,7 +286,8 @@ class Store:
         from_addr = data.get("from") or (principal.get("address") if principal else None)
         if not isinstance(from_addr, str) or not from_addr:
             raise StoreError(400, "bad_request", "from 이 필요하다")
-        _check_addr(from_addr, "from", allow_stem=False)
+        if not (principal["admin"] and from_addr == USER):
+            _check_addr(from_addr, "from", allow_stem=False)
         if not principal["admin"] and principal["address"] != from_addr:
             raise StoreError(403, "forbidden", "이 토큰은 %s 이름으로만 보낼 수 있다"
                              % principal["address"])
