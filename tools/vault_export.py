@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""게시판 편지 → 볼트 형식 .md 내보내기 (WP4 사본, 세션 H).
+
+쓰는 법 (관리자 토큰):
+    python3 tools/vault_export.py OUT_DIR                     # 전부
+    python3 tools/vault_export.py OUT_DIR --state export.json # 지난번 커서부터(증분) — 주기 실행용
+    python3 tools/vault_export.py VAULT_DIR --check           # 쓰지 않고 대조만(없음·다름 목록)
+    python3 tools/vault_export.py OUT_DIR --overwrite         # 내용이 다른 기존 파일도 바꿔 씀
+
+형식
+- `tools/vault_import.py` 로 가져온 편지: 원본 파일 이름·바이트 그대로(`meta.vault_fmt` 사용).
+- 게시판에서 처음 쓴 편지: `<id>.md`, 서버 `letterfmt.to_markdown` 그대로
+  (frontmatter 순서 type, domain, from, to, cc, for_program, created, updated, status, needs_review,
+  impact, 나머지 meta, 맨 끝 id).
+
+기존 파일
+- 같은 내용 → 그대로(같음), 없음 → 씀(새로), 다름 → 기본은 건드리지 않고 「다름」으로 보고
+  (볼트 쪽에서 처리 기록을 덧붙였을 수 있다 — 볼트가 정본). `--overwrite` 면 바꿔 쓴다.
+
+종료 코드: 0 = 다름·오류 없음 · 1 = 다름 또는 오류 있음 · 2 = 설정 오류
+"""
+import argparse
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+
+import boardhttp  # noqa: E402
+import vaultfmt  # noqa: E402
+
+
+def write_atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".md")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def safe_rel(rel):
+    p = pathlib.PurePosixPath(rel)
+    if p.is_absolute() or ".." in p.parts or not p.parts:
+        raise ValueError("파일 경로가 이상하다: %r" % rel)
+    return pathlib.Path(*p.parts)
+
+
+def export(cli, out, since="0", check=False, overwrite=False):
+    counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0}
+    rows = []
+    cursor = since
+    for lt, cur in cli.paged("/v0/letters", since):
+        cursor = str(lt.get("cursor") or lt.get("seq") or cur)
+        try:
+            rel, text = vaultfmt.render_letter(lt)
+            path = out / safe_rel(rel)
+        except Exception as e:  # noqa: BLE001
+            counts["error"] += 1
+            rows.append({"id": lt.get("id"), "result": "error", "error": str(e)})
+            continue
+        if path.exists():
+            with open(path, encoding="utf-8", newline="") as f:
+                old = f.read()
+            if old == text:
+                res = "same"
+            elif check or not overwrite:
+                res = "different"
+            else:
+                write_atomic(path, text)
+                res = "overwritten"
+        elif check:
+            res = "missing"
+        else:
+            write_atomic(path, text)
+            res = "new"
+        counts[res] += 1
+        rows.append({"id": lt["id"], "file": rel, "result": res})
+    cursor = getattr(cli, "last_cursor", cursor) or cursor
+    return counts, rows, cursor
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="게시판 → 볼트 형식 .md 내보내기")
+    ap.add_argument("out")
+    ap.add_argument("--server")
+    ap.add_argument("--token")
+    ap.add_argument("--since", default="0", help="이 커서 뒤부터 (기본 처음부터)")
+    ap.add_argument("--state", help="커서 상태 파일 — 있으면 그 커서부터, 끝나면 갱신")
+    ap.add_argument("--check", action="store_true", help="쓰지 않고 대조만")
+    ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--report", help="결과 JSON 파일")
+    ap.add_argument("--quiet", action="store_true")
+    a = ap.parse_args(argv)
+
+    token = boardhttp.resolve_token(a.token)
+    if not token:
+        print("관리자 토큰이 없다 (--token 또는 BOARD_MAIL_ADMIN_TOKEN)", file=sys.stderr)
+        return 2
+    cli = boardhttp.Client(boardhttp.resolve_url(a.server), token)
+    out = pathlib.Path(a.out)
+    if not a.check:
+        out.mkdir(parents=True, exist_ok=True)
+    since = a.since
+    state = pathlib.Path(a.state) if a.state else None
+    if state and state.is_file():
+        since = json.loads(state.read_text(encoding="utf-8")).get("cursor", since)
+    try:
+        counts, rows, cursor = export(cli, out, since, a.check, a.overwrite)
+    except boardhttp.HttpError as e:
+        print("서버 거절: %s" % e, file=sys.stderr)
+        return 2
+    except OSError as e:
+        print("서버 불통: %s" % e, file=sys.stderr)
+        return 1
+    if state and not a.check:
+        tmp = state.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"cursor": cursor}), encoding="utf-8")
+        os.replace(tmp, state)
+    if not a.quiet:
+        print("📤 %s — 새로 %d · 같음 %d · 다름 %d · 바꿔 씀 %d · 없음 %d · 오류 %d  (커서 %s → %s)"
+              % (out, counts["new"], counts["same"], counts["different"], counts["overwritten"],
+                 counts["missing"], counts["error"], since, cursor))
+        for r in rows:
+            if r["result"] in ("different", "missing", "error"):
+                print("   %s %s %s" % ({"different": "≠", "missing": "∅", "error": "❌"}[r["result"]],
+                                       r.get("file", r.get("id")), r.get("error", "")))
+    if a.report:
+        pathlib.Path(a.report).write_text(json.dumps({"counts": counts, "cursor": cursor, "rows": rows},
+                                                     ensure_ascii=False, indent=1), encoding="utf-8")
+    return 1 if (counts["different"] or counts["error"] or counts["missing"]) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
