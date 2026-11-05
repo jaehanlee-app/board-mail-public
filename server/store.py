@@ -453,24 +453,30 @@ class Store:
         reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
         reader = reader or board
         stem = addr_stem(board)
+        # 부하 시험(tests/load cold): 옛 판은 letters 를 seq 순으로 **전부** 훑으며 편지마다 recipients 를
+        # 찾아봤다 — 편지 10만 통이면 since=0 한 쪽에 수백 ms. 이제 recipients(address, letter_seq)
+        # 색인에서 내 앞 seq 만 뽑아 쪽 크기만큼 자른 뒤 그 편지만 읽는다.
         sql = """
-        SELECT l.* FROM letters l
-        WHERE l.seq > ?
-          AND (
-            EXISTS (SELECT 1 FROM recipients r WHERE r.letter_seq = l.seq
-                    AND r.address IN (?, ?))
-            OR (l.from_addr != ? AND EXISTS (SELECT 1 FROM recipients r
-                    WHERE r.letter_seq = l.seq AND r.kind = 'to' AND r.address = 'all'))
-          )
+        SELECT c.seq FROM (
+            SELECT r.letter_seq AS seq FROM recipients r
+             WHERE r.address IN (?, ?) AND r.letter_seq > ?
+            UNION
+            SELECT r.letter_seq FROM recipients r JOIN letters x ON x.seq = r.letter_seq
+             WHERE r.address = 'all' AND r.kind = 'to' AND r.letter_seq > ? AND x.from_addr != ?
+        ) c
         """
-        args = [since, board, stem, board]
+        args = [board, stem, since, since, board]
         if unread:
-            sql += " AND NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = l.seq" \
+            sql += " WHERE NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = c.seq" \
                    " AND a.address = ?)"
             args.append(reader)
-        sql += " ORDER BY l.seq LIMIT ?"
+        sql += " ORDER BY c.seq LIMIT ?"
         args.append(limit)
-        rows = self.conn.execute(sql, args).fetchall()
+        seqs = [r[0] for r in self.conn.execute(sql, args)]
+        if not seqs:
+            return []
+        rows = self.conn.execute("SELECT * FROM letters WHERE seq IN (%s) ORDER BY seq"
+                                 % ",".join("?" * len(seqs)), seqs).fetchall()
         return self._rows_to_letters(rows, board=board, reader=reader)
 
     def all_letters(self, since=0, limit=100):
