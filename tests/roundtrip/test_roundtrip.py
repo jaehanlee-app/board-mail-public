@@ -147,7 +147,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(text, secret.replace("bmt_" + "A" * 30, "[MASKED]"))
 
     def test_5_ack_closed_only_new(self):
-        """--ack closed: 새로 들어간 닫힌 편지만 받는 게시판에서 읽음, 열린 편지는 안 읽음으로 남는다."""
+        """--ack closed: 닫힌 편지는 받는 게시판 전부에서 읽음(나중 게시판·뒤늦게 닫은 것 포함), 열린 편지는 안 읽음으로."""
         d = pathlib.Path(self.tmp.name) / "ack"
         d.mkdir()
         src = (ROOT / "reference" / "sample_letter.md").read_text(encoding="utf-8")
@@ -168,6 +168,23 @@ class RoundTrip(unittest.TestCase):
         st, page = self.srv.req("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
                                 token=self.admin)
         self.assertIn("open-one", {x["id"] for x in page["letters"]})
+        # 그때 없던 게시판: 닫힌 방송을 가져온 뒤 생긴 게시판에서도 다시 돌리면 읽음이 된다
+        (d / "closed-bcast.md").write_text(src.replace("to: role:lead", "to: all"), encoding="utf-8")
+        self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.srv.store.issue_token("role:late-hire")
+        st, page = self.srv.req("GET", "/v0/boards/role__late-hire/letters?state=unread&limit=500", token=self.admin)
+        self.assertIn("closed-bcast", {x["id"] for x in page["letters"]})
+        rc, rep, out = self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        self.assertEqual(rep["counts"]["new"], 0)
+        self.assertGreaterEqual(rep["counts"]["acked"], 1, out)
+        st, page = self.srv.req("GET", "/v0/boards/role__late-hire/letters?state=unread&limit=500", token=self.admin)
+        self.assertNotIn("closed-bcast", {x["id"] for x in page["letters"]})
+        # 볼트에서 뒤늦게 닫은 편지도 다음 실행에 읽음으로
+        (d / "open-one.md").write_text(src, encoding="utf-8")                    # status: done 으로 바뀜
+        self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
+        st, page = self.srv.req("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
+                                token=self.admin)
+        self.assertNotIn("open-one", {x["id"] for x in page["letters"]})
 
     def test_6_state_skips_unchanged(self):
         d = pathlib.Path(self.tmp.name) / "st"

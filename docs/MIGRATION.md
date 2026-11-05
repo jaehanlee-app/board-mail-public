@@ -17,7 +17,7 @@
 1. **편지 정본은 볼트.** 게시판 편지는 `tools/vault_export.py` 로 같은 id 의 `.md` 가 볼트에 남는다. 볼트 쪽에서 처리 기록(`## ✅ 처리`, `## 👁 확인`)을 덧붙인 파일은 내보내기가 덮지 않는다(「다름」으로 보고).
 2. **공통 id.** 볼트 편지 id = frontmatter `id:` 또는 파일 이름(확장자 뺀 것). 게시판 출신 = `YYMMDD-HHMMSS_<from>_<6자리>`(`<id>.md`). 같은 id 는 서버가 한 번만 받는다 → 가져오기·내보내기·재전송을 몇 번 해도 중복이 없다. 볼트→게시판→볼트, 게시판→볼트→게시판 둘 다 돌지 않는다(시험 `tests/roundtrip/`).
 3. **한 세션 = 한 감시.** 게시판 감시(`client/board_watch.py`)를 거는 세션은 `inbox_watch.py` 를 같이 걸지 않는다(이중 깨움). 서버 불통 때 볼트 폴백은 `board_watch.py` 가 스스로 한다.
-4. **ack 는 게시판마다.** 「읽음」은 수신 게시판 단위다. 볼트의 `status: done` 은 게시판에 자동 반영되지 않는다 — 가져오기 `--ack closed` 로 맞춘다.
+4. **ack 는 게시판마다.** 「읽음」은 수신 게시판 단위다. 볼트의 `status: done` 은 게시판에 자동 반영되지 않는다 — 가져오기 `--ack closed` 로 맞춘다(닫힌 편지는 이미 있던 것도, 나중에 생긴 게시판에서도 읽음이 된다). **새 게시판(토큰)을 발급한 뒤에는 `--state` 없이 `vault_import.py <handoffs> --recursive --ack closed` 를 한 번** — 다리의 `--state` 는 바뀐 파일만 읽어서, 예전 닫힌 방송이 새 게시판에서 안 읽음으로 남는다(리허설에서 찾음).
 
 역할: **H** 이전·운영(이 문서·`tools/`·`deploy/`), **A** 서버(`server/`), **B** 클라이언트(`client/`), **C** 폰 웹(`web/`), **D** 공통 측정(`tests/e2e/`), **resource@<기기>** 기기별 설치, **role:lead** 단계 판정 제안, **사용자** 결정·승인, **role:coordinator** 정책(WP8) 반영.
 
@@ -223,7 +223,7 @@ python3 tools/assign_boards.py issue roster.csv --stage P3 --out ~/board-mail-to
 ### 6.4 바뀔 때
 | 일 | 절차 |
 |---|---|
-| 새 직원 | 명단에 한 줄 → `issue` (그 주소만 새로) → 기기에 토큰 |
+| 새 직원 | 명단에 한 줄 → `provision.py run`(그 주소만 새로) → 기기에 토큰 → `vault_import.py <handoffs> --recursive --ack closed`(`--state` 없이) 한 번 — 예전 닫힌 방송으로 첫 감시가 깨지 않게 |
 | 기기 이동 | 명단 `device` 고침 → 옛 기기의 토큰 파일을 새 기기로 옮김(토큰은 주소에 묶이지 기기에 묶이지 않는다) |
 | 토큰 교체·분실 | `issue --reissue --only-device <기기>` 또는 `python3 -m server.admin issue <주소>` → 기기 설정 → `python3 -m server.admin list` 에서 옛 id `revoke` |
 | 퇴사·자리 없앰 | 명단에서 지움 → 그 주소 토큰 `revoke`. 게시판의 옛 편지는 남는다(정본은 볼트) |
