@@ -124,7 +124,19 @@ class ApiTest(unittest.TestCase):
 
     def test_bad_id_rejected(self):
         self.assertEqual(self.post(self.meta, letter("role:coordinator", ["all"], id="a/b"))[0], 400)
-        self.assertEqual(self.post(self.meta, letter("role:coordinator", ["all"], id="a:b"))[0], 400)
+        self.assertEqual(self.post(self.meta, letter("role:coordinator", ["all"], id="a b"))[0], 400)
+
+    def test_client_style_id_with_colon(self):
+        """세션 B 클라이언트는 `<from>` 을 `role:coordinator` 그대로 쓴다 — 받아 준다."""
+        lid = "261105-123321_role:coordinator_714346"
+        st, b = self.post(self.meta, letter("role:coordinator", ["role:lead"], id=lid))
+        self.assertEqual((st, b["id"]), (201, lid))
+        self.assertEqual(self.s.req("GET", "/v0/letters/" + lid, self.infra)[0], 200)
+        self.assertEqual(self.s.req("GET", "/v0/letters/261105-123321_role%3Ameta_714346",
+                                    self.infra)[0], 200)
+        self.assertEqual(self.s.req("POST", "/v0/letters/%s/ack" % lid, self.infra)[0], 200)
+        _, ex = self.s.req("GET", "/v0/export", self.admin)
+        self.assertEqual(ex["letters"][0]["filename"], "261105-123321_role__coordinator_714346.md")
 
     # --- 수신 갈래 -----------------------------------------------------------
     def test_to_cc_all(self):
@@ -296,6 +308,18 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([x["id"] for x in ub["letters"]], [r["id"]])
         st, ak = self.s.req("POST", "/v0/letters/%s/ack" % r["id"], self.admin)
         self.assertEqual(ak["board"], "user")
+
+    def test_reader_param_for_phone(self):
+        """폰은 관리자 토큰으로 ack(=user) 하고, reader=user 로 자기 기준 안 읽음을 본다."""
+        _, a = self.post(self.meta, letter("role:coordinator", ["role:lead"]))
+        self.s.req("POST", "/v0/letters/%s/ack" % a["id"], self.admin)
+        _, ur = self.inbox(self.admin, "role:lead", "?state=unread")
+        self.assertEqual(len(ur["letters"]), 1)                 # 직원은 아직 안 읽음
+        _, ur = self.inbox(self.admin, "role:lead", "?state=unread&reader=user")
+        self.assertEqual(ur["letters"], [])
+        _, al = self.inbox(self.admin, "role:lead", "?reader=user")
+        self.assertIsNotNone(al["letters"][0]["acked_at"])
+        self.assertEqual(self.inbox(self.infra, "role:lead", "?reader=user")[0], 403)
 
     def test_static_web(self):
         import pathlib, tempfile

@@ -21,7 +21,7 @@ KST = datetime.timezone(datetime.timedelta(hours=9), "Asia/Seoul")  # 한국은 
 DEFAULT_DB = pathlib.Path(__file__).resolve().parent / "data" / "board-mail.sqlite3"
 
 ADDR_RE = re.compile(r"^[a-z][a-z0-9_\-]*:[A-Za-z0-9_.@\-]+$")
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,199}$")
 BROADCAST = "all"
 USER = "user"          # 폰으로 참여하는 사용자 — 관리자 토큰만 이 이름을 쓴다
 IMPACTS = ("low", "medium", "high")
@@ -323,7 +323,7 @@ class Store:
         lid = data.get("id")
         if lid is not None:
             if not isinstance(lid, str) or not ID_RE.match(lid):
-                raise StoreError(400, "bad_id", "id 형식이 잘못됐다(영숫자·_.- , 200자 이하)")
+                raise StoreError(400, "bad_id", "id 형식이 잘못됐다(영숫자·_.:@- , 200자 이하)")
             existing = self._summary_by_id(lid)
             if existing is not None:
                 if existing["from"] != from_addr:
@@ -402,7 +402,7 @@ class Store:
             out[r["letter_seq"]].append({"board": r["address"], "acked_at": r["acked_at"]})
         return out
 
-    def _rows_to_letters(self, rows, board=None):
+    def _rows_to_letters(self, rows, board=None, reader=None):
         seqs = [r["seq"] for r in rows]
         rc = self._recipients(seqs)
         ak = self._acks(seqs)
@@ -426,7 +426,7 @@ class Store:
             }
             if board is not None:
                 d["why"] = why_mine(d, board)
-                mine_ack = [a for a in d["acks"] if a["board"] == board]
+                mine_ack = [a for a in d["acks"] if a["board"] == (reader or board)]
                 d["acked_at"] = mine_ack[0]["acked_at"] if mine_ack else None
             out.append(d)
         return out
@@ -437,8 +437,11 @@ class Store:
             return None
         return self._rows_to_letters([r])[0]
 
-    def board_letters(self, board, since=0, unread=False, limit=100):
-        """board 앞 편지(to·cc·방송 all). 자기가 보낸 방송·cc 는 뺀다(inbox.py 규칙)."""
+    def board_letters(self, board, since=0, unread=False, limit=100, reader=None):
+        """board 앞 편지(to·cc·방송 all). 자기가 보낸 방송·cc 는 뺀다(inbox.py 규칙).
+
+        reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
+        reader = reader or board
         stem = addr_stem(board)
         sql = """
         SELECT l.* FROM letters l
@@ -454,11 +457,11 @@ class Store:
         if unread:
             sql += " AND NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = l.seq" \
                    " AND a.address = ?)"
-            args.append(board)
+            args.append(reader)
         sql += " ORDER BY l.seq LIMIT ?"
         args.append(limit)
         rows = self.conn.execute(sql, args).fetchall()
-        return self._rows_to_letters(rows, board=board)
+        return self._rows_to_letters(rows, board=board, reader=reader)
 
     def all_letters(self, since=0, limit=100):
         rows = self.conn.execute("SELECT * FROM letters WHERE seq > ? ORDER BY seq LIMIT ?",

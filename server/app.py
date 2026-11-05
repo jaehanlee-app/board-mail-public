@@ -237,15 +237,18 @@ class Handler(BaseHTTPRequestHandler):
         if state not in ("all", "unread"):
             raise StoreError(400, "bad_request", "state 는 all 또는 unread")
         limit = self._limit(q)
+        reader = q.get("reader") or None
+        if reader and not p["admin"] and reader != board:
+            raise StoreError(403, "forbidden", "reader 는 관리자만 바꾼다")
         wait = min(float(_int(q.get("wait"), 0, "wait")), MAX_WAIT)
-        letters = self.store.board_letters(board, since, state == "unread", limit)
+        letters = self.store.board_letters(board, since, state == "unread", limit, reader)
         deadline = time.monotonic() + wait
         seen = max(since, self.store.max_seq())
         while not letters and time.monotonic() < deadline:
             if not self.store.wait_for_new(seen, deadline - time.monotonic()):
                 break
             seen = self.store.max_seq()
-            letters = self.store.board_letters(board, since, state == "unread", limit)
+            letters = self.store.board_letters(board, since, state == "unread", limit, reader)
         next_cursor = letters[-1]["seq"] if letters else since
         self.send_json(200, {"board": board, "letters": letters,
                              "next_cursor": str(next_cursor),
