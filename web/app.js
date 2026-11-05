@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 'wp3-0.2';
+  var VERSION = 'wp3-0.3';
   var ME = 'user';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
@@ -92,6 +92,7 @@
     l.subject = l.subject || l.title || '(제목 없음)';
     l.body_md = l.body_md != null ? l.body_md : (l.body || '');
     l.acks = Array.isArray(l.acks) ? l.acks : [];
+    l.status = String(l.status || (l.meta && l.meta.status) || '');
     return l;
   }
   function seoulParts(d) {
@@ -160,33 +161,44 @@
   function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0; }
 
   var REQ_TIMEOUT = 20000;
+  var boardsReaderOk = false; // health.contract 가 v1 이면 /v0/boards?reader=user 의 unread 를 믿는다
   var unverifiedToken = false; // 서버에 닿지 않아 확인 못 한 토큰 — 저장하지 않고 메모리에서만 쓴다
   // ───────── 실제 API ─────────
   var real = {
     req: function (method, path, body, over) {
-      var base = ((over ? over.base : settings.base) || '').replace(/\/+$/, '');
-      var opt = { method: method, headers: { 'Authorization': 'Bearer ' + (over ? over.token : settings.token), 'Accept': 'application/json' }, cache: 'no-store' };
+      over = over || {};
+      var base = ((over.base != null ? over.base : settings.base) || '').replace(/\/+$/, '');
+      var opt = { method: method, headers: { 'Authorization': 'Bearer ' + (over.token != null ? over.token : settings.token), 'Accept': 'application/json' }, cache: 'no-store' };
       if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
       // 시간 제한(아이폰 fetch 는 망이 나쁘면 수십 초 걸려 있는다) → 망 오류(0)로 처리
       var ctl = window.AbortController ? new AbortController() : null, tm = null;
-      if (ctl) { opt.signal = ctl.signal; tm = setTimeout(function () { ctl.abort(); }, REQ_TIMEOUT); }
+      if (ctl) {
+        opt.signal = ctl.signal; tm = setTimeout(function () { ctl.abort(); }, over.timeout || REQ_TIMEOUT);
+        if (over.signal) over.signal.addEventListener('abort', function () { ctl.abort(); });
+      }
       return fetch(base + path, opt).finally(function () { clearTimeout(tm); }).then(function (res) {
         return res.text().then(function (t) {
           var data = null;
           try { data = t ? JSON.parse(t) : null; } catch (e) { data = t; }
           if (!res.ok) throw new ApiError(res.status, (data && (data.message || data.error || data.detail)) || ('HTTP ' + res.status), data && data.error);
-          if (unverifiedToken && !over) { unverifiedToken = false; saveSettings(); } // 처음 성공한 요청 = 토큰 확인됨 → 이제 저장
+          if (unverifiedToken && over.token == null) { unverifiedToken = false; saveSettings(); } // 처음 성공한 요청 = 토큰 확인됨 → 이제 저장
           return data;
         });
       }, function () { throw new ApiError(0, '서버에 닿지 않습니다'); });
     },
     // ⊕ GET /v0/boards → {boards:[{address,url,unread?}]}. 없으면(404/405) null → 설정 목록
     boards: function () {
-      return real.req('GET', '/v0/boards').then(function (r) {
+      // v1: ?reader=user 면 unread 가 「내가 안 읽은 수」. reader 를 모르는 서버는 unread 를 안 주거나(v0) 무시한다 →
+      // 응답의 reader 표시가 없으면 unread 를 믿지 않고 게시판마다 센다(직원 기준 수를 내 수로 잘못 쓰지 않게).
+      return real.req('GET', '/v0/boards?reader=' + ME).then(function (r) {
+        var trusted = r && (r.reader === ME || r.contract === 'v1' || boardsReaderOk);
         var list = pickList(r, ['boards', 'items', 'data']);
         if (!list.length) return null;
         return list.map(function (b) {
-          return typeof b === 'string' ? { address: b } : { address: b.address || b.addr || b.id || b.name, unread: b.unread };
+          return typeof b === 'string' ? { address: b } : {
+            address: b.address || b.addr || b.id || b.name, unread: trusted ? b.unread : undefined,
+            last_activity: b.last_activity || null, letters: b.letters, open: b.open, label: b.label || ''
+          };
         });
       }).catch(function (e) {
         if (e instanceof ApiError && (e.status === 404 || e.status === 405 || e.status === 501)) return null;
@@ -223,8 +235,30 @@
       });
     },
     ack: function (id) { return real.req('POST', '/v0/letters/' + encodeURIComponent(id) + '/ack', {}); },
+    // ⊕ v1 상태 바꾸기
+    status: function (id, st) { return real.req('POST', '/v0/letters/' + encodeURIComponent(id) + '/status', { status: st }); },
+    // ⊕ v1 한꺼번에 확인(관리자 = user 이름). 모르는 서버(404/405)면 한 통씩
+    ackMany: function (addr, ids) {
+      return real.req('POST', '/v0/boards/' + boardPath(addr) + '/ack', { ids: ids }).catch(function (e) {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+          return pool(ids, 4, function (id) { return real.ack(id); }).then(function (res) {
+            var bad = res.filter(function (x) { return x && x.error; });
+            if (bad.length) throw bad[0].error;
+            return { acked: ids.length };
+          });
+        }
+        throw e;
+      });
+    },
+    // 새 편지 기다리기(장기 폴링): 이 게시판 앞 since 뒤 편지가 생기면 바로, 아니면 wait 초 뒤 빈 목록
+    waitNew: function (addr, since, wait, signal) {
+      return real.req('GET', '/v0/boards/' + boardPath(addr) + '/letters?limit=50&since=' + encodeURIComponent(since || '0') + '&wait=' + wait + '&reader=' + ME,
+        undefined, { timeout: (wait + 15) * 1000, signal: signal });
+    },
     post: function (l) { return real.req('POST', '/v0/letters', l); },
-    health: function () { return real.req('GET', '/v0/health'); }
+    health: function () {
+      return real.req('GET', '/v0/health').then(function (h) { if (h && h.contract === 'v1') boardsReaderOk = true; return h; });
+    }
   };
 
   // ───────── 가짜 API (web/mock/ 또는 생성) — 서버 응답 모양을 그대로 흉내 ─────────
@@ -241,17 +275,20 @@
     delay: function (v) { return new Promise(function (ok) { setTimeout(function () { ok(v); }, settings.mock === 'big' ? 5 : 120); }); },
     all: function () {
       return mock.load().then(function (d) {
-        var sent = store.get('mock.sent', []), extra = store.get('mock.acks', {});
-        if (!mock._merged || mock._mergedN !== sent.length + ':' + Object.keys(extra).length) {
+        var sent = store.get('mock.sent', []), extra = store.get('mock.acks', {}), sts = store.get('mock.status', {});
+        var sig = sent.length + ':' + JSON.stringify(extra).length + ':' + JSON.stringify(sts).length;
+        if (!mock._merged || mock._mergedN !== sig) {
           mock._merged = d.letters.concat(sent).map(function (l) {
             l = normLetter(l);
             var e = extra[l.id];
             if (e) Object.keys(e).forEach(function (b) {
               if (!l.acks.some(function (a) { return a.board === b; })) l.acks = l.acks.concat([{ board: b, acked_at: e[b] }]);
             });
+            l.status = (sts[l.id] && sts[l.id].status) || l.status || (l.meta && l.meta.status) || 'open';
+            l.status_history = (sts[l.id] && sts[l.id].history) || [];
             return l;
           });
-          mock._mergedN = sent.length + ':' + Object.keys(extra).length;
+          mock._mergedN = sig;
         }
         return mock._merged;
       });
@@ -265,7 +302,47 @@
       return null;
     },
     boards: function () {
-      return mock.load().then(function (d) { return mock.delay(d.boards.map(function (a) { return { address: a }; })); });
+      // v1 흉내: 내 기준 unread·letters·open·last_activity
+      return mock.all().then(function (ls) {
+        var addrs = [ME].concat(mock._data.boards.filter(function (a) { return a !== ME; }));
+        return mock.delay(addrs.map(function (a) {
+          var n = 0, u = 0, o = 0, last = 0;
+          ls.forEach(function (l) {
+            var mine = mock.inBoard(l, a), t = Date.parse(l.created_at) || 0;
+            if (l.from === a && t > last) last = t;
+            if (!mine) return;
+            n++; if (!l.acks.some(function (x) { return x.board === ME; })) u++; if (l.status === 'open') o++;
+            if (t > last) last = t;
+            l.acks.forEach(function (x) { if (x.board === a) { var ta = Date.parse(x.acked_at) || 0; if (ta > last) last = ta; } });
+          });
+          return { address: a, unread: u, letters: n, open: o, last_activity: last ? new Date(last).toISOString() : null };
+        }));
+      });
+    },
+    status: function (id, st) {
+      var m = store.get('mock.status', {}), prev = (m[id] && m[id].status) || 'open';
+      return mock.all().then(function (ls) {
+        var l = ls.filter(function (x) { return x.id === id; })[0];
+        if (!l) throw new ApiError(404, '편지가 없습니다');
+        prev = l.status;
+        var h = (m[id] && m[id].history) || [];
+        if (prev !== st) h = h.concat([{ status: st, by: ME, at: new Date().toISOString() }]);
+        m[id] = { status: st, history: h }; store.set('mock.status', m);
+        return mock.delay({ id: id, status: st, previous: prev, changed: prev !== st });
+      });
+    },
+    ackMany: function (addr, ids) {
+      var acks = store.get('mock.acks', {}), now = new Date().toISOString();
+      ids.forEach(function (id) { acks[id] = acks[id] || {}; if (!acks[id][ME]) acks[id][ME] = now; });
+      store.set('mock.acks', acks);
+      return mock.delay({ board: addr, reader: ME, acked: ids.length });
+    },
+    waitNew: function (addr, since, wait) {
+      // 가짜 모드엔 장기 폴링이 없다 → 짧게 기다렸다 커서 비교
+      return mock.all().then(function (ls) {
+        var out = ls.slice(+(since || 0)).filter(function (l) { return mock.inBoard(l, addr); });
+        return new Promise(function (ok) { setTimeout(function () { ok({ letters: out, next_cursor: String(ls.length) }); }, out.length ? 50 : Math.min(wait, 5) * 1000); });
+      });
     },
     letters: function (addr, state, since, reader) {
       return mock.all().then(function (ls) {
@@ -305,7 +382,7 @@
       return mock.delay({ id: rec.id, created_at: rec.created_at, duplicate: false });
     },
     health: function () { return mock.all().then(function (ls) { return mock.delay({ ok: true, api: 'v0', version: 'mock', letters: ls.length, cursor: String(ls.length) }); }); },
-    reset: function () { store.del('mock.sent'); store.del('mock.acks'); mock._merged = null; }
+    reset: function () { store.del('mock.sent'); store.del('mock.acks'); store.del('mock.status'); mock._merged = null; }
   };
 
   // 속도 시험용: 게시판 80개, 편지 N통(기본 80×150=12,000). 같은 씨앗이면 같은 데이터.
@@ -357,14 +434,15 @@
   // - 창이 둘(사파리·홈 화면 앱)이어도 한쪽만 보내도록 localStorage 잠금. 같은 id 재전송은 서버가 어차피 무시(멱등).
   // - 서버가 받아 주지 않는 편지(4xx)는 버리지 않고 「실패」로 옮겨 다시 쓸 수 있게 둔다.
   var TAB = Math.random().toString(36).slice(2);
-  function itemKey(it) { return it.kind + ':' + (it.kind === 'ack' ? it.id : it.body && it.body.id); }
+  function itemKey(it) { return it.kind + ':' + (it.kind === 'letter' ? it.body && it.body.id : it.id); }
   var outbox = {
     list: function () { return store.get(cacheKey('outbox'), []); },
     save: function (l) { return store.set(cacheKey('outbox'), l); },
     failed: function () { return store.get(cacheKey('outbox.failed'), []); },
     add: function (item) {
       var l = outbox.list(), k = itemKey(item);
-      if (l.some(function (x) { return itemKey(x) === k; })) return true;
+      if (item.kind === 'status') l = l.filter(function (x) { return itemKey(x) !== k; }); // 상태는 마지막 값만
+      else if (l.some(function (x) { return itemKey(x) === k; })) return true;
       item.at = Date.now(); l.push(item);
       return outbox.save(l);
     },
@@ -393,7 +471,7 @@
         var it = outbox.list()[0];               // 늘 저장소의 맨 앞을 다시 읽는다
         if (!it) return Promise.resolve();
         outbox.lock();                           // 잠금 연장
-        var call = it.kind === 'ack' ? api().ack(it.id) : api().post(it.body);
+        var call = it.kind === 'ack' ? api().ack(it.id) : it.kind === 'status' ? api().status(it.id, it.status) : api().post(it.body);
         return call.then(function () { outbox.remove(itemKey(it)); done++; return next(); }, function (e) {
           if (isNetErr(e) || e.status === 401 || e.status === 408 || e.status === 429) return; // 나중에 다시(순서 유지)
           if (e.status >= 500) {
@@ -401,6 +479,7 @@
             it.tries = (it.tries || 0) + 1;
             if (it.tries < 3) { outbox.update(it); return; }
           }
+          if (it.kind === 'status') { outbox.remove(itemKey(it)); if (e.status !== 404) failed++; return next(); }
           if (it.kind === 'ack') {
             outbox.remove(itemKey(it));
             if (e.status !== 404) { delete ackedLocal[it.id]; store.set(cacheKey('acked'), ackedLocal); failed++; } // 화면의 「읽음」도 되돌린다
@@ -529,7 +608,7 @@
   }
 
   // ───────── 화면: 게시판 목록 ─────────
-  var boardQuery = '', boardOnlyPending = false, boardSort = 'name'; // 찾기 · 「안 읽음 있는 것만」 · 정렬
+  var boardQuery = '', boardOnlyPending = false, boardSort = settings.boardSort || 'name'; // 찾기 · 「안 읽음 있는 것만」 · 정렬
   function vBoards() {
     setBar({ title: '게시판', refresh: true, settings: true, fab: true });
     var t0 = performance.now(), my = routeSeq;
@@ -541,6 +620,11 @@
     // 구조는 한 번 그리고, 찾기·거르기는 줄을 숨기기만 한다(80곳도 글자 칠 때마다 즉시), 수가 오면 그 줄만 고친다
     function sorted() {
       var l = bs.slice();
+      if (boardSort === 'activity') l.sort(function (x, y) {
+        if (x.address === ME) return -1; if (y.address === ME) return 1;
+        var cx = counts[x.address], cy = counts[y.address];
+        return ((cy && (cy.activity || cy.latest)) || 0) - ((cx && (cx.activity || cx.latest)) || 0) || (x.address < y.address ? -1 : 1);
+      });
       if (boardSort === 'unread') l.sort(function (x, y) {
         if (x.address === ME) return -1; if (y.address === ME) return 1;
         var cx = counts[x.address], cy = counts[y.address];
@@ -554,7 +638,7 @@
       view.innerHTML =
         '<div class="toolbar"><input type="search" id="bq" placeholder="게시판 ' + bs.length + '곳에서 찾기" value="' + esc(boardQuery) + '" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="게시판 찾기">' +
         '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 안 읽음 있는 것만</label>' +
-        '<select id="bs" aria-label="정렬"><option value="name"' + (boardSort === 'name' ? ' selected' : '') + '>이름순</option><option value="unread"' + (boardSort === 'unread' ? ' selected' : '') + '>안 읽음 많은 순</option></select></div>' +
+        '<select id="bs" aria-label="정렬"><option value="name"' + (boardSort === 'name' ? ' selected' : '') + '>이름순</option><option value="unread"' + (boardSort === 'unread' ? ' selected' : '') + '>안 읽음 많은 순</option><option value="activity"' + (boardSort === 'activity' ? ' selected' : '') + '>최근 활동순</option></select></div>' +
         '<div class="section-h" id="bhead"></div>' +
         '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>' +
         '<div class="empty" id="bempty" hidden></div>' +
@@ -565,7 +649,7 @@
       inp.oninput = function () { boardQuery = inp.value; applyFilter(); };
       if (focus) { inp.focus(); try { inp.setSelectionRange(sel, sel); } catch (e) {} }
       $('#bp').onchange = function () { boardOnlyPending = this.checked; applyFilter(); };
-      $('#bs').onchange = function () { boardSort = this.value; draw(); };
+      $('#bs').onchange = function () { boardSort = this.value; settings.boardSort = boardSort; saveSettings(); draw(); };
       applyFilter();
     }
     function applyFilter() {
@@ -600,20 +684,26 @@
         : '<span class="count' + (n ? '' : ' zero') + '" aria-label="안 읽음 ' + n + '통">' + n + '</span>';
       return '<a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
         '<div class="main"><div class="t">' + esc(b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') + '</div>' +
-        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(c.latest))) + '</div>' : '')) +
+        (c.error ? '<div class="s">' + esc(c.error) + '</div>' :
+          (c.activity || c.latest) ? '<div class="s">최근 활동 ' + esc(fmtTime(new Date(c.activity || c.latest))) + (c.letters != null ? ' · 편지 ' + c.letters + '통' : '') + '</div>' : '') +
         '</div>' + badge + '<span class="chev">›</span></a>';
     }
 
     if (prev && prev.data) { bs = prev.data.map(function (b) { return { address: b.address }; }); draw(); }
     else loading();
 
-    api().boards().then(function (list) {
+    // v1 서버인지 먼저 본다(그래야 /v0/boards 의 unread 를 내 기준으로 믿는다)
+    (settings.mock || boardsReaderOk ? Promise.resolve() : api().health().catch(function () {})).then(function () { return api().boards(); }).then(function (list) {
       list = list && list.length ? list : settings.boards.map(function (a) { return { address: a }; });
       // 내 앞(user)은 맨 위에 늘 둔다
       list = [{ address: ME }].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
       list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
       bs = list; finished = 0;
-      list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread }; finished++; } });
+      list.forEach(function (b) {
+        var la = b.last_activity ? Date.parse(b.last_activity) || null : null;
+        if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread, activity: la, letters: b.letters }; finished++; }
+        else if (la) counts[b.address] = Object.assign({}, counts[b.address] || { address: b.address }, { activity: la });
+      });
       draw();
       var need = list.filter(function (b) { return typeof b.unread !== 'number'; });
       return pool(need, 8, function (b) {
@@ -624,7 +714,8 @@
             if (mineRead(ls[i])) continue;
             n++; var d = letterDate(ls[i]); if (d && (!latest || d > latest)) latest = d;
           }
-          counts[b.address] = { address: b.address, unread: n, latest: latest ? latest.getTime() : null };
+          var old = counts[b.address] || {};
+          counts[b.address] = { address: b.address, unread: n, latest: latest ? latest.getTime() : null, activity: old.activity || (latest ? latest.getTime() : null) };
         }, function (e) {
           if (isNetErr(e)) throw e;
           counts[b.address] = { address: b.address, unread: null, error: e.message };
@@ -635,7 +726,7 @@
         store.set(cacheKey('boards'), { at: Date.now(), data: bs.map(function (b) { return counts[b.address] || { address: b.address }; }) });
         banner(null);
         perf('boards', t0);
-        if (boardSort === 'unread') draw(); else header();
+        if (boardSort !== 'name') draw(); else header();
       });
     }).catch(function (e) {
       if (my !== routeSeq) return;
@@ -667,7 +758,7 @@
           return {
             id: l.id, from: l.from, to: l.to, cc: l.cc, subject: l.subject, impact: l.impact, created_at: l.created_at,
             acks: l.acks.filter(function (a) { return a.board === ME; }), pending: !all && addr !== ME && !l.acked_at,
-            status: String((l.meta && l.meta.status) || l.status || ''),
+            status: l.status,
             preview: previewText(l), body: String(l.body_md || '')
           };
         });
@@ -757,6 +848,7 @@
           return '<option value="' + esc(x) + '"' + (st.status === x ? ' selected' : '') + '>' + esc(x) + ' (' + statuses[x] + ')</option>';
         }).join('') + '</select>' : '') +
         (st.q || st.from || st.status || st.impact ? '<button class="btn" type="button" id="lclear">거르기 풀기</button>' : '') + '</div>' +
+        (nUnread ? '<div class="actions" style="margin:0 0 6px"><button class="btn" type="button" id="ackall">안 읽음 ' + nUnread + '통 모두 읽음</button></div>' : '') +
         '<div class="section-h" id="lcount"></div><div id="llist"></div>' +
         (r.data.partial && !r.stale ? '<div class="actions"><button class="btn block" type="button" id="older">더 오래된 편지 불러오기 (지금은 최근 ' + ls.length + '통)</button></div>' : '');
       $$('[data-f]').forEach(function (b) {
@@ -771,12 +863,30 @@
       $('#li').onchange = function () { st.impact = this.value; limit = PAGE; drawList(); };
       var lsS = $('#ls'); if (lsS) lsS.onchange = function () { st.status = this.value; limit = PAGE; drawList(); };
       var lc = $('#lclear'); if (lc) lc.onclick = function () { st.q = st.from = st.status = st.impact = ''; route(); };
+      var aa = $('#ackall'); if (aa) aa.onclick = function () {
+        var ids = ls.filter(function (l) { return l.unread; }).map(function (l) { return l.id; });
+        if (!ids.length || !confirm('안 읽은 편지 ' + ids.length + '통을 모두 읽음으로 할까요? (받는 직원 쪽 미처리는 그대로)')) return;
+        aa.disabled = true; aa.textContent = '처리 중…';
+        var mySeq = routeSeq;
+        // 게시판 하나면 일괄 확인 한 번(v1), 전체 화면이면 한 통씩(동시 4)
+        var call = all ? pool(ids, 4, function (id) { return api().ack(id); }).then(function (res) {
+          var bad = res.filter(function (x) { return x && x.error; }); if (bad.length) throw bad[0].error;
+        }) : api().ackMany(addr, ids);
+        call.then(function () {
+          ids.forEach(markAcked); toast(ids.length + '통을 읽음으로 했습니다');
+          if (mySeq === routeSeq) route();
+        }, function (e) {
+          if (isNetErr(e)) { ids.forEach(function (id) { outbox.add({ kind: 'ack', id: id }); markAcked(id); }); toast('오프라인 — 연결되면 확인을 보냅니다'); if (mySeq === routeSeq) route(); }
+          else { toast('일괄 읽음 실패: ' + e.message); if (mySeq === routeSeq) { aa.disabled = false; aa.textContent = '다시 시도'; } }
+        });
+      };
       var ol = $('#older'); if (ol) ol.onclick = function () { allFull = true; ol.disabled = true; ol.textContent = '불러오는 중…'; route(); };
       drawList();
       perf(all ? 'list:*' : 'list:' + addr, t0);
     }).catch(errFor(routeSeq));
   }
 
+  var foldOpen = {}; // 이번 실행에서 「전체 보기」를 누른 편지
   // ───────── 화면: 편지 본문 ─────────
   function vLetter(id, addr) {
     setBar({ title: '편지', back: true, refresh: true });
@@ -798,14 +908,21 @@
         row('프로그램', esc(l.for_program || '')) +
         row('보낸 때', esc(fmtTime(letterDate(l), true))) +
         row('확인', ackList || '<span class="muted">아직 아무도</span>') +
+        row('상태', l.status ? '<span class="tag st" id="stv">' + esc(l.status) + '</span>' +
+          (l.status_history && l.status_history.length ? ' <span class="small muted">' + l.status_history.slice(-3).map(function (h) {
+            return esc(h.status) + ' ' + esc(h.by || '') + ' ' + esc(fmtTime(new Date(h.at)));
+          }).join(' · ') + '</span>' : '') : '') +
         row('가림', l.masked_count ? esc(l.masked_count + '곳') : '') +
         row('id', '<code>' + esc(l.id) + '</code>') +
         '</dl></div>' +
         '<div class="actions">' +
         '<button class="btn ' + (read ? 'ok' : 'primary') + '" type="button" id="ack"' + (read ? ' disabled' : '') + '>' + (read ? '✓ 읽음' : '확인(읽음)') + '</button>' +
         '<a class="btn" href="#/new?reply=' + encodeURIComponent(id) + (addr ? '&b=' + encodeURIComponent(addr) : '') + '">답장</a>' +
+        '<a class="btn" href="#/new?reply=' + encodeURIComponent(id) + '&all=1' + (addr ? '&b=' + encodeURIComponent(addr) : '') + '">전체 답장</a>' +
+        (l.status ? '<button class="btn" type="button" id="stbtn">' + (l.status === 'done' ? '다시 열기(open)' : '처리 완료(done)') + '</button>' : '') +
         '</div>' +
-        '<article class="md">' + MD.render(l.body_md) + '</article>' +
+        '<div class="fold-wrap" id="fold"><article class="md" id="body">' + MD.render(l.body_md) + '</article>' +
+        '<div class="fold-more" hidden><button class="btn block" type="button" id="unfold">전체 보기</button></div></div>' +
         (read ? '' : '<div class="actions"><button class="btn primary block" type="button" id="ack2">확인(읽음)</button></div>');
       function doAck() {
         var bs = $$('#ack,#ack2');
@@ -821,6 +938,29 @@
         var a = $('#ack'); if (a) { a.className = 'btn ok'; a.textContent = '✓ 읽음'; a.disabled = true; }
         var a2 = $('#ack2'); if (a2) a2.parentNode.remove();
       }
+      // 긴 본문 접기: 화면 1.5배를 넘으면 앞부분만 보이고 「전체 보기」
+      var body = $('#body'), fw = $('#fold');
+      if (body && body.scrollHeight > window.innerHeight * 1.5 && !foldOpen[id]) {
+        fw.classList.add('folded');
+        var lines = String(l.body_md || '').split('\n').length;
+        $('#unfold').textContent = '전체 보기 (' + lines + '줄)';
+        fw.querySelector('.fold-more').hidden = false;
+        $('#unfold').onclick = function () { foldOpen[id] = 1; fw.classList.remove('folded'); fw.querySelector('.fold-more').hidden = true; };
+      }
+      var sb = $('#stbtn'); if (sb) sb.onclick = function () {
+        var next = l.status === 'done' ? 'open' : 'done';
+        sb.disabled = true;
+        api().status(id, next).then(function () { stDone(next, '상태를 ' + next + ' 로 바꿨습니다'); }, function (e) {
+          if (isNetErr(e)) { outbox.add({ kind: 'status', id: id, status: next }); stDone(next, '오프라인 — 연결되면 상태를 보냅니다'); }
+          else { toast('상태 바꾸기 실패: ' + e.message); if (my === routeSeq) sb.disabled = false; }
+        });
+      };
+      function stDone(next, msg) {
+        toast(msg); store.del(cacheKey('letter.' + id));
+        if (my !== routeSeq) return;
+        l.status = next; var v = $('#stv'); if (v) v.textContent = next;
+        sb.textContent = next === 'done' ? '다시 열기(open)' : '처리 완료(done)'; sb.disabled = false;
+      }
       var a1 = $('#ack'); if (a1 && !read) a1.onclick = doAck;
       var a2 = $('#ack2'); if (a2) a2.onclick = doAck;
     }).catch(errFor(routeSeq));
@@ -828,20 +968,26 @@
 
   // ───────── 화면: 새 편지 ─────────
   function vCompose(q) {
-    setBar({ title: q.reply ? '답장' : '새 편지', back: true });
+    setBar({ title: q.reply ? (q.all ? '전체 답장' : '답장') : '새 편지', back: true });
     banner(navigator.onLine ? null : '오프라인 — 보내면 보낼 편지함에 두었다가 연결되면 보냅니다.');
     var draft = store.get(cacheKey('draft'), null);
     if (q.b === '*') q.b = '';
     var init = { to: q.to || (q.b && !q.reply && q.b !== ME ? q.b : ''), cc: '', subject: '', impact: 'medium', for_program: '', body_md: '' };
     // 초안 = 입력값 + _id(이 편지의 id — 보내다 화면을 떠나 다시 열어도 같은 id → 서버가 중복 무시) + _reply + _failed
-    var useDraft = draft && (q.reply ? draft._reply === q.reply : !draft._reply && !q.to);
+    var replyKey = q.reply ? q.reply + (q.all ? '#all' : '') : null;
+    var useDraft = draft && (q.reply ? draft._reply === replyKey : !draft._reply && !q.to);
     if (useDraft) init = Object.assign(init, draft);
     else if (q.reply) {
       var c = store.get(cacheKey('letter.' + q.reply));
       if (c) {
         var rt = normLetter(c.data);
-        init.to = rt.from || '';
-        init.cc = rt.cc.concat(rt.to).filter(function (a) { return a !== settings.from && a !== rt.from && a !== 'all'; }).join(', ');
+        // 답장 = 원 편지 보낸이에게(내가 보낸 편지면 원래 받는이에게). 전체 답장 = 나머지 받는이·참조를 참조로
+        var mineSent = rt.from === settings.from;
+        var toList = mineSent ? rt.to.filter(function (a) { return a !== 'all'; }) : [rt.from];
+        init.to = toList.join(', ');
+        init.cc = q.all ? rt.cc.concat(mineSent ? [] : rt.to).filter(function (a, i, arr) {
+          return a && a !== settings.from && toList.indexOf(a) === -1 && a !== 'all' && arr.indexOf(a) === i;
+        }).join(', ') : '';
         init.subject = /^re:/i.test(rt.subject) ? rt.subject : 'Re: ' + rt.subject;
         init.for_program = rt.for_program || '';
         init.impact = rt.impact || 'medium';
@@ -872,7 +1018,7 @@
     var failedKey = useDraft && draft._failed || null;
     function values() {
       return { to: f.to.value, cc: f.cc.value, subject: f.subject.value, impact: f.impact.value, for_program: f.for_program.value, body_md: f.body_md.value,
-        _id: pendingId, _reply: q.reply || null, _failed: failedKey };
+        _id: pendingId, _reply: replyKey, _failed: failedKey };
     }
     function saveDraft() { store.set(cacheKey('draft'), values()); }
     function clearDraft(id) { var d = store.get(cacheKey('draft'), null); if (d && (!d._id || d._id === id)) store.del(cacheKey('draft')); }
@@ -917,6 +1063,68 @@
         }
       });
     };
+  }
+
+  // ───────── 자동 갱신: 새 편지가 오면 목록을 새로 본다 ─────────
+  // 장기 폴링(기본): 지금 보는 게시판(목록 화면이면 user)에 wait=25 로 붙어 있다가 바로 깬다.
+  //   기다림이 끝날 때마다 /v0/health 의 커서를 비교해 다른 게시판의 새 편지도 놓치지 않는다.
+  // 짧은 폴링: N초마다 /v0/health 커서만 본다(서버가 장기 폴링을 못 해도 됨). 끔: 손으로만.
+  function refreshCfg() { var r = settings.refresh || {}; return { mode: r.mode || 'long', sec: Math.max(5, +r.sec || 30) }; }
+  var watcher = {
+    run: 0, ctl: null, t: null, cursor: null, board: null, last: null, state: '꺼짐',
+    watchBoard: function () { var m = /^letters:(.+)$/.exec(current || ''); return m && m[1] !== '*' ? m[1] : ME; },
+    ensure: function () { if (refreshCfg().mode === 'long' && watcher.board !== watcher.watchBoard()) watcher.start(); else if (!watcher.state || watcher.state === '꺼짐') watcher.start(); },
+    start: function () {
+      watcher.stop();
+      var cfg = refreshCfg();
+      if (cfg.mode === 'off' || !loggedIn() || document.visibilityState === 'hidden') { watcher.state = '꺼짐'; return; }
+      var my = ++watcher.run;
+      var alive = function () { return my === watcher.run; };
+      var baseline = function () { return api().health().then(function (h) { watcher.last = Date.now(); return String((h && h.cursor) || '0'); }); };
+      var changed = function (n) { if (alive()) onNewLetters(n); };
+      watcher.board = watcher.watchBoard();
+      if (cfg.mode === 'short') {
+        watcher.state = '짧은 폴링 ' + cfg.sec + '초';
+        (function loop() {
+          if (!alive()) return;
+          baseline().then(function (c) { if (!alive()) return; if (watcher.cursor != null && c !== watcher.cursor) changed(); watcher.cursor = c; }, function () {})
+            .then(function () { if (alive()) watcher.t = setTimeout(loop, cfg.sec * 1000); });
+        })();
+        return;
+      }
+      watcher.state = '장기 폴링(' + watcher.board + ')';
+      (function loop() {
+        if (!alive()) return;
+        (watcher.cursor == null ? baseline().then(function (c) { watcher.cursor = c; }) : Promise.resolve()).then(function () {
+          if (!alive()) return;
+          watcher.ctl = window.AbortController ? new AbortController() : null;
+          return api().waitNew(watcher.board, watcher.cursor, 25, watcher.ctl && watcher.ctl.signal).then(function (r) {
+            if (!alive()) return;
+            watcher.last = Date.now();
+            var ls = (r && r.letters) || [];
+            if (ls.length) {
+              var nc = parseInt(r.next_cursor, 10), oc = parseInt(watcher.cursor, 10);
+              watcher.cursor = String(isNaN(nc) ? watcher.cursor : Math.max(nc, isNaN(oc) ? 0 : oc));
+              changed(ls.length); return;
+            }
+            return baseline().then(function (c) { if (alive() && c !== watcher.cursor) { watcher.cursor = c; changed(); } });
+          });
+        }).then(function () { if (alive()) watcher.t = setTimeout(loop, 300); },
+          function () { if (alive()) watcher.t = setTimeout(loop, 5000); }); // 서버가 내려갔으면 5초 뒤 다시
+      })();
+    },
+    stop: function () {
+      watcher.run++; clearTimeout(watcher.t); watcher.state = '꺼짐';
+      if (watcher.ctl) { try { watcher.ctl.abort(); } catch (e) {} watcher.ctl = null; }
+    }
+  };
+  function onNewLetters(n) {
+    (window.BoardMail.events = window.BoardMail.events || []).push({ at: Date.now(), n: n || null });
+    var onList = current === 'boards' || /^letters:/.test(current || '');
+    if (onList) {
+      refresh(true);
+      toast(n ? '새 편지 ' + n + '통' : '새 편지가 왔습니다');
+    } else toast('🔔 새 편지가 왔습니다 — 목록에서 보세요');
   }
 
   // ───────── 알림: ntfy (꺼짐 기본) ─────────
@@ -969,7 +1177,7 @@
     var ob = outbox.list(), fl = outbox.failed();
     if (!ob.length && !fl.length) return '<div class="card"><div class="section-h" style="margin-top:0">보낼 편지함</div><p class="small muted" style="margin:0">비어 있습니다.</p></div>';
     var li = function (it, extra) {
-      var t = it.kind === 'ack' ? '확인 — ' + it.id : (it.body.subject || '(제목 없음)') + ' → ' + (it.body.to || []).join(', ');
+      var t = it.kind === 'ack' ? '확인 — ' + it.id : it.kind === 'status' ? '상태 ' + it.status + ' — ' + it.id : (it.body.subject || '(제목 없음)') + ' → ' + (it.body.to || []).join(', ');
       return '<li class="obi"><div class="main"><div class="t">' + esc(t) + '</div><div class="s">' + esc(fmtTime(new Date(it.at || Date.now()))) + (extra || '') + '</div></div>';
     };
     return '<div class="card"><div class="section-h" style="margin-top:0">보낼 편지함 ' + ob.length + '건</div>' +
@@ -1002,6 +1210,15 @@
         return '<button type="button" data-fs="' + s[0] + '" aria-pressed="' + (+settings.fontScale === s[0]) + '"><span class="fs-sample" style="font-size:' + s[0] + 'em" aria-hidden="true">가</span> ' + s[1] + '</button>';
       }).join('') + '</div>' +
       '<p class="small muted" style="margin:0">아이폰 설정 → 손쉬운 사용 → 디스플레이 및 텍스트 크기 → 「더 큰 텍스트」도 따라갑니다.</p></div>' +
+
+      '<div class="card"><div class="section-h" style="margin-top:0">자동 갱신</div>' +
+      '<label class="field"><span>새 편지가 오면 목록을 새로 봅니다</span><select id="rmode">' +
+      [['long', '장기 폴링 — 바로 (권장)'], ['short:10', '짧은 폴링 — 10초마다'], ['short:30', '짧은 폴링 — 30초마다'], ['short:60', '짧은 폴링 — 1분마다'], ['off', '끔 — ↻ 로만']].map(function (o) {
+        var cur = refreshCfg(), v = cur.mode === 'short' ? 'short:' + cur.sec : cur.mode;
+        return '<option value="' + o[0] + '"' + (v === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join('') + '</select>' +
+      '<div class="hint">장기 폴링은 서버가 새 편지가 생길 때까지 요청을 붙들어 두는 방식이라 바로 알고 요청도 적습니다. 화면을 닫거나 다른 앱으로 가면 멈춥니다.</div></label>' +
+      '<p class="small muted" style="margin:0" id="rstate"></p></div>' +
 
       '<div class="card"><div class="section-h" style="margin-top:0">알림 (ntfy)</div>' +
       '<label class="chk" style="margin-bottom:10px"><input type="checkbox" id="nen"' + (settings.ntfy.enabled ? ' checked' : '') + '> 새 편지 알림 받기</label>' +
@@ -1044,6 +1261,13 @@
       var el = $('#nstate'); if (el) el.textContent = s;
     }
     nstate(); var nt = setInterval(function () { if (!$('#nstate')) clearInterval(nt); else nstate(); }, 1500);
+    $('#rmode').onchange = function () {
+      var v = this.value.split(':');
+      settings.refresh = { mode: v[0], sec: v[1] ? +v[1] : 30 }; saveSettings();
+      watcher.cursor = null; watcher.start(); rstate(); toast('자동 갱신: ' + this.options[this.selectedIndex].text);
+    };
+    function rstate() { var el = $('#rstate'); if (el) el.textContent = '지금: ' + watcher.state + (watcher.last ? ' · 마지막 확인 ' + fmtTime(new Date(watcher.last)) : ''); }
+    rstate(); var rt = setInterval(function () { if (!$('#rstate')) clearInterval(rt); else rstate(); }, 2000);
     $('#nsave').onclick = function () {
       var en = $('#nen').checked, url = $('#nurl').value.trim();
       if (en && !/^https?:\/\/[^/]+\/[^/]+/.test(url)) { toast('구독 주소는 https://서버/주제 꼴이어야 합니다'); return; }
@@ -1095,7 +1319,7 @@
         if (!confirm('토큰을 지우면 다시 붙여 넣어야 합니다. 지울까요?')) return;
         forgetToken();
       }
-      ntfy.stop(); go('#/login');
+      ntfy.stop(); watcher.stop(); go('#/login');
     };
   }
 
@@ -1125,8 +1349,7 @@
       case 'settings': current = 'settings'; return vSettings();
       default: current = 'boards'; vBoards();
     }
-    // 목록 화면은 열려 있는 동안 1분마다 새로 본다(ntfy 가 켜져 있으면 알림 때도)
-    timer = setInterval(function () { if (document.visibilityState === 'visible') refresh(true); }, 60000);
+    watcher.ensure(); // 자동 갱신(설정: 장기 폴링 / 짧은 폴링 / 끔)
   }
   function refresh(quiet) {
     outbox.flush();
@@ -1155,8 +1378,8 @@
   window.addEventListener('online', function () { banner(null); outbox.flush().then(function (n) { if (n) refresh(true); }); });
   window.addEventListener('offline', function () { banner('오프라인입니다. 마지막으로 받은 목록을 보여 줍니다.'); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') { ntfy.start(); refresh(true); }
-    else ntfy.stop();
+    if (document.visibilityState === 'visible') { ntfy.start(); watcher.cursor = null; watcher.start(); refresh(true); }
+    else { ntfy.stop(); watcher.stop(); }
   });
   // 알림을 눌러 열렸을 때(서비스워커가 보낸 주소로 이동)
   if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', function (ev) {
@@ -1168,7 +1391,7 @@
   }
 
   // 시험용 노출(브라우저 콘솔·e2e)
-  window.BoardMail = { settings: settings, api: api, outbox: outbox, newLetterId: newLetterId, version: VERSION, ntfy: ntfy, perf: [] };
+  window.BoardMail = { settings: settings, api: api, outbox: outbox, newLetterId: newLetterId, version: VERSION, ntfy: ntfy, perf: [], watcher: watcher, events: [] };
 
   applyFont();
   route();
