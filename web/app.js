@@ -24,6 +24,7 @@
     set: function (k, v) {
       var s = JSON.stringify(v);
       try { localStorage.setItem('bm.' + k, s); return true; } catch (e) {
+        if (s.length > 1500000) return false; // 혼자 너무 큰 값 때문에 다른 저장본을 지우지 않는다
         // 용량 초과: 오래된 캐시부터 지우고 한 번 더
         store.evict(); try { localStorage.setItem('bm.' + k, s); return true; } catch (e2) { return false; }
       }
@@ -170,7 +171,7 @@
       });
     },
     // 커서(seq 문자열)·has_more 를 따라 다 모은다. addr 가 null 이면 관리자 전체 목록 ⊕ GET /v0/letters
-    letters: function (addr, state) {
+    letters: function (addr, state, since) {
       var all = [], seen = {}, pages = 0;
       var path = addr == null ? '/v0/letters' : '/v0/boards/' + boardPath(addr) + '/letters';
       function page(cursor) {
@@ -190,7 +191,7 @@
           return all;
         });
       }
-      return page(null);
+      return page(since || null);
     },
     letter: function (id) {
       return real.req('GET', '/v0/letters/' + encodeURIComponent(id)).then(function (r) {
@@ -242,10 +243,10 @@
     boards: function () {
       return mock.load().then(function (d) { return mock.delay(d.boards.map(function (a) { return { address: a }; })); });
     },
-    letters: function (addr, state) {
+    letters: function (addr, state, since) {
       return mock.all().then(function (ls) {
         var out = [];
-        for (var i = 0; i < ls.length; i++) {
+        for (var i = +(since || 0); i < ls.length; i++) {
           var l = ls[i];
           if (addr == null) { out.push(l); continue; }
           var why = mock.inBoard(l, addr);
@@ -279,7 +280,7 @@
       sent.push(rec); store.set('mock.sent', sent);
       return mock.delay({ id: rec.id, created_at: rec.created_at, duplicate: false });
     },
-    health: function () { return mock.delay({ ok: true, api: 'v0', version: 'mock' }); },
+    health: function () { return mock.all().then(function (ls) { return mock.delay({ ok: true, api: 'v0', version: 'mock', letters: ls.length, cursor: String(ls.length) }); }); },
     reset: function () { store.del('mock.sent'); store.del('mock.acks'); mock._merged = null; }
   };
 
@@ -539,24 +540,36 @@
   // ───────── 화면: 편지 목록 (게시판 하나 또는 전체) ─────────
   var listState = {}; // 게시판별 {f, q, from}
   var PAGE = 150;
+  var RECENT = 2000;        // 「전체 편지」는 처음에 최근 이만큼만 받는다(1만 통이면 수십 MB)
+  var allFull = false;      // 「더 오래된 편지 불러오기」를 눌렀나
   function vLetters(addr) {
     var all = addr == null, key = all ? '*' : addr;
     setBar({ title: all ? '전체 편지' : addr, back: true, refresh: true, fab: true });
     var t0 = performance.now();
     loading();
     cached(all ? 'list.*' : 'letters.' + addr, function () {
-      return api().letters(all ? null : addr, null).then(function (ls) {
-        return ls.map(function (l) {
+      var src = !all ? api().letters(addr, null) : allFull ? api().letters(null, null) :
+        api().health().then(function (h) {
+          var cur = parseInt(h && h.cursor, 10);
+          var from = cur > RECENT ? String(cur - RECENT) : null;
+          return api().letters(null, null, from).then(function (ls) { ls.partial = !!from; return ls; });
+        }, function () { return api().letters(null, null); });
+      return src.then(function (ls) {
+        var partial = ls.partial;
+        var rows = ls.map(function (l) {
           return {
             id: l.id, from: l.from, to: l.to, cc: l.cc, subject: l.subject, impact: l.impact, created_at: l.created_at,
             acks: l.acks.filter(function (a) { return a.board === ME; }), pending: !all && addr !== ME && !l.acked_at,
             preview: previewText(l), body: String(l.body_md || '')
           };
         });
+        if (partial) rows.partial = true;
+        return rows;
       });
     }, function (rows) {
-      // 오프라인 저장본에는 본문 전체를 넣지 않는다(용량). 미리보기로 검색은 된다.
-      return rows.map(function (r) { var c = Object.assign({}, r); delete c.body; return c; });
+      // 오프라인 저장본에는 본문 전체를 넣지 않고(용량) 최근 500통만. 미리보기로 검색은 된다.
+      return rows.slice().sort(function (a, b) { return (letterDate(b) || 0) - (letterDate(a) || 0); }).slice(0, 500)
+        .map(function (r) { var c = Object.assign({}, r); delete c.body; return c; });
     }).then(function (r) {
       if (current !== 'letters:' + key) return;
       staleBanner(r);
@@ -597,7 +610,15 @@
           (shown.length > limit ? '<div class="actions"><button class="btn block" type="button" id="more">더 보기 (' + (shown.length - limit) + '통 남음)</button></div>' : '')
           : '<div class="empty">' + (st.q || st.from ? '찾는 편지가 없습니다' : st.f === 'unread' ? '안 읽은 편지가 없습니다 ✓' : st.f === 'pending' ? '미처리 편지가 없습니다 ✓' : '편지가 없습니다') + '</div>';
         $('#lcount').textContent = shown.length + '통';
-        var m = $('#more'); if (m) m.onclick = function () { limit += PAGE; drawList(); };
+        var m = $('#more');
+        if (m) m.onclick = function () {
+          // 이미 그린 줄은 그대로 두고 뒤에 붙인다
+          var ul = box.querySelector('ul.list');
+          ul.insertAdjacentHTML('beforeend', shown.slice(limit, limit + PAGE).map(rowHtml).join(''));
+          limit += PAGE;
+          if (shown.length > limit) m.textContent = '더 보기 (' + (shown.length - limit) + '통 남음)';
+          else m.parentNode.remove();
+        };
       }
       var segs = [['unread', '안 읽음 ' + nUnread]];
       if (!all && addr !== ME) segs.push(['pending', '미처리 ' + nPending]);
@@ -612,7 +633,8 @@
         '<div class="toolbar">' +
         '<input type="search" id="lq" placeholder="제목·본문·보낸이 검색" value="' + esc(st.q) + '" aria-label="편지 검색">' +
         '<select id="lf" aria-label="보낸이"><option value="">보낸이 전체</option>' + senderOpts + '</select></div>' +
-        '<div class="section-h" id="lcount"></div><div id="llist"></div>';
+        '<div class="section-h" id="lcount"></div><div id="llist"></div>' +
+        (r.data.partial && !r.stale ? '<div class="actions"><button class="btn block" type="button" id="older">더 오래된 편지 불러오기 (지금은 최근 ' + ls.length + '통)</button></div>' : '');
       $$('[data-f]').forEach(function (b) {
         b.onclick = function () {
           st.f = b.getAttribute('data-f'); limit = PAGE;
@@ -622,6 +644,7 @@
       });
       $('#lq').oninput = debounce(function () { st.q = this.value; limit = PAGE; drawList(); }.bind($('#lq')), 150);
       $('#lf').onchange = function () { st.from = this.value; limit = PAGE; drawList(); };
+      var ol = $('#older'); if (ol) ol.onclick = function () { allFull = true; ol.disabled = true; ol.textContent = '불러오는 중…'; route(); };
       drawList();
       perf(all ? 'list:*' : 'list:' + addr, t0);
     }).catch(showError);
