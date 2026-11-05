@@ -516,6 +516,18 @@ def c1_conv(env, R, a):
             if not (restart_win[0] - 1 <= s["t0"] <= restart_win[1] + 10)}
     c1, _ = lat_stats(led, calm, exclude_addrs=set(offline_set))
     R.metrics["latency_calm_send_to_exit_ms"] = {k: rx.f3(v) for k, v in c1.items()}
+    # 꼬리 분석용: 평온 구간에서 가장 느린 5건 — 받는 이가 그때 무엇을 하고 있었나(감시 실행 수·그 직원이 보낸 편지 수)
+    slow = []
+    for (lid, addr), ts in led.wakes.items():
+        sv = led.sent.get(lid)
+        if sv and lid in calm and addr not in offline_set:
+            slow.append(((ts[0] - sv["t0"]) * 1000, lid, addr, sv["kind"]))
+    slow.sort(reverse=True)
+    sent_by = collections.Counter(sv["from"] for sv in led.sent.values())
+    R.metrics["slowest_calm"] = [{"ms": round(x[0]), "id": x[1], "to": x[2], "kind": x[3],
+                                  "recipient_runs": emps[x[2]].runs, "recipient_sent": sent_by[x[2]]} for x in slow[:5]]
+    if slow:
+        R.notes.append("평온 구간 느린 배달: " + ", ".join(f"{round(x[0])}ms→{x[2]}(직원이 보낸 편지 {sent_by[x[2]]}통)" for x in slow[:3]))
     R.check("대화 중 지연 — 오프라인 직원 앞·서버 다운 전후 편지 뺌",
             f"{ms(c1, 'median')} / {ms(c1, 'p95')} / {ms(c1, 'max')} (n={c1['n']})", "기록", True, hard=False)
     R.led = led
