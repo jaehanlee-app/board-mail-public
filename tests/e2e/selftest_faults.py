@@ -33,12 +33,16 @@ def broken_client(kind):
     t = open(w, encoding="utf-8").read()
     if kind == "forget":       # 알린 id·커서를 안 남김 → 재장전마다 같은 편지로 다시 깸
         pairs = [("if not lid or lid in seen or lid in ids", "if not lid or lid in ids"),
-                 ("        if nxt:\n            self.cursor = nxt\n        self.save()", "        self.save()")]
+                 # Watch.mark 의 커서 갱신을 뺀다 — 옛 꼴(바로 save)·지금 꼴(pending 처리 뒤 save) 둘 다(통합 F)
+                 [("        if nxt:\n            self.cursor = nxt\n        self.save()", "        self.save()"),
+                  ("        if nxt:\n            self.cursor = nxt\n        if pending:", "        if pending:")]]
     else:                      # skip: 묶음의 마지막 편지를 알리지 않음 → 누락
         pairs = [("        return new, nxt\n", "        return (new[:-1] if len(new) > 1 else new), nxt\n")]
-    for a, b in pairs:
-        assert a in t, (kind, a)
-        t = t.replace(a, b)
+    for pair in pairs:
+        alts = pair if isinstance(pair, list) else [pair]
+        hit = [(a, b) for a, b in alts if a in t]
+        assert hit, (kind, alts[0][0])
+        t = t.replace(*hit[0])
     open(w, "w", encoding="utf-8").write(t)
     return d
 

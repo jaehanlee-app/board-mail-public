@@ -240,26 +240,45 @@ def check_80(tmp, n):
     tmp = pathlib.Path(tmp)
     s = Server(tmp, {"admin": AT}).start()
     roster = tmp / "roster.csv"
-    devs = ["dev1", "dev2", "dev3", "win"]
-    with open(roster, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["address", "device", "label", "stage"])
-        for i in range(n):
-            w.writerow(["role:staff%02d" % i, devs[i % 4], "", "P3"])
-    out = tmp / "tokens-out"
     env = dict(os.environ, BOARD_MAIL_DB=str(s.db))
-    r = subprocess.run([sys.executable, "tools/assign_boards.py", "--db", str(s.db), "issue", str(roster),
+    # 합성 명단 80명(provision.py sample) — n 이 작으면 앞에서 자른다
+    sample = subprocess.run([sys.executable, "tools/provision.py", "sample"], cwd=str(ROOT),
+                            capture_output=True, text=True).stdout.splitlines()
+    head = [l for l in sample if l.startswith("#")]
+    rows = [l for l in sample if not l.startswith("#")]
+    roster.write_text("\n".join(head + rows[:1 + n]) + "\n", encoding="utf-8")
+    out = tmp / "tokens-out"
+    r = subprocess.run([sys.executable, "tools/provision.py", "--db", str(s.db), "run", str(roster),
                         "--out", str(out), "--url", s.url], cwd=str(ROOT), capture_output=True, text=True, env=env)
-    files = sorted(out.glob("*/tokens/*"))
-    rec("80명", "명단 %d줄 → assign_boards issue → 기기별 토큰 파일" % n, r.returncode == 0 and len(files) == n,
-        "파일 %d개, 기기 %s" % (len(files), sorted(p.name for p in out.iterdir() if p.is_dir())))
-    r2 = subprocess.run([sys.executable, "tools/assign_boards.py", "--db", str(s.db), "issue", str(roster),
+    files = sorted(out.glob("devices/*/.config/board-mail/tokens/*"))
+    devs = sorted(p.name for p in (out / "devices").iterdir() if p.is_dir()) if (out / "devices").is_dir() else []
+    rec("80명", "명단 %d줄 → provision.py run → 기기별 토큰·install.sh" % n, r.returncode == 0 and len(files) == n,
+        "토큰 파일 %d개, 기기 %s, install.sh %d개" % (len(files), devs, len(list(out.glob("devices/*/install.sh")))))
+    r2 = subprocess.run([sys.executable, "tools/provision.py", "--db", str(s.db), "run", str(roster),
                          "--out", str(tmp / "again"), "--url", s.url], cwd=str(ROOT), capture_output=True,
                         text=True, env=env)
-    again = list((tmp / "again").glob("*/tokens/*"))
-    rec("80명", "다시 돌려도 이미 있는 주소는 새로 안 만듦", r2.returncode == 0 and not again,
-        "재실행 새 토큰 %d개" % len(again))
-    toks = {p.name.replace("__", ":", 1): p.read_text().strip() for p in files}
+    rec("80명", "다시 돌려도 이미 있는 주소는 새로 안 만듦", r2.returncode == 0 and "새로 0" in r2.stdout,
+        (r2.stdout.strip().splitlines() or ["-"])[0][:80])
+    # 기기 하나의 install.sh 를 임시 HOME 에 실제로 돌려 클라이언트가 그 설정으로 들어가는지
+    dev = devs[0] if devs else None
+    if dev:
+        home = tmp / ("home-of-%s" % dev)
+        home.mkdir()
+        ri = subprocess.run(["sh", str(out / "devices" / dev / "install.sh")], capture_output=True, text=True,
+                            env=dict(os.environ, HOME=str(home)))
+        cfg = home / ".config" / "board-mail"
+        one = sorted((cfg / "tokens").glob("*"))
+        ok_i = ri.returncode == 0 and one and (cfg / "server").read_text().strip() == s.url
+        mode = oct((cfg / "tokens").stat().st_mode & 0o777) if one else "-"
+        if ok_i:
+            addr = one[0].name.replace("__", ":", 1)
+            pr = subprocess.run([sys.executable, str(ROOT / "client/board_watch.py"), addr, "--check"],
+                                capture_output=True, text=True, env=dict(os.environ, HOME=str(home),
+                                                                         BOARD_MAIL_HOME=str(cfg)))
+            ok_i = pr.returncode == 0
+        rec("80명", "기기 %s install.sh(임시 HOME) → board_watch --check" % dev, ok_i,
+            "토큰 %d개, 폴더 권한 %s" % (len(one), mode))
+        toks = {p.name.replace("__", ":", 1): p.read_text().strip() for p in files}
     bad = [a for a, t in toks.items() if call(s.url + "/v0/boards/%s/letters" % a.replace(":", "__"), token=t)[0] != 200]
     rec("80명", "토큰마다 자기 게시판 200", not bad, "실패 %d" % len(bad))
 
