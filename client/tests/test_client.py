@@ -145,7 +145,10 @@ class SendTest(Base):
         self.assertEqual(letter["to"], ["role:coordinator"])
         self.assertEqual(letter["subject"], "team-infra → meta: 시험 편지")
         self.assertEqual(letter["impact"], "high")
-        self.assertEqual(letter["meta"], {"type": "handoff", "status": "open"})
+        self.assertEqual({k: v for k, v in letter["meta"].items() if k != "_fm"}, {"type": "handoff", "status": "open"})
+        self.assertTrue(letter["meta"]["_fm"]["text"].startswith("type: handoff\nfrom: role:lead\n"))
+        self.assertEqual(letter["meta"]["_fm"]["sep"], "\n")
+        self.assertTrue(letter["body_md"].startswith("# team-infra"))
         self.assertIn("본문 한 줄", letter["body_md"])
         self.assertNotIn("meta", board_send.build(SAMPLE, with_meta=False)[0])
 
