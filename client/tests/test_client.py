@@ -145,9 +145,9 @@ class SendTest(Base):
         self.assertEqual(letter["to"], ["role:coordinator"])
         self.assertEqual(letter["subject"], "team-infra → meta: 시험 편지")
         self.assertEqual(letter["impact"], "high")
-        self.assertNotIn("meta", letter)
+        self.assertEqual(letter["meta"], {"type": "handoff", "status": "open"})
         self.assertIn("본문 한 줄", letter["body_md"])
-        self.assertIn("meta", board_send.build(SAMPLE, with_meta=True)[0])
+        self.assertNotIn("meta", board_send.build(SAMPLE, with_meta=False)[0])
 
     def test_build_errors(self):
         for bad in ("본문만", "---\nto: x\n---\n", "---\nfrom: x\n---\n"):
@@ -199,15 +199,22 @@ class InboxTest(Base):
         with FakeServer(TOK) as srv:
             os.environ["BOARD_URL"] = srv.url
             os.environ["BOARD_TOKEN"] = "tok-meta"
-            for i in range(3):                            # 쪽 나눔(2통/쪽) 넘기기
+            srv.store.page_max = 2                        # 쪽 나눔(2통/쪽) 넘기기
+            for i in range(3):
                 srv.store.add(**{"from": OTHER, "to": [ME], "subject": f"편지{i}", "impact": "high" if i == 0 else "low"})
             srv.store.add(**{"from": OTHER, "to": ["all"], "subject": "방송"})
             srv.store.add(**{"from": OTHER, "to": ["role:x"], "subject": "남의 편지"})
             code, out, _ = call(board_inbox.main, [ME])
-            self.assertEqual(code, 1)                     # high 있음
-            self.assertIn("열린 편지 4통", out)
-            self.assertIn("방송", out)
+            self.assertEqual(code, 0)                     # 오늘 온 high 는 묵지 않았다
+            self.assertIn("열린 핸드오프 4통", out)
+            self.assertIn("[방송", out)
+            self.assertIn("🟠", out)
+            code, out, _ = call(board_inbox.main, [ME, "-l"])
+            self.assertIn("↳ role:lead · 편지1", out)
             self.assertNotIn("남의 편지", out)
+            code, out, _ = call(board_inbox.main, [ME, "--direct"])
+            self.assertIn("열린 핸드오프 3통", out)      # 방송 제외
+            self.assertIn("1통은 뺐다", out)
             lid = srv.store.letters[0]["id"]
             code, out, _ = call(board_inbox.main, [ME, "--show", lid])
             self.assertEqual(code, 0)
@@ -216,7 +223,7 @@ class InboxTest(Base):
             self.assertEqual(code, 0)
             code, out, _ = call(board_inbox.main, [ME])
             self.assertEqual(code, 0)
-            self.assertIn("열린 편지 3통", out)
+            self.assertIn("열린 핸드오프 3통", out)
             code, out, _ = call(board_inbox.main, [ME, "--ack-all"])
             code, out, _ = call(board_inbox.main, [ME, "--json"])
             self.assertEqual(out.strip(), "[]")
@@ -381,13 +388,7 @@ class WatchTest(Base):
                             "--fail-limit", "1", "--fallback-interval", "0.1", "--timeout", "1",
                             "--inbox-py", script])
         time.sleep(0.5)
-        srv = FakeServer(TOK)
-        srv.httpd.server_close()
-        from http.server import ThreadingHTTPServer
-        import fake_server
-        srv.httpd = ThreadingHTTPServer(("127.0.0.1", port), fake_server.make_handler(srv.store))
-        srv.thread = threading.Thread(target=srv.httpd.serve_forever, daemon=True)
-        with srv:
+        with FakeServer(TOK, port=port) as srv:
             time.sleep(0.4)
             srv.store.add(**{"from": OTHER, "to": [ME], "subject": "복구 편지"})
             code, out, err = self.wait(h)

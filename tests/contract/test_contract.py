@@ -154,24 +154,38 @@ class Boards(Base):
 
 # ── 4. 편지 id 안 콜론 ──────────────────────────────────────────────────────
 class IdColon(Base):
-    def test_server_rejects_colon_id(self):
-        st, r = self.srv.post(letter(id="261105-120000_role:lead_000002"),
-                              token=tok("role:lead"))
-        self.assertEqual((st, r["error"]), (400, "bad_id"))
-
     def test_server_generated_id_has_no_colon(self):
         st, r = self.srv.post(letter(), token=tok("role:lead"))
         self.assertRegex(r["id"], r"^\d{6}-\d{6}_role__lead_\d{6}$")
 
-    def test_board_send_normalizes_legacy_colon_id(self):
+    def test_client_generated_id_has_no_colon(self):
+        p = self.write_letter("새편지.md", {"from": "role:lead", "to": "role:coordinator"})
+        r = self.client("board_send", str(p), token=tok("role:lead"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lid = re.search(r"(?m)^id: (\S+)$", p.read_text(encoding="utf-8")).group(1)
+        self.assertNotIn(":", lid)
+
+    def test_legacy_colon_id_accepted_unchanged_and_idempotent(self):
+        """옛 클라이언트가 `role:x` 꼴 id 를 이미 올렸을 수 있다 — 그 id 를 바꿔 다시 올리면 두 통이 된다.
+        그래서 서버는 `:` id 를 받고, 클라이언트는 기존 id 를 **그대로** 보낸다."""
         old = "261105-120000_role:lead_000003"
+        st, r = self.srv.post(letter(id=old), token=tok("role:lead"))     # 옛 클라이언트가 올림
+        self.assertEqual((st, r["id"]), (201, old))
         p = self.write_letter("옛편지.md", {"from": "role:lead", "to": "role:coordinator", "id": old})
         r = self.client("board_send", str(p), token=tok("role:lead"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        new = old.replace(":", "__")
-        self.assertIn("id: " + new, p.read_text(encoding="utf-8"))   # 파일도 같은 id 로
-        st, l = self.srv.call("GET", "/v0/letters/" + new, token=ADMIN)
-        self.assertEqual(st, 200)
+        self.assertIn("중복", r.stdout)
+        self.assertIn("id: " + old, p.read_text(encoding="utf-8"))           # 파일 id 그대로
+        self.assertEqual(sum(1 for x in self.unread("role:coordinator") if x["id"] in (old, old.replace(":", "__"))), 1)
+        # URL 왕복: %3A 로 읽기·ack, export 파일명은 Windows 안전(`__`), frontmatter id 는 원래 값
+        st, l = self.srv.call("GET", "/v0/letters/" + urllib.parse.quote(old, safe=""), token=tok("role:coordinator"))
+        self.assertEqual((st, l["id"]), (200, old))
+        p = self.client("board_inbox", "role:coordinator", "--ack", old, token=tok("role:coordinator"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        st, r = self.srv.call("GET", "/v0/export?limit=500", token=ADMIN)
+        item = [x for x in r["letters"] if x["id"] == old][0]
+        self.assertEqual(item["filename"], old.replace(":", "__") + ".md")
+        self.assertIn("\nid: %s\n" % old, item["markdown"])
 
     def test_client_ids_roundtrip_in_url(self):
         st, r = self.srv.post(letter(), token=tok("role:lead"))
@@ -300,7 +314,7 @@ class WatchFlow(Base):
     def test_export_same_id(self):
         p = self.write_letter("사본.md", {"type": "handoff", "from": "role:coordinator", "to": "role:lead",
                                           "status": "open", "impact": "low"})
-        r = self.client("board_send", str(p), "--with-meta", token=tok("role:coordinator"))
+        r = self.client("board_send", str(p), token=tok("role:coordinator"))   # meta 기본 전송
         self.assertEqual(r.returncode, 0, r.stderr)
         lid = re.search(r"(?m)^id: (\S+)$", p.read_text(encoding="utf-8")).group(1)
         st, md = None, None

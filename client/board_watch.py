@@ -5,10 +5,22 @@
 왜 끝나나: Claude Code 백그라운드 명령(run_in_background)이 끝나면 세션이 깬다.
     판정(폴링)은 셸 안에서 하므로 토큰이 들지 않는다. 깨운 뒤에는 **재장전**(다시 실행)해야 한다.
 
-중복 깨움 방지: 알린 편지 id 와 next_cursor 를 상태 파일에 저장한다
+폴링: 기본은 긴 폴링(`wait=25`, API.md v0 상세 ⊕) — 서버가 새 편지가 생길 때까지 붙잡고 있다가
+    바로 답한다. 지연은 짧고 요청은 80명 × 1회/25초 ≈ 3.2회/초. `--wait 0` 이면 `--interval` 초 간격
+    짧은 폴링(80명 × 5초 = 16회/초). 서버가 wait 를 무시하고 바로 빈 답을 주면 interval 만큼 쉰다.
+
+중복 깨움 방지: 알린 편지 id 와 next_cursor 를 상태 파일에 **깨우기 전에** 저장한다
     (<설정폴더>/state/<주소__>.json). 재장전해도 이미 알린 편지로는 다시 깨지 않는다.
+    같은 주소 감시를 두 개 띄우면 둘째는 잠금(<상태>.lock)을 못 잡고 바로 끝난다(코드 3).
     처음 실행(상태 없음)이면 서버에 남은 안 읽은 편지로 바로 깬다 — 세션이 꺼져 있던 동안 온 편지 회수.
     --baseline 을 주면 지금 있는 편지는 기준으로 삼고 새로 오는 것만 본다.
+
+같은 기기 초인종: 감시 중에는 <설정폴더>/bell/<주소__>/ 가 있다. board_send.py 가 같은 기기 수신자에게
+    `확인하라 — <id>.md` 를 거기 넣으면 감시는 서버를 바로 확인하고, 서버에 없으면(폴백) 그 문구로 깬다.
+    깨움 출력에도 편지마다 `확인하라 — <id>.md` 줄을 넣는다(현행 초인종을 아는 세션이 그대로 알아듣게).
+
+지연 계측: 깨울 때 편지마다 (감시 종료 시각 − 서버 created_at) ms 를 <설정폴더>/latency.jsonl 에 한 줄씩
+    남기고 요약에도 찍는다. 기기 간에는 두 기기 시계 차이가 섞인다(서버 시계 기준 정밀 측정은 ack).
 
 폴백: 서버에 --fail-limit 번 연속 못 닿으면 현행 `inbox_watch.py` 방식으로 바꾼다 —
     `inbox.py <주소> --direct` 결과를 기준으로 잡고, 거기 없던 볼트 편지가 생기면 깬다.
@@ -16,27 +28,30 @@
     inbox.py 위치: --inbox-py  >  $BOARD_INBOX_PY  >  (없으면 폴백 불가 — 서버 재시도만)
 
 쓰는 법 (run_in_background):
-    python3 client/board_watch.py role:coordinator                    # 장기 폴링 25초 + 5초 간격
-    python3 client/board_watch.py role:coordinator --wait 0           # 장기 폴링 끔(순수 5초 폴링)
-    python3 client/board_watch.py role:coordinator --interval 3
+    python3 client/board_watch.py role:coordinator                    # 긴 폴링
+    python3 client/board_watch.py role:coordinator --wait 0 --interval 5
     python3 client/board_watch.py role:coordinator --once             # 시험: 한 번만 보고 끝
     python3 client/board_watch.py role:coordinator --inbox-py ~/vault/_meta/tools/inbox.py
 
-종료 코드: 0=새 편지(깨움) 또는 --once 끝  2=설정 오류(토큰 없음·인증 거절)  130=중단
+종료 코드: 0=새 편지(깨움) 또는 --once 끝  2=설정 오류(토큰 없음·인증 거절)  3=이미 감시 중  130=중단
 """
 import argparse
+import datetime
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_common as bc  # noqa: E402
 
-DEFAULT_WAIT = 25                    # 서버 장기 폴링 초(서버 상한 30)
+HERE = os.path.dirname(os.path.abspath(__file__))
 SEEN_MAX = 1000                      # 상태 파일에 남길 알린 id 수
+SHOW_MAX = 20                        # 깨움 요약에 찍을 최대 통수
 NAME = re.compile(r"(\S+\.md)\s*$")  # inbox.py 출력 끝의 파일명 (inbox_watch.py 와 같은 규칙)
+TICK = 0.1                           # 초인종 확인 간격(초)
 
 
 def log(msg):
@@ -45,16 +60,57 @@ def log(msg):
 
 
 def rearm_hint(a):
-    me = os.path.abspath(__file__)
     extra = ""
+    if a.wait != 25:
+        extra += f" --wait {a.wait:g}"
     if a.interval != 5:
         extra += f" --interval {a.interval:g}"
-    if a.wait != DEFAULT_WAIT:
-        extra += f" --wait {a.wait:g}"
     if a.inbox_py:
         extra += f" --inbox-py {a.inbox_py}"
     return (f"↻ 처리 뒤 재장전하라 (run_in_background):\n"
-            f"    python3 {me} {a.addr}{extra}")
+            f"    python3 {os.path.abspath(__file__)} {a.addr}{extra}")
+
+
+def stem(name):
+    return name[:-3] if name.endswith(".md") else name
+
+
+# ── 잠금 (같은 주소 감시 하나만) ──────────────────────────────────────────────
+class Lock:
+    """OS 파일 잠금 — 프로세스가 죽으면 OS 가 푼다(낡은 pid 파일 문제 없음)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fh = None
+
+    def acquire(self):
+        """잡으면 None, 남이 잡고 있으면 그 pid 문자열."""
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        self.fh = open(self.path, "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.fh.seek(0)
+            other = self.fh.read().strip()
+            self.fh.close()
+            self.fh = None
+            return other or "?"
+        self.fh.seek(0)
+        self.fh.truncate()
+        self.fh.write(str(os.getpid()))
+        self.fh.flush()
+        return None
+
+    def release(self):
+        if self.fh:
+            self.fh.close()
+            self.fh = None
 
 
 # ── 게시판 ──────────────────────────────────────────────────────────────────
@@ -76,36 +132,61 @@ class Watch:
             "seen": self.seen[-SEEN_MAX:],
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         })
+        self.fresh = False
+
+    def is_mine(self, l):
+        """내가 보낸 편지는 나를 to·cc 로 넣었을 때만 (inbox.py 규칙과 같다)."""
+        if l.get("from") != self.a.addr or self.a.include_own:
+            return True
+        return self.a.addr in bc.as_list(l.get("to")) + bc.as_list(l.get("cc"))
 
     def poll(self, wait=None):
-        """서버 한 번 → 새 편지 목록. Unreachable/ApiError 는 위로."""
-        letters, nxt = self.c.all_letters(self.a.addr, since=self.cursor, state="unread",
-                                          wait=self.a.wait if wait is None else wait)
+        """서버 한 번 → (새 편지 목록, next_cursor). Unreachable/ApiError 는 위로."""
+        letters, nxt = self.c.all_letters(self.a.addr, since=self.cursor, state="unread", wait=wait)
         seen = set(self.seen)
         new, ids = [], set()
         for l in letters:
             lid = l.get("id")
-            if not lid or lid in seen or lid in ids:
+            if not lid or lid in seen or lid in ids or not self.is_mine(l):
                 continue
-            if l.get("from") == self.a.addr and not self.a.include_own:
-                continue                                  # 내가 보낸 방송으로는 안 깬다
             ids.add(lid)
             new.append(l)
         return new, nxt
 
-    def mark(self, letters, nxt):
-        self.seen.extend(l["id"] for l in letters)
+    def mark(self, ids, nxt=None):
+        self.seen.extend(ids)
         if nxt:
             self.cursor = nxt
         self.save()
 
 
-def wake(a, letters, source="게시판"):
-    print(f"📬 {a.addr} 앞 새 편지 {len(letters)}통 ({source})")
+def wake(a, letters, source, bells=()):
+    """요약 출력 + 지연 기록. 호출 전에 상태를 저장해 둘 것."""
+    now = datetime.datetime.now(bc.KST)
+    rows = []
     for l in letters:
-        print("   " + bc.summary_line(l))
-    if source == "게시판":
-        print(f"   → 읽기·확인: python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'board_inbox.py')} {a.addr}")
+        rows.append({"id": l.get("id"), "addr": a.addr, "from": l.get("from"), "source": source,
+                     "created_at": l.get("created_at"), "woke_at": now.isoformat(timespec="milliseconds"),
+                     "latency_ms": bc.latency_ms(l.get("created_at"), now),
+                     "mode": f"wait={a.wait:g}" if a.wait else f"interval={a.interval:g}"})
+    if rows and a.latency_log != "-":
+        try:
+            bc.append_jsonl(a.latency_log or bc.latency_log_path(), rows)
+        except OSError as e:
+            log(f"⚠️ 지연 기록 실패: {e}")
+
+    print(f"📬 {a.addr} 앞 새 편지 {len(letters) + len(bells)}통 ({source})")
+    for l, r in list(zip(letters, rows))[:SHOW_MAX]:
+        lat = f"  ⏱{r['latency_ms']}ms" if r["latency_ms"] is not None else ""
+        print("   " + bc.summary_line(l) + lat)
+    if len(letters) > SHOW_MAX:
+        print(f"   … 외 {len(letters) - SHOW_MAX}통 — 목록은 board_inbox.py")
+    for l in letters[:SHOW_MAX]:
+        print(bc.BELL_TEXT.format(name=f"{l.get('id')}.md"))
+    for b in bells:
+        print(bc.BELL_TEXT.format(name=b))
+    if letters:
+        print(f"   → 읽기·확인: python3 {os.path.join(HERE, 'board_inbox.py')} {a.addr} --read")
     print(rearm_hint(a))
     sys.stdout.flush()
 
@@ -126,6 +207,53 @@ def vault_letters(inbox_py, addr):
     return {m.group(1) for line in out.splitlines() if (m := NAME.search(line))}
 
 
+# ── 기다리기 (초인종을 보며) ─────────────────────────────────────────────────
+class Bells:
+    def __init__(self, a, w):
+        self.a, self.w = a, w
+        self.pending = []
+
+    def check(self):
+        seen = set(self.w.seen)
+        for n in bc.take_bells(self.a.addr):
+            if stem(n) not in seen and n not in self.pending:
+                self.pending.append(n)
+        return bool(self.pending)
+
+
+def sleep_or_bell(sec, bells):
+    end = time.monotonic() + sec
+    while not bells.check():
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(TICK, left))
+
+
+def poll_or_bell(w, wait, bells, grace):
+    """폴링을 스레드로 돌리며 초인종을 본다.
+    → ("done", (new, nxt)) | ("error", exc) | ("bell", None: 초인종 뒤 grace 초 안에 서버가 안 줌)"""
+    box = {}
+
+    def go():
+        try:
+            box["r"] = w.poll(wait)
+        except Exception as e:  # noqa: BLE001 — 메인 스레드에서 판정
+            box["e"] = e
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    bell_at = time.monotonic() if bells.pending else None
+    while t.is_alive():
+        t.join(TICK)
+        if bell_at is None and bells.check():
+            bell_at = time.monotonic()
+        if bell_at is not None and t.is_alive() and time.monotonic() - bell_at > grace:
+            return "bell", None
+    if "e" in box:
+        return "error", box["e"]
+    return "done", box["r"]
+
+
 def run(a):
     token = bc.token_for(a.addr, a.token)
     if not token:
@@ -133,46 +261,50 @@ def run(a):
         return 2
     c = bc.Client(a.server, token, timeout=a.timeout)
     w = Watch(a, c)
+    lock = Lock(w.path + ".lock")
+    other = lock.acquire()
+    if other:
+        print(f"⚠️ {a.addr} 감시가 이미 돌고 있다(pid {other}) — 재장전하지 마라. 그 감시가 깨울 것이다.")
+        return 3
+    try:
+        os.makedirs(bc.bell_dir(a.addr), exist_ok=True)
+        return loop(a, c, w)
+    finally:
+        lock.release()
+
+
+def loop(a, c, w):
     inbox_py = inbox_py_path(a)
+    bells = Bells(a, w)
     fails = 0
     fallback = None          # 폴백 중이면 볼트 기준 파일 집합
     first = True
     need_base = w.fresh and a.baseline   # 첫 성공 폴링을 기준으로 삼는다
-    log(f"👀 {a.addr} 감시 시작 — {c.server} · {a.interval:g}초 간격 · 상태 {w.path}")
+    mode = f"긴 폴링 wait={a.wait:g}초" if a.wait else f"{a.interval:g}초 간격"
+    log(f"👀 {a.addr} 감시 시작 — {c.server} · {mode} · 상태 {w.path}")
+    bells.check()            # 꺼져 있던 동안 눌린 초인종
 
-    held = False             # 바로 앞 폴링을 서버가 장기 폴링으로 붙들고 있었나
     while True:
-        if not first:
+        if not first and not bells.pending:
             if fallback is not None:
-                time.sleep(a.fallback_interval)
-            elif not held:
-                # 장기 폴링을 안 쓰거나(--wait 0) 서버가 wait 를 무시한 경우에만 간격만큼 쉰다.
-                # 장기 폴링이 실제로 서버에서 기다렸다면 곧바로 다음 장기 폴링에 들어간다.
-                time.sleep(a.interval)
-            else:
-                time.sleep(0.2)
-        # 기준 잡기 폴링은 장기 폴링하지 않는다 — 기다리는 동안 온 편지가 기준에 묻혀 안 깨는 것을 막는다
-        wait = 0 if need_base else a.wait
-        t0 = time.monotonic()
-        held = False
-        try:
-            new, nxt = w.poll(wait=wait)
-            # 빈 답이 wait 의 절반도 안 돼 왔으면 서버가 장기 폴링을 안 한 것(옛 서버) → 다음엔 간격만큼 쉰다
-            held = wait > 0 and (bool(new) or time.monotonic() - t0 >= wait * 0.5)
-            if need_base and wait == 0 and a.wait > 0:
-                held = True                               # 기준 잡은 직후엔 쉬지 않고 장기 폴링으로
-        except bc.ApiError as e:
-            if e.status in (401, 403):
-                why = "토큰이 틀렸거나 폐기됐다" if e.status == 401 else f"이 토큰은 {a.addr} 게시판 것이 아니다"
-                log(f"❌ 인증 거절({e.status}) — {why}. {a.addr} 게시판 토큰을 확인하라")
+                sleep_or_bell(a.fallback_interval, bells)
+            elif fails or not a.wait:
+                sleep_or_bell(a.interval, bells)
+        use_wait = a.wait if (a.wait and not first and not bells.pending and fallback is None
+                              and not need_base and not a.once) else None
+        started = time.monotonic()
+        kind, val = poll_or_bell(w, use_wait, bells, a.bell_grace)
+        new = nxt = None
+        quick = False        # 서버가 wait 를 무시하고 바로 빈 답을 줬나
+        if kind == "error" and isinstance(val, bc.ApiError):
+            if val.status in (401, 403):
+                log(f"❌ 인증 거절({val.status}) — {a.addr} 게시판 토큰을 확인하라")
                 return 2
-            log(f"⚠️ 서버 거절: {e}")
-            new, nxt = None, None
-            fails = 0                                    # 서버는 살아 있다
-        except bc.Unreachable as e:
+            log(f"⚠️ 서버 거절: {val}")
+            fails = max(fails, 1)                        # 서버는 살아 있다 — 쉬었다 다시
+        elif kind == "error" and isinstance(val, bc.Unreachable):
             fails += 1
-            log(f"⚠️ 서버 불통 {fails}/{a.fail_limit}: {e}")
-            new, nxt = None, None
+            log(f"⚠️ 서버 불통 {fails}/{a.fail_limit}: {val}")
             if fallback is None and fails >= a.fail_limit:
                 if inbox_py and os.path.exists(inbox_py):
                     base = vault_letters(inbox_py, a.addr)
@@ -181,37 +313,49 @@ def run(a):
                         f"{a.fallback_interval:g}초 간격). 서버도 계속 확인한다")
                 elif fails == a.fail_limit:
                     log("⚠️ 폴백할 inbox.py 없음(--inbox-py / $BOARD_INBOX_PY) — 서버 재시도만 한다")
-        else:
+        elif kind == "error":
+            raise val
+        elif kind == "done":
+            new, nxt = val
             if fallback is not None:
                 log("✅ 서버 복구 — 게시판 감시로 돌아간다")
             fails, fallback = 0, None
+            quick = bool(use_wait) and not new and time.monotonic() - started < min(1.0, use_wait / 2)
 
         if need_base and new is not None:
             need_base = False
-            w.mark(new, nxt)                              # 기준 잡기: 지금 있는 것은 알린 셈
+            w.mark([l["id"] for l in new], nxt)          # 기준 잡기: 지금 있는 것은 알린 셈
             log(f"기준 {len(new)}통 — 새로 오는 편지만 본다")
             new = []
         first = False
 
-        if new:
-            w.mark(new, nxt)                              # 먼저 저장 → 깨움 출력 (중복 깨움 방지)
-            wake(a, new)
+        # 초인종 중 서버가 준 편지와 겹치는 것은 뺀다
+        got = [l["id"] for l in (new or [])]
+        ring = [b for b in bells.pending if stem(b) not in got]
+        bells.pending = []
+
+        if new or ring:
+            w.mark(got + [stem(b) for b in ring], nxt)   # 먼저 저장 → 깨움 출력 (중복 깨움 방지)
+            src = "게시판" if not ring else ("초인종" if not new else "게시판+초인종")
+            if ring and new is None:
+                src += " — 서버 불통" if kind == "error" else " — 서버에 아직 없음"
+            wake(a, new or [], src, ring)
             return 0
-        if new is not None:
-            if nxt and nxt != w.cursor:
+        if new is not None and ((nxt and nxt != w.cursor) or w.fresh):
+            if nxt:
                 w.cursor = nxt
-                w.save()
-            elif w.fresh:
-                w.save()
-                w.fresh = False
+            w.save()
 
         if fallback is not None and inbox_py:
             now = vault_letters(inbox_py, a.addr)
             added = sorted((now or set()) - fallback)
             if added:
+                w.mark([stem(n) for n in added])
                 print(f"📬 {a.addr} 앞 새 편지 {len(added)}통 (볼트 폴백 — 서버 불통)")
                 for n in added:
                     print("    ", n)
+                for n in added:
+                    print(bc.BELL_TEXT.format(name=n))
                 print(f"   → python3 {inbox_py} {a.addr} 로 처리하라")
                 print(rearm_hint(a))
                 sys.stdout.flush()
@@ -223,14 +367,15 @@ def run(a):
             else:
                 print(f"새 편지 없음 ({a.addr})")
             return 0
+        if quick:
+            sleep_or_bell(a.interval, bells)             # 서버가 wait 를 모른다 → 짧은 폴링처럼 쉰다
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="board-mail 감시 — 새 편지 오면 요약 출력 후 종료")
     ap.add_argument("addr", help="내 주소, 예: role:coordinator")
-    ap.add_argument("--interval", type=float, default=5, help="폴링 간격(초), 기본 5")
-    ap.add_argument("--wait", type=float, default=DEFAULT_WAIT,
-                    help=f"서버 장기 폴링 초(0=끔, 서버 상한 30), 기본 {DEFAULT_WAIT}")
+    ap.add_argument("--wait", type=float, default=25, help="긴 폴링 대기(초, 서버 최대 30), 0 이면 짧은 폴링. 기본 25")
+    ap.add_argument("--interval", type=float, default=5, help="짧은 폴링 간격·오류 뒤 쉬는 시간(초), 기본 5")
     ap.add_argument("--server", help="서버 주소 (기본 $BOARD_URL)")
     ap.add_argument("--token", help="토큰 (기본 $BOARD_TOKEN 또는 설정 파일 — 명령줄은 비권장)")
     ap.add_argument("--state", help="상태 파일 경로 (기본 <설정폴더>/state/<주소>.json)")
@@ -240,10 +385,10 @@ def main(argv=None):
     ap.add_argument("--fail-limit", type=int, default=3, help="연속 불통 몇 번에 폴백할지, 기본 3")
     ap.add_argument("--fallback-interval", type=float, default=60, help="폴백 중 간격(초), 기본 60")
     ap.add_argument("--inbox-py", help="폴백용 현행 inbox.py 경로 (기본 $BOARD_INBOX_PY)")
-    ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초)")
+    ap.add_argument("--bell-grace", type=float, default=2, help="초인종 뒤 서버를 기다릴 시간(초), 기본 2")
+    ap.add_argument("--latency-log", help="지연 기록 파일 (기본 <설정폴더>/latency.jsonl, - 면 끔)")
+    ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초, 긴 폴링은 wait 를 더함)")
     a = ap.parse_args(argv)
-    if a.once:
-        a.wait = 0                       # --once 는 바로 답을 본다
     bc.utf8_stdio()
     try:
         return run(a)

@@ -6,7 +6,7 @@
 
 설정 찾는 순서 (앞이 이긴다):
   서버 주소  : --server  >  $BOARD_URL  >  <설정폴더>/server  >  http://127.0.0.1:8787
-  토큰       : --token   >  $BOARD_TOKEN  >  <설정폴더>/tokens/<주소__>  >  <설정폴더>/token
+  토큰       : --token   >  $BOARD_TOKEN · $BOARD_MAIL_TOKEN(서버 README 이름)  >  <설정폴더>/tokens/<주소__>  >  <설정폴더>/token
   설정폴더   : $BOARD_MAIL_HOME  >  $XDG_CONFIG_HOME/board-mail  >  ~/.config/board-mail
   상태(커서) : <설정폴더>/state/<주소__>.json
 
@@ -19,6 +19,7 @@ import os
 import random
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +27,7 @@ import urllib.request
 DEFAULT_SERVER = "http://127.0.0.1:8787"
 API = "/v0"
 TIMEOUT = 10
+PAGE = 500                # 서버 limit 최대(API.md v0 상세)
 KST = datetime.timezone(datetime.timedelta(hours=9), "Asia/Seoul")
 
 
@@ -58,8 +60,9 @@ def server_url(cli=None):
 def token_for(addr=None, cli=None):
     if cli:
         return cli
-    if os.environ.get("BOARD_TOKEN"):
-        return os.environ["BOARD_TOKEN"].strip()
+    for k in ("BOARD_TOKEN", "BOARD_MAIL_TOKEN"):
+        if os.environ.get(k):
+            return os.environ[k].strip()
     if addr:
         t = _read(os.path.join(config_dir(), "tokens", url_addr(addr)))
         if t:
@@ -82,7 +85,7 @@ def load_json(path, default):
 def save_json(path, data):
     """원자적 저장 — 쓰다 죽어도 이전 상태가 남는다."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 동시에 써도 임시 파일이 안 겹친다
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
@@ -122,7 +125,7 @@ class Client:
         self.token = token
         self.timeout = timeout
 
-    def request(self, method, path, body=None, query=None):
+    def request(self, method, path, body=None, query=None, timeout=None):
         url = self.server + API + path
         if query:
             q = {k: v for k, v in query.items() if v not in (None, "")}
@@ -135,12 +138,12 @@ class Client:
             headers["Content-Type"] = "application/json; charset=utf-8"
         if self.token:
             if not self.token.isascii():
-                # HTTP 헤더에 못 싣는다 — 잘못 붙여 넣은 토큰. 서버가 401 을 준 것과 같이 다룬다(폴백 아님)
+                # HTTP 헤더에 못 싣는다(잘못 붙여 넣은 토큰) — 죽지 말고 401 과 같이 다룬다(폴백 아님)
                 raise ApiError(401, '{"error": "unauthorized", "message": "토큰에 ASCII 아닌 문자가 있다"}')
             headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             text = e.read().decode("utf-8", "replace")
@@ -160,38 +163,33 @@ class Client:
     def health(self):
         return self.request("GET", "/health")
 
-    def letters(self, addr, since=None, state="unread", wait=0):
-        """한 쪽 → (편지 목록, next_cursor, has_more 또는 None).
-
-        wait>0 이면 서버 장기 폴링(API.md v1 `wait`, 최대 30초): 줄 편지가 없으면 서버가
-        새 편지가 생길 때까지 붙들고 있다가 답한다. 요청 시간 제한은 wait 만큼 늘린다.
-        """
-        query = {"since": since, "state": state}
+    def letters_page(self, addr, since=None, state="unread", limit=None, wait=None):
+        """한 쪽 → (편지 목록, next_cursor, has_more). has_more 를 안 주는 서버면 None."""
+        q = {"since": since, "state": state, "limit": limit}
         if wait:
-            query["wait"] = int(wait)
-        old = self.timeout
-        if wait:
-            self.timeout = max(old, wait + TIMEOUT)
-        try:
-            r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters",
-                             query=query)
-        finally:
-            self.timeout = old
-        if isinstance(r, dict):
-            return letter_list(r), r.get("next_cursor"), r.get("has_more")
-        return letter_list(r), None, False
+            wait = max(1, int(round(wait)))         # 서버는 정수 초만 받는다(최대 30)
+            q["wait"] = str(wait)
+        r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters", query=q,
+                         timeout=(self.timeout + wait) if wait else None)
+        if not isinstance(r, dict):
+            return letter_list(r), None, None
+        return letter_list(r), r.get("next_cursor"), r.get("has_more")
 
-    def all_letters(self, addr, since=None, state="unread", max_pages=50, wait=0):
-        """next_cursor 를 따라 끝까지 → (편지 목록, 마지막 커서). 장기 폴링은 첫 쪽만."""
+    def letters(self, addr, since=None, state="unread"):
+        """한 쪽 → (편지 목록, next_cursor)."""
+        batch, nxt, _ = self.letters_page(addr, since, state)
+        return batch, nxt
+
+    def all_letters(self, addr, since=None, state="unread", wait=None, limit=PAGE, max_pages=1000):
+        """next_cursor 를 따라 끝까지 → (편지 목록, 마지막 커서). wait 는 첫 쪽에만(긴 폴링)."""
         out, cur = [], since
         for i in range(max_pages):
-            batch, nxt, more = self.letters(addr, since=cur, state=state, wait=wait if i == 0 else 0)
+            batch, nxt, more = self.letters_page(addr, since=cur, state=state, limit=limit,
+                                                 wait=wait if i == 0 else None)
             out.extend(batch)
-            if not batch or not nxt or nxt == cur:
-                cur = nxt or cur
-                break
-            cur = nxt
-            if more is False:           # 서버가 끝이라고 했다(has_more 를 안 주면 빈 쪽까지 따라간다)
+            done = (not batch or not nxt or nxt == cur) if more is None else not more
+            cur = nxt or cur
+            if done or not batch:
                 break
         return out, cur
 
@@ -216,24 +214,95 @@ def letter_list(r):
     return []
 
 
-# ── 편지 ───────────────────────────────────────────────────────────────────
-def id_part(addr):
-    """편지 id 안의 발신자 표기 — `role:coordinator` → `role__coordinator` (서버 `store.id_part` 와 같다).
+# ── 같은 기기 초인종 ───────────────────────────────────────────────────────────
+# 현행 같은 기기 초인종 문구 `확인하라 — <파일명>` 을 파일로 건넨다.
+#   감시(board_watch)가 뜨면 <설정폴더>/bell/<주소__>/ 를 만든다 = 「이 기기에서 이 주소를 감시 중」.
+#   board_send 는 받는 주소의 bell 폴더가 이 기기에 있으면 `<id>.ring` 에 그 문구를 쓴다.
+#   감시는 초인종을 보면 서버를 바로 확인하고, 서버에 없으면(폴백·서버 불통) 초인종 문구로 깨운다.
+BELL_TEXT = "확인하라 — {name}"
+BELL_LINE = re.compile(r"확인하라\s*[—-]+\s*(\S+)")
 
-    id 에는 `:` 를 쓰지 않는다(API.md v1): URL 경로·볼트 파일명(Windows)에 그대로 쓰기 때문.
-    """
-    return re.sub(r"[^A-Za-z0-9_.\-]", "-", str(addr).replace(":", "__"))
+
+def bell_dir(addr):
+    return os.path.join(config_dir(), "bell", url_addr(addr))
 
 
-def new_letter_id(sender, now=None):
-    """`YYMMDD-HHMMSS_<from__>_<6자리 난수>` (Asia/Seoul). 예: `261105-122210_role__coordinator_119658`."""
+def bell_boards():
+    root = os.path.join(config_dir(), "bell")
+    try:
+        return [n.replace("__", ":", 1) for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
+    except OSError:
+        return []
+
+
+def ring(addr, name, key=None):
+    """addr 의 이 기기 초인종을 누른다. 감시 폴더가 없으면 False."""
+    d = bell_dir(addr)
+    if not os.path.isdir(d):
+        return False
+    key = re.sub(r"[^A-Za-z0-9_.-]", "_", key or name)
+    tmp = os.path.join(d, "." + key + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(BELL_TEXT.format(name=name) + "\n")
+    os.replace(tmp, os.path.join(d, key + ".ring"))
+    return True
+
+
+def take_bells(addr):
+    """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
+    d = bell_dir(addr)
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".ring"))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(d, n)
+        text = _read(p)
+        try:
+            os.remove(p)
+        except OSError:
+            continue                         # 다른 감시가 먼저 가져갔다
+        found = BELL_LINE.findall(text)
+        out.extend(found or [n[:-5]])
+    return out
+
+
+# ── 지연 계측 ─────────────────────────────────────────────────────────────────
+def parse_time(s):
+    if not s:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=KST)
+
+
+def latency_ms(created_at, now=None):
+    t = parse_time(created_at)
+    if t is None:
+        return None
     now = now or datetime.datetime.now(KST)
-    return f"{now:%y%m%d-%H%M%S}_{id_part(sender)}_{random.SystemRandom().randrange(10**6):06d}"
+    return int(round((now - t).total_seconds() * 1000))
 
 
-def normalize_id(lid):
-    """옛 클라이언트가 만든 `…_role:coordinator_…` 꼴 id 를 서버가 받는 꼴로 — `:` → `__`."""
-    return str(lid).strip().replace(":", "__")
+def latency_log_path():
+    return os.path.join(config_dir(), "latency.jsonl")
+
+
+def append_jsonl(path, rows):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+# ── 편지 ───────────────────────────────────────────────────────────────────
+def new_letter_id(sender, now=None):
+    """`YYMMDD-HHMMSS_<from>_<6자리 난수>` (Asia/Seoul). id 에 `:` 금지라 from 은 `role__coordinator` 꼴(서버와 같다)."""
+    now = now or datetime.datetime.now(KST)
+    return f"{now:%y%m%d-%H%M%S}_{url_addr(sender)}_{random.SystemRandom().randrange(10**6):06d}"
 
 
 def as_list(v):
