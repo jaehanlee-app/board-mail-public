@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, integration, "wp*", perf-fixes, ops-migration, e2e-tests]
+    branches: [main, "wp*", perf-fixes, ops-migration, e2e-tests]   # integration 은 PR 로 돈다(두 번 돌지 않게)
   pull_request:
   workflow_dispatch:
 
@@ -42,6 +42,8 @@ jobs:
         run: make test-roundtrip
       - name: 배포
         run: make test-deploy
+      - name: 토큰 배정·세션 훅·이전 리허설
+        run: make test-provision test-hook test-rehearsal
       - name: 웹
         run: make test-web
       - name: 공통 측정 e2e (짧게)

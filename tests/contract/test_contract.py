@@ -140,7 +140,9 @@ class Boards(Base):
         for a in TOKENS["boards"]:
             self.assertEqual(addrs.get(a), a.replace(":", "__"))
         st, r = self.srv.call("GET", "/v0/boards", token=tok("role:coordinator"))
-        self.assertEqual(r["boards"], [{"address": "role:coordinator", "url": "role__coordinator"}])
+        self.assertEqual([(b["address"], b["url"]) for b in r["boards"]], [("role:coordinator", "role__coordinator")])
+        for k in ("unread", "letters", "open", "last_activity"):                # API v1 #14
+            self.assertIn(k, r["boards"][0])
         st, r = self.srv.call("GET", "/v0/boards")
         self.assertEqual(st, 401)
 

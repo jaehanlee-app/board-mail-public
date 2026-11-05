@@ -1,12 +1,12 @@
 # board-mail — 한 줄 명령.  make dev · make test · make test-fast · make e2e · make resync
 PY ?= python3
 
-.PHONY: dev test test-fast test-server test-client test-contract test-roundtrip test-deploy test-web e2e resync clean
+.PHONY: dev test test-fast test-server test-client test-contract test-roundtrip test-deploy test-provision test-hook test-rehearsal test-web e2e resync clean
 
 dev:            ## 개발 서버 + 시험 토큰 + 클라이언트 설정(.dev/)  — HOST=0.0.0.0 make dev 면 폰에서 접속
 	$(PY) tools/dev.py
 
-test: test-server test-client test-contract test-roundtrip test-deploy test-web   ## 전체 시험
+test: test-server test-client test-contract test-roundtrip test-deploy test-provision test-hook test-rehearsal test-web   ## 전체 시험
 	@echo "✅ 전체 시험 통과"
 
 test-fast: test-server test-contract   ## 빠른 확인
@@ -21,6 +21,12 @@ test-roundtrip: ## 볼트 편지 바이트 왕복
 	$(PY) -m unittest discover -s tests/roundtrip -t .
 test-deploy:
 	$(PY) -m unittest discover -s tests/deploy -t .
+test-provision: ## 80명 토큰 배정(provision.py)
+	$(PY) -m unittest discover -s tests/provision -t .
+test-hook:      ## 세션 훅(감시 자동 장전)
+	$(PY) -m unittest discover -s tests/session_hook -t .
+test-rehearsal: ## P1→P3 이전 리허설 축소판(120통)
+	$(PY) -m unittest tests.test_rehearsal_small
 test-web:
 	$(PY) -m unittest web.tests.test_ntfy_bridge
 	@if command -v node >/dev/null; then node web/tests/md_test.js; else echo "(node 없음 — md_test 건너뜀)"; fi
