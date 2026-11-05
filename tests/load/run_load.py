@@ -169,6 +169,39 @@ class Writer(threading.Thread):
             t.join()
 
 
+class PhoneSweeper(threading.Thread):
+    """폰 웹 첫 화면 흉내(5초마다): `GET /v0/boards?user=1&reader=user` 한 번에 수가 오면 그것으로 끝,
+    없으면(v0) 게시판 80개의 안 읽은 편지를 차례로 묻는다(세션 C 지적, PR #3 댓글). 이어서 /v0/admin/stats."""
+
+    def __init__(self, base, toks, boards, duration):
+        super().__init__(daemon=True)
+        self.base, self.tok, self.boards, self.duration = base, toks["admin"], boards, duration
+        self.sweeps, self.reqs, self.boards_call, self.stats_call = [], [], [], []
+
+    def run(self):
+        c = bm.Conn(self.base, self.tok)
+        end = time.time() + self.duration - 2
+        while time.time() < end:
+            t0 = time.time()
+            # v1: 게시판 목록 한 번에 unread·letters·open 수(세션 A b3d16e7) — 폰 첫 화면
+            st, d = c.req("GET", "/v0/boards?user=1&reader=user")
+            self.boards_call.append((time.time() - t0) * 1000)
+            if not (st == 200 and d["boards"] and "unread" in d["boards"][0]):
+                # v0: 수가 없으면 게시판마다 따로 묻는다
+                for b in self.boards:
+                    t1 = time.time()
+                    c.req("GET", "/v0/boards/%s/letters?state=unread&reader=user&limit=100"
+                          % bm.url_addr(b))
+                    self.reqs.append((time.time() - t1) * 1000)
+            self.sweeps.append((time.time() - t0) * 1000)
+            t1 = time.time()
+            st, _ = c.req("GET", "/v0/admin/stats")
+            if st == 200:
+                self.stats_call.append((time.time() - t1) * 1000)
+            time.sleep(max(0, 5 - (time.time() - t0)))
+        c.close()
+
+
 # ── 시나리오 ────────────────────────────────────────────────────────────────
 SCEN = {
     "steady5": {"interval": 5, "ack": True},
@@ -177,6 +210,7 @@ SCEN = {
     "long": {"interval": 0, "wait": 25, "ack": True},
     "cold": {"interval": 0, "drain": True, "ack": False, "sync": True},
     "writes": {"interval": 5, "ack": True},
+    "phone": {"interval": 5, "ack": True, "phone": True},
 }
 
 
@@ -196,13 +230,18 @@ def scenario(name, srv, toks, boards, a):
     else:
         items = [(b, toks["boards"][b], head) for b in boards]
         duration = a.duration
-        rate = a.write_rate if name == "writes" else a.rate
+        rate = a.write_rate if name in ("writes", "phone") else a.rate
     w = Writer(base, toks, boards, rate, duration - (6 if name != "cold" else 0),
                threads=4 if rate > 5 else 1)
+    ph = PhoneSweeper(base, toks, boards, duration) if cfg.get("phone") else None
     with bm.CpuMeter(srv) as cm:
         w.start()
+        if ph:
+            ph.start()
         res = run_watchers(base, items, cfg, duration)
         w.join()
+        if ph:
+            ph.join()
     lat = [x for r in res for x in r["lat"]]
     ack = [x for r in res for x in r["ack"]]
     deliv = [x for r in res for x in r["deliv"]]
@@ -213,10 +252,15 @@ def scenario(name, srv, toks, boards, a):
         "polls": sum(r["polls"] for r in res), "errors": sum(r["errs"] for r in res) + w.errs,
         "dups": sum(r["dups"] for r in res),
         "poll": bm.summ(lat), "ack": bm.summ(ack), "deliv": bm.summ(deliv),
-        "post": bm.summ(w.lat), "sent": len(w.sent), "deliveries_expected": expected,
+        "post": bm.summ(w.lat), "sent": len(w.sent), "rate": rate, "deliveries_expected": expected,
         "deliveries_got": got, **cm.result(),
     }
     out["rps"] = out["polls"] / duration
+    if ph:
+        out["phone_sweep"] = bm.summ(ph.sweeps)
+        out["phone_req"] = bm.summ(ph.reqs)
+        out["phone_boards"] = bm.summ(ph.boards_call)
+        out["phone_stats"] = bm.summ(ph.stats_call)
     if name == "cold":
         drains = [r["drain_s"] for r in res if r["drain_s"] is not None]
         out["drain"] = bm.summ([x * 1000 for x in drains])
@@ -250,6 +294,18 @@ def md_table(rows, meta):
             f(r["ack"]["p50"]), f(r["ack"]["p95"]), f(r["ack"]["max"]),
             deliv, got, r["dups"], r["errors"], r["cpu_avg"], r["cpu_peak"], r["rss_mb"],
             r["threads_max"]))
+    for r in rows:
+        if r.get("phone_sweep"):
+            L.append("")
+            f = bm.fmt_ms
+            L.append("폰 첫 화면(감시 80 × 5초 + 발신 %.0f/s 동안, %d회): 화면 하나 p50 %s / p95 %s / 최대 %s ms · "
+                     "`/v0/boards?reader=user` p50 %s / p95 %s / 최대 %s ms · 게시판별 따로 묻기 %d건 p50 %s ms · "
+                     "`/v0/admin/stats` p50 %s / p95 %s / 최대 %s ms"
+                     % (r.get("rate", 0), r["phone_sweep"]["n"], f(r["phone_sweep"]["p50"]),
+                        f(r["phone_sweep"]["p95"]), f(r["phone_sweep"]["max"]),
+                        f(r["phone_boards"]["p50"]), f(r["phone_boards"]["p95"]), f(r["phone_boards"]["max"]),
+                        r["phone_req"]["n"], f(r["phone_req"]["p50"]),
+                        f(r["phone_stats"]["p50"]), f(r["phone_stats"]["p95"]), f(r["phone_stats"]["max"])))
     L.append("")
     L.append("쓰기(발신 POST) 지연: " + "; ".join(
         "%s %s / %s / %s ms (%d통)" % (r["scenario"], bm.fmt_ms(r["post"]["p50"]),
@@ -269,7 +325,7 @@ def main():
     ap.add_argument("--cold-timeout", type=float, default=180)
     ap.add_argument("--rate", type=float, default=2.0, help="발신 편지/초")
     ap.add_argument("--write-rate", type=float, default=20.0, help="writes 시나리오의 편지/초")
-    ap.add_argument("--scenarios", default="steady5,steady1,long,writes,flood,cold")
+    ap.add_argument("--scenarios", default="steady5,steady1,long,writes,phone,flood,cold")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--db", help="이미 시드된 DB 를 재사용(복사해 씀)")
     ap.add_argument("--out", default=None)

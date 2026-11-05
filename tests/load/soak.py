@@ -157,7 +157,13 @@ def _admin_proc(port, toks, boards, end_at, q):
             ev.append((time.time(), "admin_list", (time.time() - t0) * 1000))
             if st == 200:
                 cur = d["next_cursor"]
+            t1 = time.time()
+            st, _ = c.req("GET", "/v0/boards?user=1&reader=user")     # 폰 첫 화면(v1 은 수 포함)
+            ev.append((time.time(), "boards", (time.time() - t1) * 1000))
             if time.time() - last_export > 10:
+                t1 = time.time()
+                c.req("GET", "/v0/admin/stats")
+                ev.append((time.time(), "stats", (time.time() - t1) * 1000))
                 t1 = time.time()
                 c.req("GET", "/v0/export?since=%d&limit=100" % rnd.randint(0, 100000))
                 ev.append((time.time(), "export", (time.time() - t1) * 1000))
@@ -273,7 +279,8 @@ def main():
     dup = sum(w["dup"] for w in watch)
     # 분 단위 표
     ev = [e for w in watch for e in w["ev"]] + send["ev"] + adm["ev"]
-    kinds = ["deliv_long", "deliv_poll", "poll", "ack", "post", "admin_list", "export", "join_drain"]
+    kinds = ["deliv_long", "deliv_poll", "poll", "ack", "post", "admin_list", "export", "join_drain",
+             "boards", "stats"]
     mins = int(dur // 60) or 1
     rows = []
     for m in range(mins):
@@ -328,6 +335,10 @@ def main():
           "| 전달 5초 폴링 p50 / p95 / 최대 ms | %s / %s / %s |" % (f(t["deliv_poll"]["p50"]), f(t["deliv_poll"]["p95"]), f(t["deliv_poll"]["max"])),
           "| 발신 POST p50 / p95 / 최대 ms | %s / %s / %s |" % (f(t["post"]["p50"]), f(t["post"]["p95"]), f(t["post"]["max"])),
           "| 새 감시 since=0 다 받기 p50 / 최대 ms | %s / %s |" % (f(t["join_drain"]["p50"]), f(t["join_drain"]["max"])),
+          "| ack p50 / p95 / 최대 ms | %s / %s / %s |" % (f(t["ack"]["p50"]), f(t["ack"]["p95"]), f(t["ack"]["max"])),
+          "| 5초 폴링 응답 p50 / p95 / 최대 ms | %s / %s / %s |" % (f(t["poll"]["p50"]), f(t["poll"]["p95"]), f(t["poll"]["max"])),
+          "| 폰 `/v0/boards?reader=user` p50 / p95 / 최대 ms | %s / %s / %s |" % (f(t["boards"]["p50"]), f(t["boards"]["p95"]), f(t["boards"]["max"])),
+          "| `/v0/admin/stats` p50 / p95 / 최대 ms | %s / %s / %s |" % (f(t["stats"]["p50"]), f(t["stats"]["p95"]), f(t["stats"]["max"])),
           "| 서버 CPU 평균 | %.0f%% |" % summary["cpu_avg"],
           "| RSS 처음 → 끝 | %.0f → %.0f MB |" % (summary["rss_first"], summary["rss_last"]),
           "| 스레드 최대 · WAL 최대 · DB | %d · %.1f MB · %.0f MB |" % (summary["threads_max"], summary["wal_max_mb"], summary["db_mb"]),
