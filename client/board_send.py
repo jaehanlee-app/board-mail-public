@@ -79,6 +79,7 @@ def main(argv=None):
     ap.add_argument("--with-meta", action="store_true", help="나머지 frontmatter 를 meta 로 함께 보낸다")
     ap.add_argument("--no-write-id", action="store_true", help="만든 id 를 파일에 적지 않는다")
     a = ap.parse_args(argv)
+    bc.utf8_stdio()
 
     if a.file == "-":
         text = sys.stdin.read()

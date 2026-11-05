@@ -48,6 +48,7 @@ def main(argv=None):
     ap.add_argument("--ack-all", action="store_true", help="목록의 열린 편지 전부 수신 확인")
     ap.add_argument("--json", action="store_true", help="JSON 으로 출력")
     a = ap.parse_args(argv)
+    bc.utf8_stdio()
 
     token = bc.token_for(a.addr, a.token)
     if not token:

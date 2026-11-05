@@ -132,6 +132,7 @@ def run(a):
     fails = 0
     fallback = None          # 폴백 중이면 볼트 기준 파일 집합
     first = True
+    need_base = w.fresh and a.baseline   # 첫 성공 폴링을 기준으로 삼는다
     log(f"👀 {a.addr} 감시 시작 — {c.server} · {a.interval:g}초 간격 · 상태 {w.path}")
 
     while True:
@@ -163,7 +164,8 @@ def run(a):
                 log("✅ 서버 복구 — 게시판 감시로 돌아간다")
             fails, fallback = 0, None
 
-        if first and w.fresh and a.baseline and new is not None:
+        if need_base and new is not None:
+            need_base = False
             w.mark(new, nxt)                              # 기준 잡기: 지금 있는 것은 알린 셈
             log(f"기준 {len(new)}통 — 새로 오는 편지만 본다")
             new = []
@@ -216,6 +218,7 @@ def main(argv=None):
     ap.add_argument("--inbox-py", help="폴백용 현행 inbox.py 경로 (기본 $BOARD_INBOX_PY)")
     ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초)")
     a = ap.parse_args(argv)
+    bc.utf8_stdio()
     try:
         return run(a)
     except KeyboardInterrupt:

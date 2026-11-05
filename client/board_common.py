@@ -88,6 +88,20 @@ def save_json(path, data):
     os.replace(tmp, path)
 
 
+def utf8_stdio():
+    """Windows(cp949) 콘솔·파이프에서 이모지·한글 출력이 죽지 않게 UTF-8 로 맞춘다."""
+    import sys
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", "") or "").lower().replace("-", "")
+        if hasattr(s, "reconfigure") and enc != "utf8":
+            try:
+                s.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 # ── HTTP ───────────────────────────────────────────────────────────────────
 class Unreachable(Exception):
     """서버에 닿지 못함(접속 거부·시간 초과·5xx) — 폴백 대상."""

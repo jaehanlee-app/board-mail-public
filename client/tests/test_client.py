@@ -403,5 +403,23 @@ class WatchTest(Base):
         self.assertIn("서버 불통", out)
 
 
+# ── 실제 프로세스 (Claude Code 백그라운드 명령과 같은 방식) ─────────────────────
+class ProcessTest(Base):
+    def test_subprocess_exits_on_letter(self):
+        import subprocess
+        with FakeServer(TOK) as srv:
+            env = dict(os.environ, BOARD_URL=srv.url, BOARD_TOKEN="tok-meta", PYTHONIOENCODING="")
+            env.pop("PYTHONIOENCODING")
+            p = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(HERE), "board_watch.py"),
+                                  ME, "--interval", "0.1"], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            time.sleep(0.8)
+            self.assertIsNone(p.poll(), "편지 없이 끝나면 안 된다")
+            srv.store.add(**{"from": OTHER, "to": [ME], "subject": "깨워라"})
+            out, err = p.communicate(timeout=10)
+            self.assertEqual(p.returncode, 0, err)
+            self.assertIn("깨워라", out.decode("utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
