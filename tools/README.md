@@ -7,6 +7,7 @@ Python 3.8+ 표준 라이브러리만. 저장소 루트에서 돌린다. 서버 
 | `vault_import.py DIR` | 볼트 편지 폴더 → 게시판 일괄 가져오기 | 관리자 |
 | `vault_export.py OUT` | 게시판 편지 → 볼트 형식 `.md` (증분·대조 가능) | 관리자 |
 | `assign_boards.py` | 직원 명단 → 주소별 토큰 일괄 발급·기기별 꾸러미 | 서버 DB 직접(호스트에서) |
+| `measure.py` | 단계 판정 측정: 지연 중앙값/p90/최대, 미확인·누락 후보, 의심 중복 | 관리자 |
 | `vaultfmt.py` | 바이트 왕복 규칙(`meta.vault_fmt`) | — |
 | `boardhttp.py` | 서버 URL·토큰 찾기, 재시도 HTTP | — |
 
@@ -28,6 +29,9 @@ python3 tools/vault_import.py ~/vault/_meta/handoffs --report import-report.json
 - 게시판 배정: `to`·`cc` 주소마다, `to: all` 은 방송. 접두어 없는 `team-infra` 는 `role:lead`·`proj:team-infra` 둘 다. `to` 가 비면 `for_program` 앞, 그것도 없으면 `--orphan-to`(기본 `user`=폰). `all` 과 다른 주소가 섞이면 to=all, 나머지 cc.
 - 접두어 없는 `from` 은 `--from-prefix`(기본 `role`)를 붙인다. `impact` 가 low/medium/high 밖이면 빈 값(원문은 보존).
 - 끝에 토큰이 없던 주소를 알려 준다 → `assign_boards.py`.
+- `--ack closed|all`: **이번에 새로 들어간** 편지를 받는 게시판마다 읽음 처리(관리자 대리 ack). `closed` = status 가 open 이 아닌 것만(전환 때 묵은 편지로 80명이 깨지 않게), `all` = 전부(장애 중 볼트로 이미 전달된 편지 메우기). 이미 있던 편지(중복)는 건드리지 않는다.
+- `--state FILE`: 파일 mtime·크기를 기록해 다음엔 바뀐 파일만 읽는다(주기 실행 — `deploy/macos` 의 import 작업).
+- `--status open`: 열린 편지만.
 - 종료 코드 0 성공 · 1 오류 있음 · 2 설정 오류.
 
 ## 내보내기
@@ -41,6 +45,7 @@ python3 tools/vault_export.py ~/vault/_meta/handoffs --check
 ```
 
 - 가져온 편지는 원본 파일 이름·바이트 그대로, 게시판에서 처음 쓴 편지는 `<id>.md`(서버 형식, 끝에 `id:`).
+- 같은 id 의 편지가 볼트에 **다른 이름으로** 이미 있으면(예: `client/board_send.py` 가 쓰고 올린 원본) 사본을 만들지 않는다(「다른 이름으로 있음」).
 - 기존 파일과 내용이 다르면 기본은 덮지 않고 `≠` 로 보고(볼트가 정본). `--overwrite` 로 바꿔 쓴다.
 - `--state` 파일에 커서를 남겨 다음엔 새 편지만. launchd 로 주기 실행 예: `deploy/macos/com.board-mail.export.plist.in`.
 
@@ -68,10 +73,17 @@ python3 tools/assign_boards.py issue roster.csv --stage P2 --out ~/board-mail-to
 
 자세한 절차는 `docs/MIGRATION.md` §6.
 
+## 측정
+
+```bash
+python3 tools/measure.py --since-time 2026-11-06T09:00 --late 600
+```
+지연 = 수신 게시판 `acked_at − created_at`(서버 시계). 10분(`--late`) 넘게 미확인이면 누락 후보. 내용 같고 id 다른 편지는 의심 중복. 종료 코드 0 = 누락 후보·의심 중복 0.
+
 ## 시험
 
 ```bash
 python3 -m unittest discover -s tests/roundtrip -t . -v
 ```
 
-합성 편지 240통(`tests/roundtrip/gen_letters.py`, 꼴 29가지)을 실제 서버로 가져오고 내보내 **원본과 바이트 비교**, 재가져오기 중복 0, `--check` 전부 같음, 게시판별(to·cc·방송·접두어 없는 이름) 배정이 서버 목록과 일치, 폴더 안 같은 id·frontmatter 없는 파일·비밀 마스킹, 게시판 출신 편지 형식을 본다.
+합성 편지 240통(`tests/roundtrip/gen_letters.py`, 꼴 29가지)을 실제 서버로 가져오고 내보내 **원본과 바이트 비교**, 재가져오기 중복 0, `--check` 전부 같음, 게시판별(to·cc·방송·접두어 없는 이름) 배정이 서버 목록과 일치, 폴더 안 같은 id·frontmatter 없는 파일·비밀 마스킹, 게시판 출신 편지 형식, `--ack closed`(새로 든 것만·cc 게시판 포함), `--state`(바뀐 파일만), `board_send` 꼴 원본이 있으면 사본을 안 만듦, `measure.py` 를 본다. `test_with_client.py` 는 `client/`(PR #1)가 있으면 실제 `board_watch.py`·`board_send.py` 와 함께 돈다(없으면 건너뜀).

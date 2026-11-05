@@ -11,4 +11,8 @@
 - `client/` — WP2 감시·재장전·inbox 연동 (세션 B)
 - `web/` — WP3 폰 웹(PWA) (세션 C)
 - `tests/e2e/` — 공통 측정(지연·누락 0·중복 0·재시작 복구)·폴백 (세션 D)
+- `tools/` — 볼트 편지 일괄 가져오기·내보내기(바이트 왕복)·주소별 토큰 배정·판정 측정 (세션 H)
+- `deploy/` — dev1 launchd 상시 구동·재시작·백업·로그 회전, Tailscale 바인딩, NAS 도커 대안 (세션 H)
+- `docs/MIGRATION.md` — P0~P4 이전 절차·점검표·롤백·80명 주소 배정 / `docs/USER_GUIDE.md` — 폰·직원 세션 사용법 (세션 H)
+- `tests/roundtrip/`·`tests/deploy/` — 왕복 240통·배포 시험 (세션 H)
 - `API.md` — 세션 A가 먼저 쓰고 모두가 따르는 계약
