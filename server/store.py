@@ -206,6 +206,9 @@ class Store:
         self.listeners = []                       # 새 편지 훅 fn(letter_summary) — 푸시 등
         self._memory_conn = None
         self.migration_backup = None
+        self._gen = 0                              # 쓰기마다 +1 — 통계 캐시 무효화
+        self._stats_cache = {}
+        self._stats_lock = threading.Lock()
         if self.path == ":memory:":
             self._memory_conn = self._open()
         self.init()
@@ -419,7 +422,23 @@ class Store:
         return out
 
     def board_stats(self, board, reader=None):
-        """게시판 하나: 받은 편지 수·안 읽은 수(reader 기준)·열린 편지·최근 활동."""
+        """게시판 하나: 받은 편지 수·안 읽은 수(reader 기준)·열린 편지·최근 활동.
+
+        쓰기가 없었으면 지난 결과를 그대로 준다(폰이 게시판 80개를 자주 새로 봐도 DB 를 안 읽게)."""
+        key = (board, reader)
+        gen = self._gen
+        with self._stats_lock:
+            hit = self._stats_cache.get(key)
+        if hit and hit[0] == gen:
+            return dict(hit[1])
+        out = self._board_stats(board, reader)
+        with self._stats_lock:
+            if len(self._stats_cache) > 4096:
+                self._stats_cache.clear()
+            self._stats_cache[key] = (gen, out)
+        return dict(out)
+
+    def _board_stats(self, board, reader=None):
         with self._read_gate:
             reader = reader or board
             stem = addr_stem(board)
@@ -1000,5 +1019,6 @@ class _Tx:
             else:
                 c.execute("ROLLBACK")
         finally:
+            self.store._gen += 1           # 잠금 안 — 통계 캐시를 지금 무효로
             self.store._write_lock.release()
         return False

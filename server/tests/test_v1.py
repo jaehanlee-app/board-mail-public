@@ -53,6 +53,19 @@ class V1Test(unittest.TestCase):
         self.assertEqual((one["unread"], one["open"], one["tokens"]), (3, 3, 1))
         self.assertEqual(self.req("GET", "/v0/boards/role__lead", self.other)[0], 403)
 
+    def test_board_stats_cache_invalidates_on_write(self):
+        ids = [self.post(self.meta, L("role:coordinator", ["role:lead"]))[1]["id"] for _ in range(3)]
+        un = lambda: {x["address"]: x for x in self.req("GET", "/v0/boards", self.admin)[1]["boards"]}[
+            "role:lead"]["unread"]
+        self.assertEqual((un(), un()), (3, 3))                 # 두 번째는 캐시
+        self.req("POST", "/v0/letters/%s/ack" % ids[0], self.infra)
+        self.assertEqual(un(), 2)
+        self.post(self.meta, L("role:coordinator", ["role:lead"]))
+        self.assertEqual(un(), 3)
+        self.req("POST", "/v0/letters/%s/status" % ids[1], self.infra, {"status": "done"})
+        _, one = self.req("GET", "/v0/boards/role__lead", self.infra)
+        self.assertEqual(one["open"], 3)
+
     def test_reader_unread_in_boards(self):
         _, a = self.post(self.meta, L("role:coordinator", ["role:lead"]))
         self.req("POST", "/v0/letters/%s/ack" % a["id"], self.admin)       # 폰(user)이 읽음
