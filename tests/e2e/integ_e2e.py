@@ -890,6 +890,8 @@ def main():
     ap.add_argument("--long-max-ms", type=float, default=2000)
     ap.add_argument("--watch-arg", action="append", default=[], help="board_watch 에 더 줄 인자(대화·재장전)")
     a = ap.parse_args()
+    if a.out:
+        a.out = os.path.abspath(a.out)      # 하위 프로세스(node 등)는 다른 cwd 에서 돈다
     a.watch_args = a.watch_arg
     if a.quick:
         for k, v in dict(people=20, letters=120, reloads=100, lat_n=10, lat_n_short=5, offline_n=4, drain_secs=25,

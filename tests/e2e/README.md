@@ -159,4 +159,5 @@ SPEC 은 허용 상한을 **미확인(P0에서 정함)**으로 둔다 → 아래
 | 날짜 | 서버 | 조건 | 결과 | 보고 |
 |---|---|---|---|---|
 | 261105 | wp1-server `68adbee` | 기본(폴링 1s · 80게시판×2s×60s) | 🟢 전부 합격 | [`reports/261105-wp1-68adbee-full.md`](reports/261105-wp1-68adbee-full.md) |
+| 261105 | **integration** (bb247e6 + e2e 602426d) | 전체판 `E2E_FULL=1 tests/e2e/ci.sh` — 단위·계약 · S1~S8·S5b · C1~C5(80명·600통·재장전 1000회) · 폰 | 🟢 실서버 단계 전부 합격 · C 는 🟠 조건부(KD-1) | [`api`](reports/261105-integration-full-api.md) · [`integ`](reports/261105-integration-full-integ.md) · [`phone`](reports/261105-integration-phone.md) · [스크린샷](reports/phone-261105/) |
 | 261105 | wp1-server `636a0e4` | S1·S5 만, 폴링 5s(wp2-client 기본값) · 80게시판×5s×60s | 🟢 합격 | [`reports/261105-wp1-636a0e4-poll5s.md`](reports/261105-wp1-636a0e4-poll5s.md) |

@@ -196,6 +196,8 @@ def main():
     ap.add_argument("--workdir")
     ap.add_argument("--out")
     a = ap.parse_args()
+    if a.out:
+        a.out = os.path.abspath(a.out)      # 하위 프로세스(node 등)는 다른 cwd 에서 돈다
     if not shutil.which("node"):
         print("node 없음 — 폰 시험 건너뜀")
         return 0

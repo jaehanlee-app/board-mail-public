@@ -887,6 +887,8 @@ def main():
     ap.add_argument("--load-p95", type=float, default=0.5)
     ap.add_argument("--seed", type=int)
     a = ap.parse_args()
+    if a.out:
+        a.out = os.path.abspath(a.out)      # 하위 프로세스(node 등)는 다른 cwd 에서 돈다
     if a.wp1:
         a.wp1 = os.path.abspath(a.wp1)
         sv = os.path.join(os.path.abspath(a.wp1), "server")
