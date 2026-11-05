@@ -304,6 +304,15 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(rep["counts"]["error"], 0, out)
         self.assertTrue((dest / (r1["id"].replace(":", "__") + ".md")).is_file())
         self.assertGreaterEqual(int(json.loads(state.read_text())["cursor"]), int(r2["cursor"]))
+        # 영영 실패하는 편지는 GIVE_UP 번 뒤 커서를 더 붙잡지 않는다(상태에 남아 보고)
+        st, r3 = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "role:coordinator", "to": ["role:r46"], "subject": "셋", "body_md": "3"})
+        (dest / (r3["id"].replace(":", "__") + ".md")).mkdir()
+        for i in range(vault_export.GIVE_UP + 1):
+            rc, rep, out = self.report(vault_export, [str(dest), "--state", str(state)] + self.args)
+        stj = json.loads(state.read_text())
+        self.assertGreaterEqual(int(stj["cursor"]), int(r3["cursor"]))
+        self.assertGreaterEqual(stj["fails"][r3["id"]], vault_export.GIVE_UP)
 
     def test_c_moved_file_keeps_id_and_name_clashes(self):
         """(검토 2) id 는 파일 이름에서만 — 볼트에서 archive/ 로 옮겨도 같은 id 라 내보내기가 되살리지 않고

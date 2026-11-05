@@ -97,7 +97,7 @@ watch (백그라운드) ── 주소당 하나만 (pid 파일). 두 번째는 �
 |---|---|---|---|
 | 서버 응답 없음·5xx | 감시가 **연속 3번** 못 닿음 | 아무것도 안 해도 된다 — 감시가 볼트 감시로 바뀐다. 깨면 `(볼트 폴백 — 서버 불통)` → §1.5 처리 → 재장전 | `ctl.sh status/logs`, 복구 |
 | 보내기 실패 | `board_send.py` 코드 1 | 파일은 이미 볼트에 있다 → 그대로 둔다. 급하면 같은 기기는 초인종이 이미 울렸다 | 복구 뒤 가져오기가 싣는다 |
-| 복구 | 감시가 서버에 다시 닿음 | 없음(조용히 돌아간다, 깨지 않는다) | `vault_import.py <handoffs> --ack all --state …` — 장애 중 볼트로 오간 편지를 게시판에 **읽음으로** 싣는다(다시 깨우지 않게). `measure.py`·`vault_export.py --check` 대조 |
+| 복구 | 감시가 서버에 다시 닿음 | 없음(조용히 돌아간다, 깨지 않는다) | `vault_import.py <handoffs> --recursive --ack all --state …` — 장애 중 볼트로 오간 편지를 게시판에 **읽음으로** 싣는다(다시 깨우지 않게). `measure.py`·`vault_export.py --check` 대조 |
 | 토큰·인증 거절(401/403) | 감시 코드 2 | **폴백 아님.** 재장전하지 말고 resource@<기기> 에 알림, 임시로 `inbox_watch.py` | 토큰 재발급(`provision.py run … --rotate` 또는 `server.admin issue`) |
 | 오래 못 살림(반나절+) | 운영 판단 | role:coordinator 방송 「볼트 편지로」 — 감시는 그대로 두면 폴백으로 돈다 | MIGRATION §8 |
 
