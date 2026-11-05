@@ -52,6 +52,8 @@ def _scalar(v):
 
 
 FM_HINT = "_fm"     # meta 안의 왕복 보조 정보 — frontmatter 로는 안 나간다
+# 다른 도구의 보조 정보도 frontmatter 로 내보내지 않는다(tools/vaultfmt.py 의 vault_fmt — 세션 H)
+INTERNAL_META = {FM_HINT, "vault_fmt"}
 
 
 def _canonical_list(lst):
@@ -60,7 +62,7 @@ def _canonical_list(lst):
 
 def frontmatter_fields(letter):
     """(키, 값문자열) 목록을 frontmatter 순서대로."""
-    meta = {k: v for k, v in (letter.get("meta") or {}).items() if k != FM_HINT}
+    meta = {k: v for k, v in (letter.get("meta") or {}).items() if k not in INTERNAL_META}
     created = letter.get("created_at", "")
     yymmdd = created[2:4] + created[5:7] + created[8:10] if len(created) >= 10 else ""
     cols = {

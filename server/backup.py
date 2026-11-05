@@ -41,9 +41,15 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
+        # 사본은 WAL 머리를 물려받는다 → 닫을 때 `-wal`·`-shm` 이 남는다(세션 H 보고). 사본은 DELETE 모드로.
+        dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()
         src.close()
+    for suffix in ("-wal", "-shm"):
+        p = pathlib.Path(str(dst_path) + suffix)
+        if p.exists():
+            p.unlink()
 
 
 def verify(path):

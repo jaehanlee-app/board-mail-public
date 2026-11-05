@@ -343,7 +343,9 @@ class ApiTest(unittest.TestCase):
         self.assertIn("role:lead", addrs)
         self.assertNotIn("all", addrs)
         _, mine = self.s.req("GET", "/v0/boards", self.infra)
-        self.assertEqual(mine["boards"], [{"address": "role:lead", "url": "role__lead"}])
+        self.assertEqual([(x["address"], x["url"]) for x in mine["boards"]],
+                         [("role:lead", "role__lead")])
+        self.assertEqual(addrs[0], "user")                    # 폰 사용자 맨 위
 
     # --- 재시작 --------------------------------------------------------------
     def test_restart_keeps_letters_and_acks(self):
