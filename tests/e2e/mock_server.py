@@ -165,7 +165,9 @@ class H(BaseHTTPRequestHandler):
             if "nomask" in self.faults:
                 subj, body, n1, n2 = b.get("subject", ""), b.get("body_md", ""), 0, 0
             with self.db.lock:
-                r = self.db.c.execute("SELECT created_at FROM letters WHERE id=?", (lid,)).fetchone()
+                r = self.db.c.execute("SELECT created_at, frm FROM letters WHERE id=?", (lid,)).fetchone()
+                if r and r[1] != frm and "nonidem" not in self.faults:
+                    return self.send(409, {"error": "id_conflict"})
                 if r and "nonidem" in self.faults:
                     lid = lid + f"~{random.randint(0, 999999)}"     # 고장: 재전송을 새 편지로
                 elif r:
@@ -192,8 +194,11 @@ class H(BaseHTTPRequestHandler):
         if m:
             lid = urllib.parse.unquote(m.group(1))
             with self.db.lock:
-                if not self.db.c.execute("SELECT 1 FROM letters WHERE id=?", (lid,)).fetchone():
+                r = self.db.c.execute("SELECT seq FROM letters WHERE id=?", (lid,)).fetchone()
+                if not r:
                     return self.send(404, {"error": "not found"})
+                if me != "*" and not self.db.c.execute("SELECT 1 FROM rcpt WHERE seq=? AND board=?", (r[0], me)).fetchone():
+                    return self.send(403, {"error": "forbidden"})       # API v1: 수신 게시판만 ack
                 self.db.c.execute("INSERT OR IGNORE INTO reads VALUES(?,?,?)",
                                   (lid, me, datetime.datetime.now(KST).isoformat()))
             return self.send(200, {"id": lid, "acked": True})
