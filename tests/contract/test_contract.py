@@ -369,8 +369,8 @@ class ReviewFixes(Base):
         st, ls = self.srv.call("GET", "/v0/boards/role__lead/letters?state=unread&reader=user&limit=500",
                                token=ADMIN)
         self.assertEqual(b["role:lead"]["unread"], len(ls["letters"]))
-        st, r = self.srv.call("GET", "/v0/boards", token=ADMIN)
-        self.assertNotIn("unread", r["boards"][0])                    # 안 물으면 안 센다(옛 꼴 그대로)
+        st, r = self.srv.call("GET", "/v0/boards?reader=user&user=1", token=ADMIN)
+        self.assertIn("user", [x["address"] for x in r["boards"]])     # 폰 자기 게시판도 함께
 
     def test_user_not_matched_by_stem(self):
         st, r = self.srv.post({"from": "role:coordinator", "to": ["user"], "subject": "폰 앞", "body_md": "x"},

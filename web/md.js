@@ -1,6 +1,6 @@
 /* 간단 마크다운 → HTML (편지 본문용). 외부 의존 없음.
  * 지원: frontmatter 제거, 제목(#~######), 문단, 굵게/기울임/취소선, 인라인 코드,
- *       코드 울타리(``` ~~~), 인용(>), 목록(-,*,+,1.), 체크박스, 표(|...|), 가로줄,
+ *       코드 울타리(``` ~~~)·들여쓴 코드(4칸), 인용(>), 목록(-,*,+,1.), 체크박스, 표(|...|), 가로줄,
  *       링크 [t](url), 자동 링크 <url>, 위키링크 [[x]] / [[x|별칭]] (글자로만 표시).
  * 원칙: 먼저 HTML 을 이스케이프하고 그다음 서식을 입힌다 → 본문의 <script> 등은 글자로 남는다.
  */
@@ -128,6 +128,16 @@
 
       if (RE.hr.test(line)) { flushPara(); html.push('<hr>'); i++; continue; }
 
+      // 들여쓴 코드(4칸 또는 탭) — 문단을 잇는 줄이 아닐 때만
+      if (!para.length && /^( {4}|\t)/.test(line)) {
+        var ic = [];
+        while (i < lines.length && (/^( {4}|\t)/.test(lines[i]) || (/^\s*$/.test(lines[i]) && /^( {4}|\t)/.test(lines[i + 1] || '')))) {
+          ic.push(lines[i].replace(/^( {4}|\t)/, '')); i++;
+        }
+        html.push('<pre><code>' + esc(ic.join('\n')) + '</code></pre>');
+        continue;
+      }
+
       if (RE.quote.test(line)) {
         flushPara();
         var q = [];
@@ -186,6 +196,9 @@
         var nx = lines[i + 1] || '';
         var nm = ordered ? nx.match(RE.ol) : nx.match(RE.ul);
         if (nm && nm[1].length >= indent) { i++; continue; }
+        // 빈 줄 다음에 더 들여쓴 줄 = 그 항목의 이어지는 문단(코드로 오인하지 않게)
+        var ni = nx.match(/^(\s*)/)[1].length;
+        if (items.length && nx.trim() && ni > indent) { items[items.length - 1].push(''); i++; continue; }
         break;
       }
       var ind = line.match(/^(\s*)/)[1].length;
@@ -198,7 +211,11 @@
     items.forEach(function (it) {
       var text = it[0], rest = it.slice(1), cls = '';
       var cb = text.match(/^\[( |x|X)\]\s+(.*)$/);
-      if (cb) { text = '<input type="checkbox" disabled' + (cb[1] === ' ' ? '' : ' checked') + '> ' + inline(cb[2]); cls = ' class="task"'; }
+      if (cb) {
+        var on = cb[1] !== ' ';
+        text = '<span class="cb' + (on ? ' on' : '') + '" role="img" aria-label="' + (on ? '됨' : '안 됨') + '"></span>' + inline(cb[2]);
+        cls = ' class="task' + (on ? ' done' : '') + '"';
+      }
       else text = inline(text);
       out += '<li' + cls + '>' + text + (rest.length ? block(rest) : '') + '</li>';
     });
