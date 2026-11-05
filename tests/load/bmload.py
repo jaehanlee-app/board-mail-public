@@ -277,7 +277,7 @@ def direct_seed(db, boards, per_board, broadcast_ratio=0.01, cc_ratio=0.2, size=
 
     per_board: {board: 받을 편지 수}. 발신자는 다른 게시판 중 무작위.
     """
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(os.environ.get("BM_SERVER_ROOT") or ROOT))
     from server.store import Store  # noqa: WPS433
     rnd = random.Random(seed)
     st = Store(db)
