@@ -566,8 +566,8 @@ class SlowProxy(threading.Thread):
 def drill_slow_net(wd):
     srv, boards, toks = setup(10, wd)
     out = {}
-    # (a) 느린 망(편도 150ms·40KB/s·응답 10% 도중 끊김) 너머 감시 10 + 발신 같은 id 재시도
-    px = SlowProxy(srv.base, delay_ms=150, bps=40000, cut_ratio=0.10)
+    # (a) 느린 망(편도 150ms·40KB/s·응답 30% 도중 끊김) 너머 감시 10 + 발신 같은 id 재시도
+    px = SlowProxy(srv.base, delay_ms=150, bps=40000, cut_ratio=0.30)
     px.start()
     ws = [Watcher(px.base, b, toks["boards"][b], interval=0.3) for b in boards]
     ss = [Sender(px.base, b, toks["boards"][b], [x for x in boards if x != b], n=15, rate=3,
@@ -627,9 +627,9 @@ def drill_slow_net(wd):
         except OSError:
             lat.append(99999)
     t_hold = time.time()
-    # 서버가 붙잡힌 연결을 스스로 끊는지(유휴 시간 제한) 40초까지 본다
+    # 서버가 붙잡힌 연결을 스스로 끊는지(유휴 시간 제한) 90초까지 본다
     reaped_after = None
-    while time.time() - t_hold < 40:
+    while time.time() - t_hold < 90:
         st1 = srv.status()
         if st1["Threads"] <= st0["Threads"] - 150:
             reaped_after = round(time.time() - t_hold, 1)
@@ -646,14 +646,14 @@ def drill_slow_net(wd):
     s, l = out["slow"], out["loris"]
     ok = s["missing"] == 0 and s["dup"] == 0 and l["post_fail"] == 0 and sl["max"] < 1000
     return {"drill": "slow_net", "ok": ok,
-            "summary": "느린 망(편도 150ms·40KB/s·응답 10%% 끊김 %d회): 발신 %d통·재시도 %d·중복응답 %d → 누락 %d · 중복 %d (%.0fs) | "
+            "summary": "느린 망(편도 150ms·40KB/s·응답 30%% 끊김 %d회): 발신 %d통·재시도 %d·중복응답 %d → 누락 %d · 중복 %d (%.0fs) | "
                        "slowloris 연결 %d개 붙잡힘(서버 스레드 %d): 그동안 정상 쓰기 50건 p50 %s / 최대 %s ms · 실패 %d · "
                        "붙잡힌 연결 회수 %s"
                        % (s["cuts"], s["sent"], s["retries"], s["dup_replies"], s["missing"], s["dup"],
                           s["elapsed_s"], l["held"], l["threads_held"], bm.fmt_ms(sl["p50"]),
                           bm.fmt_ms(sl["max"]), l["post_fail"],
                           ("%ss 뒤" % l["reaped_after_s"]) if l["reaped_after_s"] is not None
-                          else "안 함(40s 동안 스레드 %d 유지)" % l["threads_after"]),
+                          else "안 함(90s 동안 스레드 %d 유지)" % l["threads_after"]),
             "detail": out}
 
 
