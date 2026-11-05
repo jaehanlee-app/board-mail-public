@@ -14,6 +14,8 @@
   impact, 나머지 meta, 맨 끝 id).
 
 기존 파일
+- 같은 id 의 편지가 다른 이름으로 이미 있으면(예: `client/board_send.py` 가 볼트에 쓰고 올린 원본) 쓰지 않는다
+  (「다른 이름으로 있음」). frontmatter `id:` 또는 파일 이름으로 찾는다.
 - 같은 내용 → 그대로(같음), 없음 → 씀(새로), 다름 → 기본은 건드리지 않고 「다름」으로 보고
   (볼트 쪽에서 처리 기록을 덧붙였을 수 있다 — 볼트가 정본). `--overwrite` 면 바꿔 쓴다.
 
@@ -54,10 +56,32 @@ def safe_rel(rel):
     return pathlib.Path(*p.parts)
 
 
+def index_ids(out):
+    """볼트 폴더의 편지 id → 상대 경로. frontmatter `id:` 가 있으면 그것, 없으면 파일 이름."""
+    idx = {}
+    if not out.is_dir():
+        return idx
+    for p in sorted(out.rglob("*.md")):
+        rel = p.relative_to(out).as_posix()
+        try:
+            with open(p, encoding="utf-8", newline="") as f:
+                head = f.read(8192)
+            _, fm_body, _ = vaultfmt.split_letter(head)
+            lid = vaultfmt.parse_fm(fm_body).get("id")
+        except (vaultfmt.NotALetter, UnicodeDecodeError, OSError):
+            continue
+        if not isinstance(lid, str) or not lid:
+            lid = vaultfmt.derive_id(rel)
+        idx.setdefault(lid, rel)
+    return idx
+
+
 def export(cli, out, since="0", check=False, overwrite=False):
-    counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0}
+    counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0,
+              "in_vault": 0}
     rows = []
     cursor = since
+    idx = index_ids(out)
     for lt, cur in cli.paged("/v0/letters", since):
         cursor = str(lt.get("cursor") or lt.get("seq") or cur)
         try:
@@ -66,6 +90,12 @@ def export(cli, out, since="0", check=False, overwrite=False):
         except Exception as e:  # noqa: BLE001
             counts["error"] += 1
             rows.append({"id": lt.get("id"), "result": "error", "error": str(e)})
+            continue
+        other = idx.get(lt["id"])
+        if other is not None and other != rel and not path.exists():
+            # 같은 id 의 편지가 볼트에 다른 이름으로 이미 있다(board_send.py 가 쓴 원본 등) — 사본을 또 만들지 않는다
+            counts["in_vault"] += 1
+            rows.append({"id": lt["id"], "file": other, "result": "in_vault"})
             continue
         if path.exists():
             with open(path, encoding="utf-8", newline="") as f:
@@ -126,9 +156,10 @@ def main(argv=None):
         tmp.write_text(json.dumps({"cursor": cursor}), encoding="utf-8")
         os.replace(tmp, state)
     if not a.quiet:
-        print("📤 %s — 새로 %d · 같음 %d · 다름 %d · 바꿔 씀 %d · 없음 %d · 오류 %d  (커서 %s → %s)"
-              % (out, counts["new"], counts["same"], counts["different"], counts["overwritten"],
-                 counts["missing"], counts["error"], since, cursor))
+        print("📤 %s — 새로 %d · 같음 %d · 다른 이름으로 있음 %d · 다름 %d · 바꿔 씀 %d · 없음 %d · 오류 %d"
+              "  (커서 %s → %s)"
+              % (out, counts["new"], counts["same"], counts["in_vault"], counts["different"],
+                 counts["overwritten"], counts["missing"], counts["error"], since, cursor))
         for r in rows:
             if r["result"] in ("different", "missing", "error"):
                 print("   %s %s %s" % ({"different": "≠", "missing": "∅", "error": "❌"}[r["result"]],

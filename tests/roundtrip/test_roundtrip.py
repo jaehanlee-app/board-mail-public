@@ -183,6 +183,21 @@ class RoundTrip(unittest.TestCase):
         rc, rep, out = self.report(vault_import, [str(d), "--state", state] + self.args)
         self.assertEqual([r["rel"] for r in rep["results"]], ["s2.md"])
 
+    def test_7_sent_from_vault_file_not_duplicated(self):
+        """board_send.py 꼴: 볼트 파일(이름 자유, 끝에 id:)을 쓰고 그 내용을 올림 → 내보내기가 <id>.md 를 또 만들지 않는다."""
+        d = pathlib.Path(self.tmp.name) / "sent"
+        d.mkdir()
+        lid = "261105-140000_role__coordinator_424242"
+        text = ("---\nfrom: role:coordinator\nto: role:lead\nimpact: low\nid: %s\n---\n\n# 보냄\n\n본문\n" % lid)
+        (d / "261105_meta-to-infra_sent.md").write_text(text, encoding="utf-8")
+        st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "id": lid, "from": "role:coordinator", "to": ["role:lead"], "subject": "보냄",
+            "body_md": "# 보냄\n\n본문\n", "impact": "low"})
+        self.assertIn(st, (200, 201))
+        rc, rep, out = self.report(vault_export, [str(d), "--since", str(int(r["cursor"]) - 1)] + self.args)
+        self.assertEqual(rep["counts"]["in_vault"], 1, out)
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["261105_meta-to-infra_sent.md"])
+
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
         st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
