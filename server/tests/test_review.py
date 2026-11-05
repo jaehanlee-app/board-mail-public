@@ -197,3 +197,154 @@ class Round1Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round2Test(unittest.TestCase):
+    def test_grouped_stats_equal_per_board_stats(self):
+        """묶음 통계 = 게시판마다 센 통계 (방송·from_now·접두어 없는 수신자·reader·상태·ack)."""
+        import random
+        rng = random.Random(7)
+        st = Store(":memory:")
+        boards = ["proj:g%02d" % i for i in range(12)] + ["role:x", "user"]
+        for b in boards[:8]:
+            st.create_board(b) if b != "user" else None
+        ids = []
+        for i in range(600):
+            f = rng.choice(boards[:-1])
+            r = rng.random()
+            if r < 0.15:
+                to, cc = ["all"], []
+            elif r < 0.2:
+                to, cc = ["x"], []                        # 접두어 없는 수신자 → role:x
+            else:
+                to = rng.sample([b for b in boards if b != f], 2)
+                cc = rng.sample([b for b in boards if b not in to and b != f], rng.choice([0, 1]))
+            s, _ = st.post_letter({"from": f, "to": to, "cc": cc}, ADMIN)
+            ids.append(s["id"])
+            if i == 300:
+                st.create_board("proj:late", from_now=True)
+                boards.append("proj:late")
+        for lid in rng.sample(ids, 150):
+            st.set_status(lid, "done", "user")
+        for b in boards:
+            st.ack_many(b, b, ids=rng.sample(ids, 80))
+            st.ack_many(b, "user", ids=rng.sample(ids, 40))
+        for reader in (None, "user"):
+            allst = st._all_board_stats(reader)
+            for b in boards:
+                one = st._board_stats(b, reader)
+                got = allst[b]
+                for k in ("letters", "unread", "open", "sent", "last_received_at", "last_sent_at",
+                          "last_ack_at", "tokens"):
+                    self.assertEqual(got[k], one[k], (b, reader, k))
+        st.close()
+
+    def test_fair_gate_does_not_starve_waiter(self):
+        gate = store_mod.FairGate(1)
+        order = []
+
+        def hog():
+            for _ in range(200):
+                with gate:
+                    time.sleep(0.001)
+            order.append("hog")
+
+        def victim():
+            time.sleep(0.02)
+            t0 = time.monotonic()
+            with gate:
+                order.append(("victim", time.monotonic() - t0))
+        a = threading.Thread(target=hog)
+        b = threading.Thread(target=victim)
+        a.start(); b.start(); a.join(); b.join()
+        waited = [x for x in order if isinstance(x, tuple)][0][1]
+        self.assertLess(waited, 0.05)                    # 옛 Semaphore 는 hog 가 끝날 때까지(~0.2s+)
+
+    def test_revive_deleted_board_with_from_now_and_label(self):
+        st = Store(":memory:")
+        st.create_board("role:a")
+        st.post_letter({"from": "role:z", "to": ["all"]}, ADMIN)
+        st.delete_board("role:a")
+        info, created = st.create_board("role:a", label="NEW", from_now=True)
+        self.assertTrue(created)
+        self.assertEqual(info["label"], "NEW")
+        self.assertEqual(st.board_letters("role:a"), [])          # 옛 방송 안 보임
+        st.close()
+
+    def test_status_change_keeps_crlf_positions(self):
+        for text in ("---\nfrom: role:a\r\nto: role:b\nid: L2\n---\n\r\n# t\r\nbody\n",
+                     "---\nfrom: role:a\r\nto: role:b\ntype: x\r\nid: L3\n---\n\n# t\r\nbody\r\nmore\n",
+                     "---\nfrom: role:a\r\nto:  role:b\nid: L4\n---\n\n# t\r\nbody\r\n"):
+            st = Store(":memory:")
+            d = letterfmt.parse_markdown(text)
+            st.post_letter(d, ADMIN)
+            lid = d["id"]
+            self.assertEqual(letterfmt.to_markdown(st.get_letter(lid)), text)
+            st.set_status(lid, "done", "user")
+            md = letterfmt.to_markdown(st.get_letter(lid))
+            # 상태 줄 하나만 더해지고 나머지 줄과 그 줄 끝은 그대로
+            got = [l for l in md.split("\n") if not l.startswith("status:")]
+            self.assertEqual(got, text.split("\n"), md)
+            self.assertIn("status: done", md)
+            st.close()
+
+    def test_migration_skips_revoked_only_addresses(self):
+        from server.tests.test_schema import make_v1_db
+        tmp = tempfile.TemporaryDirectory()
+        db = pathlib.Path(tmp.name) / "v1.sqlite3"
+        make_v1_db(db)
+        c = sqlite3.connect(str(db))
+        c.execute("INSERT INTO tokens(token_hash, address, is_admin, label, created_at, revoked_at)"
+                  " VALUES ('h2', 'role:gone', 0, '', 'x', 'y')")
+        c.commit()
+        c.close()
+        st = Store(db)
+        self.assertIsNone(st.board_info("role:gone"))
+        self.assertIsNotNone(st.board_info("role:coordinator"))
+        st.close()
+        tmp.cleanup()
+
+    def test_deleted_db_file_is_not_recreated(self):
+        import os
+        tmp = tempfile.TemporaryDirectory()
+        db = pathlib.Path(tmp.name) / "gone.sqlite3"
+        s = LiveServer(str(db))
+        try:
+            self.assertEqual(s.req("GET", "/healthz", raw=True)[0], 200)
+            s.store.close()                              # 시작 스레드 연결도 닫고
+            for suf in ("", "-wal", "-shm"):
+                if os.path.exists(str(db) + suf):
+                    os.unlink(str(db) + suf)
+            st, body = s.req("GET", "/healthz", raw=True)
+            self.assertEqual(st, 503, body)
+            self.assertFalse(db.exists())                # 빈 DB 가 새로 생기지 않았다
+        finally:
+            s.srv.shutdown()
+            s.srv.server_close()
+            tmp.cleanup()
+            s.tmp.cleanup()
+
+    def test_get_with_body_and_options_do_not_desync(self):
+        import socket
+        s = LiveServer()
+        try:
+            port = s.srv.server_address[1]
+            k = socket.create_connection(("127.0.0.1", port))
+            body = b"GET /v0/health HTTP/1.1\r\n\r\n"
+            k.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            k.sendall(b"OPTIONS /v0/letters HTTP/1.1\r\nHost: x\r\n\r\n")
+            k.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            data = b""
+            k.settimeout(5)
+            while True:
+                chunk = k.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            k.close()
+            self.assertEqual(data.count(b"HTTP/1.1 "), 3, data)       # 본문이 두 번째 요청으로 안 읽힘
+            self.assertNotIn(b'"api"', data)
+            _, m = s.req("GET", "/metrics", raw=True)
+            self.assertIn('method="OPTIONS"', m)
+        finally:
+            s.close()
