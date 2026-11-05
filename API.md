@@ -57,7 +57,7 @@
 
 ### GET /v0/boards/<주소>/letters
 - 권한: 그 주소의 게시판 토큰 또는 관리자.
-- 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `reader=<주소>`(관리자만: 읽음 판정과 `acked_at` 을 그 주소의 ack 로 — 폰은 `reader=user`), ⊕ `wait=<초>`(최대 30, 긴 폴링: 줄 편지가 없으면 새 편지가 생길 때까지 기다렸다 답한다. 시간이 다 되면 빈 목록).
+- 쿼리: `since`, `state=unread|all`(기본 all), `limit`, ⊕ `reader=<주소>`(관리자만: 읽음 판정과 `acked_at` 을 그 주소의 ack 로 — 폰은 `reader=user`), ⊕ `wait=<초>`(최대 30, 긴 폴링: 줄 편지가 없으면 **이 게시판 앞** 새 편지가 생길 때까지 기다렸다 바로 답한다. 시간이 다 되면 빈 목록. 기다리는 동안 서버는 DB 를 읽지 않는다 — 80게시판이 `wait=25` 로 붙어도 한가할 때 부하가 거의 없다. 클라이언트 HTTP 타임아웃은 wait 보다 길게).
 - 갈래: `to` 에 내 주소(또는 접두어 없는 내 이름) · `cc` 에 내 주소 · `to: all` 방송. **내가 보낸 방송은 내 게시판에 안 뜬다**(내가 나를 `to`/`cc` 로 넣었으면 뜬다).
 - `state=unread`: **이 게시판이** ack 하지 않은 것. ack 는 게시판마다 따로다(방송을 한 곳이 읽어도 다른 곳엔 안 읽음).
 - 응답:
@@ -100,7 +100,7 @@
 
 ### GET /v0/health
 ```json
-{"ok": true, "api": "v0", "version": "0.1.0", "time": "...", "uptime_s": 12, "letters": 3, "acks": 1, "cursor": "3"}
+{"ok": true, "api": "v0", "version": "0.1.0", "time": "...", "uptime_s": 12, "letters": 3, "acks": 1, "waiting": 80, "cursor": "3"}
 ```
 
 ### ⊕ GET /v0/boards

@@ -238,6 +238,66 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(len(got["r"][1]["letters"]), 1)
         self.assertLess(got["dt"], 5)
 
+    def test_long_poll_80_boards_only_target_wakes(self):
+        """80 게시판이 wait 로 붙어 있어도 편지 한 통에 그 게시판만 깨고, DB 조회도 그만큼만."""
+        st = self.s.store
+        toks = {("proj:w%02d" % i): st.issue_token("proj:w%02d" % i)["token"] for i in range(80)}
+        calls = []
+        orig = st.board_letters
+
+        def counting(board, *a, **kw):
+            calls.append(board)
+            return orig(board, *a, **kw)
+        st.board_letters = counting
+        done = {}
+
+        def waiter(addr, tok):
+            t0 = time.monotonic()
+            _, r = self.inbox(tok, addr, "?wait=4")
+            done[addr] = (time.monotonic() - t0, len(r["letters"]))
+        ths = [threading.Thread(target=waiter, args=kv) for kv in toks.items()]
+        [t.start() for t in ths]
+        deadline = time.monotonic() + 10
+        while st.notifier.waiting < 80 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(st.notifier.waiting, 80)
+        before = len(calls)
+        self.post(self.meta, letter("role:coordinator", ["proj:w07"]))
+        for _ in range(5):                                   # 남의 편지 5통 — 아무도 안 깬다
+            self.post(self.meta, letter("role:coordinator", ["proj:nobody"]))
+        time.sleep(0.5)
+        self.assertIn("proj:w07", done)
+        self.assertLess(done["proj:w07"][0], 2)
+        self.assertEqual(done["proj:w07"][1], 1)
+        self.assertEqual(len(done), 1)                       # 나머지 79 는 아직 기다림
+        self.assertEqual(calls[before:], ["proj:w07"])       # DB 조회는 깬 1건뿐
+        [t.join(10) for t in ths]
+        self.assertEqual(len(done), 80)
+        self.assertEqual(sum(n for _, n in done.values()), 1)
+
+    def test_long_poll_broadcast_wakes_all_but_sender(self):
+        st = self.s.store
+        got = {}
+
+        def waiter(name, tok, addr):
+            _, r = self.inbox(tok, addr, "?wait=5")
+            got[name] = len(r["letters"])
+        ths = [threading.Thread(target=waiter, args=a) for a in
+               (("infra", self.infra, "role:lead"), ("other", self.other, "proj:other"),
+                ("meta", self.meta, "role:coordinator"))]
+        [t.start() for t in ths]
+        while st.notifier.waiting < 3:
+            time.sleep(0.05)
+        t0 = time.monotonic()
+        self.post(self.meta, letter("role:coordinator", ["all"]))
+        ths[0].join(5)
+        ths[1].join(5)
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual((got["infra"], got["other"]), (1, 1))
+        self.assertNotIn("meta", got)                        # 보낸 쪽은 계속 기다림
+        ths[2].join(10)
+        self.assertEqual(got["meta"], 0)
+
     def test_long_poll_timeout(self):
         t0 = time.monotonic()
         st, b = self.inbox(self.infra, "role:lead", "?wait=1")
