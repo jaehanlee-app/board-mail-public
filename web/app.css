@@ -215,3 +215,10 @@ form.card, .card { background: var(--card); border: 1px solid var(--line); borde
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 @media (prefers-contrast: more) { :root { --muted: #444; --line: #999; } }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) { :root { --muted: #ccc; --line: #777; } }
+
+/* 긴 이름·제목은 두 줄까지 (큰 글씨에서도 잘리지 않게) */
+.row .t, .row .s { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.row .s + .s { -webkit-line-clamp: 1; }
+.bar-btn svg, .fab svg { display: block; margin: auto; }
+.fab { display: flex; align-items: center; justify-content: center; }
+#back { font-size: 1.6rem; }

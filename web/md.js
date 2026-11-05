@@ -29,7 +29,7 @@
     var links = [];
     function keep(html) { links.push(html); return '\u0001' + (links.length - 1) + '\u0001'; }
     // 위키링크 [[대상|별칭]]
-    src = src.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, function (_, t, a) {
+    src = src.replace(/\[\[([^\]|]+?)\\?(?:\|([^\]]+))?\]\]/g, function (_, t, a) {
       return keep('<span class="wikilink" title="' + esc(t) + '">' + esc(a || t) + '</span>');
     });
     // [글](주소)
@@ -63,12 +63,15 @@
     if (s.charAt(0) === '|') s = s.slice(1);
     if (s.charAt(s.length - 1) === '|' && s.charAt(s.length - 2) !== '\\') s = s.slice(0, -1);
     // `코드` 안의 | 는 칸 나눔이 아니다
-    var cells = [], cur = '', inCode = false;
+    // `코드`·[[위키|별칭]] 안의 | 도 칸 나눔이 아니다
+    var cells = [], cur = '', inCode = false, inWiki = false;
     for (var i = 0; i < s.length; i++) {
       var ch = s.charAt(i);
       if (ch === '`') inCode = !inCode;
-      if (ch === '\\' && s.charAt(i + 1) === '|') { cur += '|'; i++; continue; }
-      if (ch === '|' && !inCode) { cells.push(cur.trim()); cur = ''; continue; }
+      if (!inCode && ch === '[' && s.charAt(i + 1) === '[') inWiki = true;
+      if (!inCode && ch === ']' && s.charAt(i + 1) === ']') inWiki = false;
+      if (ch === '\\' && s.charAt(i + 1) === '|') { cur += inWiki ? '\\|' : '|'; i++; continue; }
+      if (ch === '|' && !inCode && !inWiki) { cells.push(cur.trim()); cur = ''; continue; }
       cur += ch;
     }
     cells.push(cur.trim());
