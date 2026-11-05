@@ -69,6 +69,16 @@ const boardLetters = async (b, q) => (await api('GET', '/v0/boards/' + b.replace
   await ctx.setOffline(false); await p.evaluate(() => window.dispatchEvent(new Event('online'))); await p.waitForTimeout(1500);
   ok((await api('GET', '/v0/letters/' + encodeURIComponent(L1))).status === 'done', '연결되면 서버 done');
 
+  // ②-2 상태를 바꾼 직후 답장해도 받는이가 채워짐 / 저장본이 없어도 서버에서 받아 채움
+  await p.goto(BASE + '#/l/' + encodeURIComponent(L1) + '?b=user'); await p.waitForSelector('#stbtn');
+  await p.click('#stbtn'); await p.waitForTimeout(500);
+  await p.click('a.btn:has-text("답장") >> nth=0'); await p.waitForSelector('textarea[name=body_md]');
+  ok((await p.inputValue('input[name=to]')) === 'role:coordinator', '상태 바꾼 직후 답장 → 받는이 채워짐');
+  await p.evaluate(id => localStorage.removeItem('bm.cache.letter.' + id), L1);
+  await p.goto(BASE + '#/new?reply=' + encodeURIComponent(L1) + '&all=1'); await p.reload();
+  await p.waitForFunction(() => document.querySelector('input[name=to]') && document.querySelector('input[name=to]').value, null, { timeout: 5000 }).catch(() => {});
+  ok((await p.inputValue('input[name=to]')) === 'role:coordinator' && /role:lead/.test(await p.inputValue('input[name=cc]')), '저장본 없이 연 답장 → 서버에서 받아 채움');
+
   // ③ 안 읽음 일괄 읽음(게시판 하나 → v1 한 번 요청)
   const before = (await boardLetters('role:coordinator', '&state=unread&reader=user')).length;
   const reqs = [];

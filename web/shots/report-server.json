@@ -1,0 +1,115 @@
+{
+ "kind": "server",
+ "base": "http://127.0.0.1:8787/web/",
+ "at": "2026-11-05T04:54:54.791Z",
+ "report": [
+  {
+   "file": "01-login-light.png",
+   "issues": []
+  },
+  {
+   "file": "02-boards-light.png",
+   "issues": []
+  },
+  {
+   "file": "03-boards-filter-light.png",
+   "issues": []
+  },
+  {
+   "file": "04-letters-light.png",
+   "issues": []
+  },
+  {
+   "file": "05-letters-search-light.png",
+   "issues": []
+  },
+  {
+   "file": "06-letter-light.png",
+   "issues": []
+  },
+  {
+   "file": "07-letter-checklist-light.png",
+   "issues": []
+  },
+  {
+   "file": "08-compose-light.png",
+   "issues": []
+  },
+  {
+   "file": "09-settings-light.png",
+   "issues": []
+  },
+  {
+   "file": "10-login-dark.png",
+   "issues": []
+  },
+  {
+   "file": "11-boards-dark.png",
+   "issues": []
+  },
+  {
+   "file": "12-boards-filter-dark.png",
+   "issues": []
+  },
+  {
+   "file": "13-letters-dark.png",
+   "issues": []
+  },
+  {
+   "file": "14-letters-search-dark.png",
+   "issues": []
+  },
+  {
+   "file": "15-letter-dark.png",
+   "issues": []
+  },
+  {
+   "file": "16-letter-checklist-dark.png",
+   "issues": []
+  },
+  {
+   "file": "17-compose-dark.png",
+   "issues": []
+  },
+  {
+   "file": "18-settings-dark.png",
+   "issues": []
+  },
+  {
+   "file": "19-login-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "20-boards-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "21-boards-filter-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "22-letters-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "23-letters-search-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "24-letter-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "25-letter-checklist-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "26-compose-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "27-settings-bigtext.png",
+   "issues": []
+  }
+ ]
+}

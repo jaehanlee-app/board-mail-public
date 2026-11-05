@@ -55,6 +55,10 @@
   if (!settings.ntfy) settings.ntfy = { enabled: false, url: '' };
   var mq = location.search.match(/[?&]mock=(1|big)\b/);
   if (mq) settings.mock = mq[1];
+  // 데모(web/demo.html): 서버 없이 이 파일 하나로 돈다 — 가짜 데이터가 window.BOARD_MAIL_DEMO 에 들어 있다
+  var DEMO = window.BOARD_MAIL_DEMO || null;
+  if (DEMO) settings.mock = 'demo';
+  var URL_MOCK = !!mq || !!DEMO; // 주소·데모로 켠 가짜 모드는 저장하지 않는다
   if (settings.mock === true) settings.mock = '1';
   function saveSettings() {
     // 저장 직전에 다른 창이 바꾼 값을 존중: 토큰이 비어 있는데 저장소엔 있으면 지우지 않는다(로그아웃은 forgetToken)
@@ -62,7 +66,7 @@
     var out = Object.assign({}, settings);
     if (!out.token && saved.token && !forgetting) out.token = saved.token;
     if (unverifiedToken && saved.token) out.token = saved.token; // 확인 전 토큰은 저장하지 않는다
-    if (/[?&]mock=/.test(location.search)) out.mock = saved.mock || false; // 주소의 ?mock= 은 저장하지 않는다
+    if (URL_MOCK) out.mock = saved.mock || false; // 주소의 ?mock=·데모는 저장하지 않는다
     return store.set('settings', out);
   }
   var forgetting = false;
@@ -70,7 +74,7 @@
   // 다른 창(사파리 ↔ 홈 화면 앱은 저장소가 다르지만, 같은 사파리의 다른 탭)이 설정을 바꾸면 따라간다
   window.addEventListener('storage', function (ev) {
     if (ev.key !== 'bm.settings' || !ev.newValue) return;
-    try { var n = JSON.parse(ev.newValue); var m = settings.mock; Object.assign(settings, n); if (/[?&]mock=/.test(location.search)) settings.mock = m; } catch (e) {}
+    try { var n = JSON.parse(ev.newValue); var m = settings.mock; Object.assign(settings, n); if (URL_MOCK) settings.mock = m; } catch (e) {}
   });
   function loggedIn() { return !!settings.mock || !!settings.token; }
 
@@ -266,7 +270,7 @@
     _data: null,
     load: function () {
       if (mock._data) return Promise.resolve(mock._data);
-      var p = settings.mock === 'big' ? Promise.resolve(bigMock()) : Promise.all([
+      var p = DEMO ? Promise.resolve({ boards: DEMO.boards, letters: DEMO.letters }) : settings.mock === 'big' ? Promise.resolve(bigMock()) : Promise.all([
         fetch('mock/boards.json').then(function (r) { return r.json(); }),
         fetch('mock/letters.json').then(function (r) { return r.json(); })
       ]).then(function (x) { return { boards: x[0], letters: x[1] }; });
@@ -956,7 +960,9 @@
         });
       };
       function stDone(next, msg) {
-        toast(msg); store.del(cacheKey('letter.' + id));
+        toast(msg);
+        // 저장본은 지우지 않고 상태만 고친다(답장 화면·오프라인 보기가 이 저장본을 쓴다)
+        var cl = store.get(cacheKey('letter.' + id)); if (cl && cl.data) { cl.data.status = next; store.set(cacheKey('letter.' + id), cl); }
         if (my !== routeSeq) return;
         l.status = next; var v = $('#stv'); if (v) v.textContent = next;
         sb.textContent = next === 'done' ? '다시 열기(open)' : '처리 완료(done)'; sb.disabled = false;
@@ -977,22 +983,26 @@
     var replyKey = q.reply ? q.reply + (q.all ? '#all' : '') : null;
     var useDraft = draft && (q.reply ? draft._reply === replyKey : !draft._reply && !q.to);
     if (useDraft) init = Object.assign(init, draft);
-    else if (q.reply) {
-      var c = store.get(cacheKey('letter.' + q.reply));
-      if (c) {
-        var rt = normLetter(c.data);
-        // 답장 = 원 편지 보낸이에게(내가 보낸 편지면 원래 받는이에게). 전체 답장 = 나머지 받는이·참조를 참조로
-        var mineSent = rt.from === settings.from;
-        var toList = mineSent ? rt.to.filter(function (a) { return a !== 'all'; }) : [rt.from];
-        init.to = toList.join(', ');
-        init.cc = q.all ? rt.cc.concat(mineSent ? [] : rt.to).filter(function (a, i, arr) {
+    // 답장 = 원 편지 보낸이에게(내가 보낸 편지면 원래 받는이에게). 전체 답장 = 나머지 받는이·참조를 참조로
+    function replyFields(rt) {
+      rt = normLetter(rt);
+      var mineSent = rt.from === settings.from;
+      var toList = mineSent ? rt.to.filter(function (a) { return a !== 'all'; }) : [rt.from];
+      return {
+        to: toList.join(', '),
+        cc: q.all ? rt.cc.concat(mineSent ? [] : rt.to).filter(function (a, i, arr) {
           return a && a !== settings.from && toList.indexOf(a) === -1 && a !== 'all' && arr.indexOf(a) === i;
-        }).join(', ') : '';
-        init.subject = /^re:/i.test(rt.subject) ? rt.subject : 'Re: ' + rt.subject;
-        init.for_program = rt.for_program || '';
-        init.impact = rt.impact || 'medium';
-        init.body_md = '회신 대상: `' + rt.id + '`\n\n';
-      }
+        }).join(', ') : '',
+        subject: /^re:/i.test(rt.subject) ? rt.subject : 'Re: ' + rt.subject,
+        for_program: rt.for_program || '', impact: rt.impact || 'medium',
+        body_md: '회신 대상: `' + rt.id + '`\n\n'
+      };
+    }
+    var needFetch = false;
+    if (!useDraft && q.reply) {
+      var c = store.get(cacheKey('letter.' + q.reply));
+      if (c && c.data) Object.assign(init, replyFields(c.data));
+      else needFetch = true; // 저장본이 없으면 서버에서 받아 채운다(아래)
     }
     var v = function (k) { return esc(init[k] || ''); };
     view.innerHTML =
@@ -1025,6 +1035,16 @@
     var submitted = false; // 보낸 뒤에 늦게 도는 임시저장이 보낸 편지를 초안으로 되살리지 않게(→ 다른 id 로 또 보내는 중복)
     f.oninput = debounce(function () { if (!submitted) saveDraft(); }, 300);
     function here() { return current === 'new' && f.isConnected; } // 늦은 응답이 다른 화면을 끌고 가지 않게
+    if (needFetch) {
+      f.to.placeholder = '원 편지 불러오는 중…';
+      api().letter(q.reply).then(function (rt) {
+        store.set(cacheKey('letter.' + q.reply), { at: Date.now(), data: rt });
+        if (!here()) return;
+        var x = replyFields(rt);
+        ['to', 'cc', 'subject', 'for_program', 'body_md'].forEach(function (k) { if (!f[k].value) f[k].value = x[k]; });
+        f.impact.value = x.impact;
+      }, function (e) { if (here()) toast('원 편지를 못 불러왔습니다 — 받는이를 직접 넣으세요 (' + e.message + ')'); });
+    }
     $('#pvb').onclick = function () {
       var pv = $('#pv');
       if (pv.hidden) { pv.innerHTML = MD.render(f.body_md.value) || '<p class="muted">(빈 본문)</p>'; pv.hidden = false; this.textContent = '미리보기 닫기'; }
@@ -1231,16 +1251,17 @@
       (standalone ? '' : ' 시스템 알림 권한은 사파리 「공유 → 홈 화면에 추가」로 연 앱에서만 받을 수 있습니다.') + '</p></div>' +
 
       '<div class="card"><div class="section-h" style="margin-top:0">상태</div>' +
-      '<p class="small" style="margin:0 0 8px">모드: <b>' + (settings.mock ? '가짜 데이터(' + (settings.mock === 'big' ? '대량' : 'web/mock') + ')' : '실제 서버') + '</b> · 판 ' + VERSION + (standalone ? ' · 홈 화면 앱' : '') + '</p>' +
+      '<p class="small" style="margin:0 0 8px">모드: <b>' + (settings.mock ? '가짜 데이터(' + (({ big: '대량', demo: '데모 — 서버 없음' })[settings.mock] || 'web/mock') + ')' : '실제 서버') + '</b> · 판 ' + VERSION + (standalone ? ' · 홈 화면 앱' : '') + '</p>' +
       '<p class="small" style="margin:0 0 8px" id="health">서버 상태: 확인 중…</p>' +
       '<div class="actions" style="margin:0">' +
       (settings.token ? '<button class="btn" type="button" id="tcopy">토큰 복사</button>' : '') +
-      (settings.mock ? '<button class="btn" type="button" id="mreset">가짜 데이터 초기화</button>' : '') +
+      (settings.mock ? '<button class="btn" type="button" id="mreset">' + (DEMO ? '데모 처음 상태로' : '가짜 데이터 초기화') + '</button>' : '') +
       '<button class="btn" type="button" id="cclear">저장본 지우기</button>' +
       '</div></div>' +
 
       outboxCard() +
-      '<div class="card"><button class="btn block" type="button" id="logout">' + (settings.mock ? '가짜 모드 끝내기' : '토큰 지우고 나가기') + '</button></div>';
+      (DEMO ? '<div class="card"><p class="small muted" style="margin:0">이 화면은 데모입니다. 실제로 쓰려면 서버의 <code>/web/</code> 을 열고 관리자 토큰을 넣으세요.</p></div>' :
+      '<div class="card"><button class="btn block" type="button" id="logout">' + (settings.mock ? '가짜 모드 끝내기' : '토큰 지우고 나가기') + '</button></div>');
     var f = $('#f');
     f.onsubmit = function (ev) {
       ev.preventDefault();
@@ -1308,12 +1329,16 @@
       (navigator.clipboard ? navigator.clipboard.writeText(settings.token) : Promise.reject()).then(function () { toast('토큰을 복사했습니다'); },
         function () { prompt('토큰 (길게 눌러 복사)', settings.token); });
     };
-    var mr = $('#mreset'); if (mr) mr.onclick = function () { mock.reset(); ackedLocal = {}; store.del(cacheKey('acked')); toast('초기화했습니다'); };
+    var mr = $('#mreset'); if (mr) mr.onclick = function () {
+      mock.reset(); ackedLocal = {}; store.del(cacheKey('acked')); outbox.save([]); store.del(cacheKey('outbox.failed')); store.del(cacheKey('draft'));
+      try { Object.keys(localStorage).forEach(function (k) { if (/^bm\.mockcache\./.test(k)) localStorage.removeItem(k); }); } catch (e) {}
+      toast('초기화했습니다');
+    };
     $('#cclear').onclick = function () {
       try { Object.keys(localStorage).forEach(function (k) { if (/^bm\.(mock)?cache\.(letter|letters|list|boards)/.test(k)) localStorage.removeItem(k); }); } catch (e) {}
       toast('저장본을 지웠습니다');
     };
-    $('#logout').onclick = function () {
+    if ($('#logout')) $('#logout').onclick = function () {
       if (settings.mock) { settings.mock = false; saveSettings(); }
       else {
         if (!confirm('토큰을 지우면 다시 붙여 넣어야 합니다. 지울까요?')) return;
@@ -1387,13 +1412,14 @@
   });
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(function () { /* http 내부망 등에서 실패해도 앱은 동작 */ });
+    if (!DEMO) navigator.serviceWorker.register('sw.js').catch(function () { /* http 내부망 등에서 실패해도 앱은 동작 */ });
   }
 
   // 시험용 노출(브라우저 콘솔·e2e)
   window.BoardMail = { settings: settings, api: api, outbox: outbox, newLetterId: newLetterId, version: VERSION, ntfy: ntfy, perf: [], watcher: watcher, events: [] };
 
   applyFont();
+  if (DEMO && !store.get('demo.seen')) { store.set('demo.seen', 1); setTimeout(function () { toast('데모 — 서버 없이 가짜 데이터로 돕니다. 읽음·쓰기·상태 바꾸기 모두 해 보세요.'); }, 400); }
   route();
   outbox.flush();
   if (document.visibilityState !== 'hidden') ntfy.start();

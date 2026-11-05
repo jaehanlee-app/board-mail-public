@@ -1,0 +1,115 @@
+{
+ "kind": "demo",
+ "base": "web/demo.html (file://)",
+ "at": "2026-11-05T04:54:40.779Z",
+ "report": [
+  {
+   "file": "demo-01-boards-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-02-boards-filter-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-03-letters-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-04-letters-search-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-05-letter-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-06-letter-long-folded-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-07-letter-checklist-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-08-compose-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-09-settings-light.png",
+   "issues": []
+  },
+  {
+   "file": "demo-10-boards-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-11-boards-filter-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-12-letters-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-13-letters-search-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-14-letter-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-15-letter-long-folded-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-16-letter-checklist-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-17-compose-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-18-settings-dark.png",
+   "issues": []
+  },
+  {
+   "file": "demo-19-boards-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-20-boards-filter-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-21-letters-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-22-letters-search-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-23-letter-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-24-letter-long-folded-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-25-letter-checklist-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-26-compose-bigtext.png",
+   "issues": []
+  },
+  {
+   "file": "demo-27-settings-bigtext.png",
+   "issues": []
+  }
+ ]
+}

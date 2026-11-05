@@ -251,3 +251,5 @@ form.card, .card { background: var(--card); border: 1px solid var(--line); borde
 .fold-wrap.folded { max-height: 150vh; overflow: hidden; position: relative; }
 .fold-wrap.folded::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 6rem; background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
 .fold-wrap.folded .fold-more { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; }
+/* 머리줄 제목: 큰 글씨·긴 게시판 이름이면 두 줄까지(말줄임으로 잘리지 않게) */
+.bar h1 { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.2; }
