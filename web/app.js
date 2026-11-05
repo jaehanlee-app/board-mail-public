@@ -131,6 +131,7 @@
   }
   function mineRead(l) {
     if (ackedLocal[l.id]) return true;
+    if (l.from === ME) return true;          // 내가 보낸 편지는 「안 읽음」이 아니다(답장 뒤 수가 늘던 것, 통합 F 2라운드)
     if (l.acks && l.acks.some(function (a) { return a.board === ME; })) return true;
     return false;
   }
@@ -190,7 +191,7 @@
         var list = pickList(r, ['boards', 'items', 'data']);
         if (!list.length) return null;
         return list.map(function (b) {
-          return typeof b === 'string' ? { address: b } : { address: b.address || b.addr || b.id || b.name, unread: b.unread };
+          return typeof b === 'string' ? { address: b } : { address: b.address || b.addr || b.id || b.name, unread: b.unread, last: b.last_activity };
         });
       }).catch(function (e) {
         if (e instanceof ApiError && (e.status === 404 || e.status === 405 || e.status === 501)) return null;
@@ -604,7 +605,8 @@
         : '<span class="count' + (n ? '' : ' zero') + '" aria-label="안 읽음 ' + n + '통">' + n + '</span>';
       return '<a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
         '<div class="main"><div class="t">' + esc(b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') + '</div>' +
-        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(c.latest))) + '</div>' : '')) +
+        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(c.latest))) + '</div>'
+          : (c.last ? '<div class="s">최근 ' + esc(fmtTime(new Date(c.last))) + '</div>' : ''))) +
         '</div>' + badge + '<span class="chev">›</span></a>';
     }
 
@@ -618,7 +620,7 @@
       list = [mine].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
       list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
       bs = list; finished = 0;
-      list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread }; finished++; } });
+      list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread, last: b.last }; finished++; } });
       draw();
       var need = list.filter(function (b) { return typeof b.unread !== 'number'; });
       return pool(need, 8, function (b) {

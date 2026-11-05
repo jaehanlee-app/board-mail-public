@@ -141,11 +141,20 @@ class Watch:
         self.c = client
         self.path = a.state or bc.state_path(a.addr)
         st = bc.load_json(self.path, None)
+        if st is None and os.path.exists(self.path):
+            log(f"⚠️ 상태 파일을 읽을 수 없다(깨짐) — 첫 실행처럼 남은 안 읽은 편지로 깬다: {self.path}")
+        elif st is not None and not isinstance(st, dict):
+            log(f"⚠️ 상태 파일 꼴이 틀렸다 — 버리고 첫 실행처럼: {self.path}")
+            st = None
         self.fresh = st is None
         st = st or {}
-        self.cursor = st.get("cursor")
-        self.seen = list(st.get("seen", []))
-        self.pending = st.get("pending") or []      # 저장했지만 깨움 출력을 못 끝낸 것(그 사이 죽음)
+        cur = st.get("cursor")
+        # 꼴이 틀린 값은 버린다(통합 F 2라운드 — `"abc"` 커서로 400 을 끝없이 받거나 null 로 죽던 것)
+        self.cursor = str(cur) if isinstance(cur, (str, int)) and str(cur).isdigit() else None
+        seen = st.get("seen")
+        self.seen = [str(x) for x in seen] if isinstance(seen, list) else []
+        pend = st.get("pending")
+        self.pending = [str(x) for x in pend] if isinstance(pend, list) else []   # 저장했지만 깨움 출력을 못 끝낸 것
 
     def save(self):
         bc.save_json(self.path, {
@@ -216,6 +225,9 @@ def wake(a, letters, source, bells=()):
                      "created_at": l.get("created_at"), "woke_at": now.isoformat(timespec="milliseconds"),
                      "latency_ms": bc.latency_ms(l.get("created_at"), now),
                      "mode": f"wait={a.wait:g}" if a.wait else f"interval={a.interval:g}"})
+        if getattr(a, "backlog", False):
+            # 첫 실행(상태 파일 없음)의 회수분 — 가져온 묵은 편지라 「지연」이 아니다. 지연 통계에서 뺀다(통합 F 2라운드)
+            rows[-1]["age_ms"], rows[-1]["latency_ms"], rows[-1]["backlog"] = rows[-1]["latency_ms"], None, True
     for b in bells:
         rows.append({"id": stem(b), "addr": a.addr, "from": None, "source": source, "created_at": None,
                      "woke_at": now.isoformat(timespec="milliseconds"), "latency_ms": None,
@@ -339,6 +351,21 @@ def rewake(a, c, w):
     return 0
 
 
+def vault_ids(inbox_py, names):
+    """inbox.py 가 보는 볼트 편지들(<볼트>/_meta/handoffs/<이름>)의 frontmatter id (없으면 빈 목록)."""
+    box = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(inbox_py))), "handoffs")
+    out = []
+    for n in names:
+        try:
+            with open(os.path.join(box, n), encoding="utf-8") as fh:
+                fm, _ = bc.parse_frontmatter(fh.read())
+        except OSError:
+            continue
+        if isinstance(fm.get("id"), str) and fm["id"].strip():
+            out.append(fm["id"].strip())
+    return out
+
+
 def run(a):
     token = bc.token_for(a.addr, a.token)
     if not token:
@@ -346,6 +373,7 @@ def run(a):
         return 2
     c = bc.Client(a.server, token, timeout=a.timeout)
     w = Watch(a, c)
+    a.backlog = w.fresh
     lock = Lock(bc.state_path(a.addr) + ".lock")    # --state 를 달리해도 주소당 감시 하나
     other = lock.acquire()
     if other:
@@ -363,6 +391,7 @@ def loop(a, c, w):
     bells = Bells(a, w)
     fails = 0
     fallback = None          # 폴백 중이면 볼트 기준 파일 집합
+    last_fb = None           # 방금 복구한 폴백의 기준(마지막으로 한 번 더 비교)
     first = True
     need_base = w.fresh and a.baseline   # 첫 성공 폴링을 기준으로 삼는다
     mode = f"긴 폴링 wait={a.wait:g}초" if a.wait else f"{a.interval:g}초 간격"
@@ -417,6 +446,7 @@ def loop(a, c, w):
             new, nxt = val
             if fallback is not None:
                 log("✅ 서버 복구 — 게시판 감시로 돌아간다")
+                last_fb = fallback                       # 복구 직전 볼트를 한 번 더 본다(사이에 생긴 편지 누락 방지)
             if fails:
                 w.check_cursor()                          # 불통 뒤 — 서버가 복원됐을 수 있다
             fails, fallback = 0, None
@@ -435,6 +465,13 @@ def loop(a, c, w):
         ring = [b for b in bells.pending if key(b) not in gotk and key(bells.keys.get(b, b)) not in gotk]
         rang = bool(bells.pending)
 
+        if (new or ring) and a.check:
+            # --check 는 설치 확인용 — 알린 것으로 적지 않는다(--once 로 확인하면 첫 실행 회수분을 먹던 것, 통합 F 2라운드)
+            print(f"📬 {a.addr} 앞 안 읽은 편지 {len(got) + len(ring)}통 있음 — --check 라 알린 것으로 적지 않는다"
+                  f"(감시를 걸면 이 편지로 깬다)")
+            for l in new or []:
+                print("   " + bc.summary_line(l))
+            return 0
         if new or ring:
             ids = got + [stem(b) for b in ring] + [bells.keys[b] for b in ring
                                                    if bells.keys.get(b) and key(bells.keys[b]) != key(b)]
@@ -453,11 +490,14 @@ def loop(a, c, w):
                 w.cursor = nxt
             w.save()
 
-        if fallback is not None and inbox_py:
+        fb_base = fallback if fallback is not None else last_fb
+        last_fb = None
+        if fb_base is not None and inbox_py:
             now = vault_letters(inbox_py, a.addr)
-            added = sorted((now or set()) - fallback)
+            added = sorted((now or set()) - fb_base)
             if added:
-                w.mark([stem(n) for n in added])         # 볼트 폴백은 inbox.py 가 정본 — pending 없음
+                # 볼트 파일 이름과 함께 frontmatter id 도 알린 것으로 — 같은 편지가 나중에 게시판으로 와도 다시 안 깬다
+                w.mark([stem(n) for n in added] + vault_ids(inbox_py, added))   # 볼트 폴백은 inbox.py 가 정본
                 print(f"📬 {a.addr} 앞 새 편지 {len(added)}통 (볼트 폴백 — 서버 불통)")
                 for n in added:
                     print("    ", n)
@@ -487,6 +527,8 @@ def main(argv=None):
     ap.add_argument("--token", help="토큰 (기본 $BOARD_TOKEN 또는 설정 파일 — 명령줄은 비권장)")
     ap.add_argument("--state", help="상태 파일 경로 (기본 <설정폴더>/state/<주소>.json)")
     ap.add_argument("--once", action="store_true", help="한 번만 보고 끝(시험)")
+    ap.add_argument("--check", action="store_true",
+                    help="설치 확인: 한 번 보고 끝. 알린 것으로 적지 않는다(진짜 감시가 그 편지로 깬다)")
     ap.add_argument("--baseline", action="store_true", help="첫 실행 때 이미 있는 편지는 기준으로 삼는다")
     ap.add_argument("--include-own", action="store_true", help="내가 보낸 편지로도 깬다")
     ap.add_argument("--fail-limit", type=int, default=3, help="연속 불통 몇 번에 폴백할지, 기본 3")
@@ -496,6 +538,8 @@ def main(argv=None):
     ap.add_argument("--latency-log", help="지연 기록 파일 (기본 <설정폴더>/latency.jsonl, - 면 끔)")
     ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초, 긴 폴링은 wait 를 더함)")
     a = ap.parse_args(argv)
+    if a.check:
+        a.once = True                # --check 는 --once 처럼 한 번만, 다만 아무것도 적지 않는다
     a.wait_default = WAIT_DEFAULT
     a.wait_cli = a.wait              # 재장전 안내용(서버가 wait 를 거절해 끈 것은 안내에 안 넣는다)
     bc.utf8_stdio()

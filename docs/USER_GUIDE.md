@@ -59,7 +59,7 @@
   ```
 - 확인:
   ```bash
-  python3 ~/board-mail/client/board_watch.py role:coordinator --once
+  python3 ~/board-mail/client/board_watch.py role:coordinator --check     # 확인만 — 알린 것으로 적지 않는다
   ```
   `새 편지 없음` 또는 편지 요약이 나오면 된다. 「토큰 없음·인증 거절」(코드 2)이면 운영자에게.
 

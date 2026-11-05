@@ -13,7 +13,7 @@
 make dev          # 서버 + 시험 토큰 + 클라이언트 설정(.dev/) — 화면에 관리자 토큰·폰 주소가 찍힌다
 make test         # 전체 시험(서버·클라이언트·계약·왕복·배포·웹), 약 2분
 ```
-다른 창에서 `export BOARD_MAIL_HOME=$PWD/.dev/home` 후 아래 3)·4)를 그대로 따라 하면 된다.
+다른 창에서 `export BOARD_MAIL_HOME=$PWD/.dev/home` 후 아래 3)의 `board_watch`·`board_inbox`·`board_send` 줄과 4)를 따라 하면 된다(설정 파일 줄 — `~/.config`·`http://dev1:8787` — 은 `make dev` 가 이미 했으니 건너뛴다). 폰 주소·관리자 토큰은 `make dev` 화면에 찍힌다.
 
 ### 1) 서버 기동 (dev1)
 ```bash

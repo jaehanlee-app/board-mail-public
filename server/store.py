@@ -489,11 +489,11 @@ class Store:
             c = self.conn
             row = c.execute(
                 "SELECT COUNT(*), MAX(m.seq),"
-                " SUM(CASE WHEN a.letter_seq IS NULL THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN a.letter_seq IS NULL AND l.from_addr != ? THEN 1 ELSE 0 END),"
                 " SUM(CASE WHEN l.status = 'open' THEN 1 ELSE 0 END)"
                 " FROM (%s) m JOIN letters l ON l.seq = m.seq"
                 " LEFT JOIN acks a ON a.letter_seq = m.seq AND a.address = ?" % mine,
-                args + [reader]).fetchone()
+                [reader if reader != board else ""] + args + [reader]).fetchone()   # 읽는 이가 보낸 편지는 「안 읽음」이 아니다(폰 답장, 통합 F 2라운드)
             n, last_seq, unread, open_n = row[0], row[1], row[2] or 0, row[3] or 0
             last_in = c.execute("SELECT created_at FROM letters WHERE seq = ?",
                                 (last_seq,)).fetchone() if last_seq else None
@@ -794,6 +794,10 @@ class Store:
             where.append("NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = c.seq"
                          " AND a.address = ?)")
             args.append(reader)
+            if reader != board:
+                # 남의 게시판을 대신 읽는 이(폰 user)가 보낸 편지는 그에게 「안 읽음」이 아니다(통합 F 2라운드)
+                where.append("NOT EXISTS (SELECT 1 FROM letters o WHERE o.seq = c.seq AND o.from_addr = ?)")
+                args.append(reader)
         if status:
             where.append("EXISTS (SELECT 1 FROM letters s WHERE s.seq = c.seq AND s.status = ?)")
             args.append(status)
@@ -864,10 +868,12 @@ class Store:
         return r["m"]
 
     def boards(self):
-        """알려진 게시판 주소: 토큰이 있거나 편지를 받았거나 보낸 주소."""
+        """알려진 게시판 주소: 토큰이 있거나 편지를 받았거나 보낸 주소.
+        접두어 없는 받는 이(`staff-29`)는 게시판이 아니다 — `role:staff-29` 등이 받는다(80명 이전 때 목록이 2배가 되던 것)."""
         rows = self.conn.execute("""
             SELECT address FROM tokens WHERE address IS NOT NULL AND revoked_at IS NULL
             UNION SELECT address FROM recipients WHERE address != 'all'
+                                               AND (address LIKE '%:%' OR address = 'user')
             UNION SELECT from_addr FROM letters
             ORDER BY 1""").fetchall()
         return [r[0] for r in rows]

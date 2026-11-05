@@ -171,7 +171,8 @@ measure: 편지 N · 지연 중앙값 s · 최대 s · 누락 후보 n(설명) �
 1. `provision.py check roster.csv` → 「없음 0」이 될 때까지 `provision.py run roster.csv --stage P3 --out … --verify …`. 기기별 꾸러미 배포(resource@dev1·dev2·dev3·win). 각 기기에서 `board_watch.py <주소> --once` 표본 확인.
 2. 볼트 전체 가져오기(닫힌 편지는 읽음으로) — 다리가 이미 돌고 있으면 이미 대부분 들어 있다:
    ```bash
-   python3 tools/vault_import.py ~/vault/_meta/handoffs --ack closed --report p3-import.json
+   python3 tools/vault_import.py ~/vault/_meta/handoffs --ack closed+broadcast --report p3-import.json
+   # closed+broadcast: 닫힌 편지 + 열린 방송(to: all)도 읽음 — 볼트 방송은 열린 채 남기 쉬워, closed 만 쓰면 80명이 묵은 방송 100여 통으로 깬다(통합 F 리허설 실측: 게시판당 안 읽음 중앙값 134 중 70%가 방송)
    ```
    `열린 편지`는 받는 게시판에 「안 읽음」으로 남는다 → 전환 뒤 세션들이 회수한다(누락 방지).
 3. 백업 한 번(`ctl.sh backup`), 사본 대조(`--check`).

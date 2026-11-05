@@ -458,6 +458,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.store.release()
         self._send_page({"board": board}, letters, since, limit)
 
+    def _cursor_ahead(self, since):
+        """since 가 서버 마지막 커서보다 크면 409 cursor_ahead 를 보내고 True (새 DB·복원 뒤, 통합 F)."""
+        seen = self.store.max_seq()
+        if since <= seen:
+            return False
+        self.send_json(409, {"error": "cursor_ahead", "cursor": str(seen),
+                             "message": "since(%d)가 서버 마지막 커서(%d)보다 크다 — 커서를 버리고 처음부터"
+                                        % (since, seen)})
+        return True
+
     def _send_page(self, head, letters, since, limit, items=None):
         # 호출 쪽은 limit+1 통을 읽는다 → 넘치면 다음 쪽이 있다. 마지막 쪽이 꽉 차도 false(통합 F 검토)
         has_more = len(letters) > limit or self.store.truncated()
@@ -545,6 +555,8 @@ class Handler(BaseHTTPRequestHandler):
         self.admin()
         since = _int(q.get("since"), 0, "since")
         limit = self._limit(q)
+        if self._cursor_ahead(since):
+            return
         letters = self.store.all_letters(since, limit + 1, status=self._status_param(q),
                                          max_bytes=PAGE_BYTES)
         self._send_page({}, letters, since, limit)
@@ -603,6 +615,8 @@ class Handler(BaseHTTPRequestHandler):
         self.admin()
         since = _int(q.get("since"), 0, "since")
         limit = self._limit(q)
+        if self._cursor_ahead(since):
+            return
         letters = self.store.all_letters(since, limit + 1, max_bytes=PAGE_BYTES)[:limit + 1]
         items = [{"id": l["id"], "seq": l["seq"], "filename": letterfmt.filename(l),
                   "created_at": l["created_at"], "masked_count": l["masked_count"],

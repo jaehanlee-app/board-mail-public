@@ -105,6 +105,9 @@ def backup(db=None, out_dir=None, keep=None):
     return dst, info
 
 
+SEQ_JUMP = 1000000      # 옛 DB 없이 복원할 때 seq 를 띄우는 폭
+
+
 def server_lock_path(db):
     """서버(`python3 -m server.app`)가 떠 있는 동안 쥐는 잠금 파일."""
     return pathlib.Path(str(db) + ".server.lock")
@@ -197,6 +200,11 @@ def restore(src, db=None, force=False, seq_floor=None):
     # **감시들이 이미 지나간 seq** 를 다시 받는다 → since=<커서> 로는 영영 안 보인다(누락).
     # 지금 DB 가 내준 가장 큰 seq(또는 --seq-floor) 뒤에서 이어 매긴다.
     floor = max(_seq_high(saved) if saved else 0, seq_floor or 0)
+    if not saved and seq_floor is None:
+        # 옛 DB 를 잃었다 — 감시들이 어디까지 갔는지 모른다. 백업의 seq 에서 이어 매기면 그 사이 번호가
+        # 감시 커서 이하라 새 편지를 조용히 놓친다(통합 F 2라운드 장애 훈련). 크게 띄운다(커서 건너뜀은 무해).
+        floor = _seq_high(src) + SEQ_JUMP
+        print("ℹ️ 이전 DB 가 없어 다음 편지 번호를 %d 뒤로 띄운다(--seq-floor 로 정할 수 있다)" % floor)
     tmp = target.with_name(target.name + ".restore-tmp")
     if tmp.exists():
         tmp.unlink()

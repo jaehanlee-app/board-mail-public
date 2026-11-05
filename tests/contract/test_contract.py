@@ -396,3 +396,42 @@ class ReviewFixes(Base):
                            cwd=str(ROOT), capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)                                   # 서버가 떠 있으면 거절
         self.assertIn("서버를 멈추고", r.stdout + r.stderr)
+
+
+# ── 9. 자체 검토 2라운드에서 고친 계약 (통합 F) ────────────────────────────────
+class Round2Fixes(Base):
+    def test_reader_own_letters_not_unread(self):
+        st, r = self.srv.post({"from": "user", "to": ["role:lead"], "subject": "폰 답장", "body_md": "x"})
+        st, b = self.srv.call("GET", "/v0/boards?reader=user", token=ADMIN)
+        before = {x["address"]: x["unread"] for x in b["boards"]}["role:lead"]
+        st, ls = self.srv.call("GET", "/v0/boards/role__lead/letters?state=unread&reader=user&limit=500",
+                               token=ADMIN)
+        self.assertNotIn(r["id"], [x["id"] for x in ls["letters"]])
+        self.assertEqual(before, len(ls["letters"]))
+        st, ls = self.srv.call("GET", "/v0/boards/role__lead/letters?state=unread&limit=500",
+                               token=tok("role:lead"))
+        self.assertIn(r["id"], [x["id"] for x in ls["letters"]])          # 세션 자신에게는 안 읽음
+
+    def test_stem_recipient_not_a_board(self):
+        self.srv.post(letter(to=["team-infra"], subject="접두어 없이"))
+        st, b = self.srv.call("GET", "/v0/boards", token=ADMIN)
+        self.assertNotIn("team-infra", [x["address"] for x in b["boards"]])
+
+    def test_cursor_ahead_on_all_and_export(self):
+        cur = int(self.srv.call("GET", "/v0/health")[1]["cursor"])
+        for path in ("/v0/letters", "/v0/export"):
+            st, r = self.srv.call("GET", "%s?since=%d" % (path, cur + 99), token=ADMIN)
+            self.assertEqual((st, r.get("error")), (409, "cursor_ahead"), path)
+
+    def test_check_does_not_consume_backlog(self):
+        st, l = self.srv.post(letter(to=["proj:client-tools"], subject="확인용"))
+        p = self.client("board_watch", "proj:client-tools", "--check", token=tok("proj:client-tools"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--check", p.stdout)
+        p = self.client("board_watch", "proj:client-tools", "--interval", "0.2", "--wait", "1",
+                        token=tok("proj:client-tools"), timeout=30)
+        self.assertIn(l["id"], p.stdout)                                  # 진짜 감시가 그 편지로 깬다
+
+    def test_send_missing_file_is_code_2(self):
+        p = self.client("board_send", str(self.home / "없는.md"), token=tok("role:coordinator"))
+        self.assertEqual(p.returncode, 2, p.stderr)

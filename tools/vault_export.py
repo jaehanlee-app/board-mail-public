@@ -163,7 +163,15 @@ def main(argv=None):
     if state and state.is_file():
         since = json.loads(state.read_text(encoding="utf-8")).get("cursor", since)
     try:
-        counts, rows, cursor = export(cli, out, since, a.check, a.overwrite)
+        try:
+            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite)
+        except boardhttp.HttpError as e:
+            if e.status != 409 or "cursor_ahead" not in str(e.payload):
+                raise
+            # 서버 DB 가 바뀌었다(새 DB·복원) — 처음부터 다시. 같은 id 파일은 「같음」이라 겹치지 않는다(통합 F)
+            print("ℹ️ 상태 커서(%s)가 서버보다 앞 — 처음부터 다시 내보낸다" % since, file=sys.stderr)
+            since = "0"
+            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite)
     except boardhttp.HttpError as e:
         print("서버 거절: %s" % e, file=sys.stderr)
         return 2

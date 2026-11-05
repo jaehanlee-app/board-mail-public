@@ -51,7 +51,7 @@ def read_text(p):
         return f.read()
 
 
-def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None):
+def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None, known=()):
     """→ (항목 목록, 건너뛴 목록). 항목: {path, rel, post, info, selfcheck, sig}.
     unchanged: {rel: [mtime_ns, size]} — 같으면 읽지 않고 건너뛴다(--state)."""
     folder = pathlib.Path(folder)
@@ -64,7 +64,7 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             continue
         try:
             text = read_text(p)
-            post, info = vaultfmt.build_post(text, rel, from_prefix, orphan_to)
+            post, info = vaultfmt.build_post(text, rel, from_prefix, orphan_to, known)
         except vaultfmt.NotALetter as e:
             skipped.append({"rel": rel, "why": str(e)})
             continue
@@ -109,10 +109,11 @@ def main(argv=None):
     ap.add_argument("--status", action="append", help="이 status 만 (여러 번 가능: --status open)")
     ap.add_argument("--from-prefix", default="role", help="접두어 없는 from 에 붙일 것 (기본 role)")
     ap.add_argument("--orphan-to", default="user", help="to·for_program 모두 빈 편지의 받는 곳")
-    ap.add_argument("--ack", choices=["none", "closed", "all"], default="none",
+    ap.add_argument("--ack", choices=["none", "closed", "closed+broadcast", "all"], default="none",
                     help="받는 게시판들에서 읽음 처리: closed = status 가 open 이 아닌 편지 전부(이미 있던 것 포함 —"
                          " 전환 때 묵은 편지로 깨우지 않기, 볼트에서 닫은 것 반영), all = 이번에 새로 든 편지 전부"
-                         " (장애 중 볼트로 이미 전달된 편지 메우기)")
+                         " (장애 중 볼트로 이미 전달된 편지 메우기), closed+broadcast = closed 에 더해 열린 방송(to: all)도"
+                         " — 볼트 방송은 열린 채 남기 쉬워 P3 첫날 80명이 묵은 방송 100여 통으로 깨던 것(통합 F 2라운드)")
     ap.add_argument("--dry-run", action="store_true", help="서버에 올리지 않고 배정표만")
     ap.add_argument("--state", help="파일 상태 기록(JSON) — 지난번과 같은 파일(mtime·크기)은 건너뛴다. 주기 실행용")
     ap.add_argument("--report", help="결과 JSON 파일")
@@ -127,9 +128,6 @@ def main(argv=None):
     state = {}
     if state_path and state_path.is_file():
         state = json.loads(state_path.read_text(encoding="utf-8")).get("files", {})
-    items, skipped = plan(folder, a.recursive, set(a.status) if a.status else None,
-                          a.from_prefix, a.orphan_to, state if state_path else None)
-
     cli = None
     known = []
     if not a.dry_run:
@@ -144,6 +142,9 @@ def main(argv=None):
         except boardhttp.HttpError as e:
             print("게시판 목록 실패 (관리자 토큰인가?): %s" % e, file=sys.stderr)
             return 2
+
+    items, skipped = plan(folder, a.recursive, set(a.status) if a.status else None,
+                          a.from_prefix, a.orphan_to, state if state_path else None, known)
 
     # 배정표용 — 서버가 아는 게시판 + 이번 편지들에 나오는 전체 주소
     pool = set(known)
@@ -197,8 +198,10 @@ def main(argv=None):
             res["result"] = "planned"
         else:
             closed_ = str(post["meta"].get("status", "open")) != "open"
+            if a.ack == "closed+broadcast" and post.get("to") == ["all"]:
+                closed_ = True
             body = post
-            if (a.ack == "closed" and closed_) or a.ack == "all":
+            if (a.ack in ("closed", "closed+broadcast") and closed_) or a.ack == "all":
                 # 저장과 읽음을 한 트랜잭션에서(서버 ⊕ ack_for) — 긴 폴링 감시가 ack 보다 먼저 깨지 않게.
                 # 이미 있던 편지면 서버는 ack_for 를 무시한다 → 아래 ack_boards 가 맞춘다(옛 서버도 같다).
                 targets = [b for b in vaultfmt.recipients(post, pool)
@@ -209,11 +212,11 @@ def main(argv=None):
                 res["result"] = "duplicate" if out.get("duplicate") else "new"
                 res["cursor"] = out.get("cursor")
                 counts[res["result"]] += 1
-                closed = str(post["meta"].get("status", "open")) != "open"
+                closed = closed_
                 # closed: 닫힌 편지는 새로 들었든 이미 있었든 받는 게시판 전부에서 읽음(ack 는 멱등).
                 #   — 그때 없던 게시판(나중에 발급)·볼트에서 뒤늦게 닫은 편지까지 맞춘다.
                 # all: 새로 든 편지만(이미 있던 열린 편지를 읽음으로 바꾸지 않는다).
-                if (a.ack == "closed" and closed) or (a.ack == "all" and res["result"] == "new"):
+                if (a.ack in ("closed", "closed+broadcast") and closed) or (a.ack == "all" and res["result"] == "new"):
                     res["acked"] = list(out.get("acked_for") or []) + [
                         b for b in ack_boards(cli, post, pool) if b not in (out.get("acked_for") or [])]
                     counts["acked"] += len(res["acked"])

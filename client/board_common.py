@@ -88,6 +88,11 @@ def save_json(path, data):
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 동시에 써도 임시 파일이 안 겹친다
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())                 # 정전 뒤 빈 상태 파일 → 이미 알린 편지로 다시 깨던 것(통합 F 2라운드)
+        except OSError:
+            pass
     replace_retry(tmp, path)
 
 
@@ -185,7 +190,7 @@ class Client:
         """한 쪽 → (편지 목록, next_cursor, has_more). has_more 를 안 주는 서버면 None."""
         q = {"since": since, "state": state, "limit": limit}
         if wait:
-            wait = max(1, int(round(wait)))         # 서버는 정수 초만 받는다(최대 30)
+            wait = max(1, int(round(wait)))         # 정수 초로 보낸다(옛 서버 호환 — v1 서버는 소수도 받는다, 최대 30)
             q["wait"] = str(wait)
         r = self.request("GET", f"/boards/{urllib.parse.quote(url_addr(addr))}/letters", query=q,
                          timeout=(self.timeout + wait) if wait else None)
@@ -258,7 +263,8 @@ def ring(addr, name, key=None):
     d = bell_dir(addr)
     if not os.path.isdir(d):
         return False
-    key = re.sub(r"[^A-Za-z0-9_.-]", "_", key or name)
+    # ':' 는 감시의 key() 와 같은 규칙(`__`)으로 — `_` 로 바꾸면 옛 `role:x` id 와 안 맞아 두 번 깼다(통합 F 2라운드)
+    key = re.sub(r"[^A-Za-z0-9_.-]", "_", (key or name).replace(":", "__"))
     tmp = os.path.join(d, "." + key + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(BELL_TEXT.format(name=name) + "\n")
@@ -301,6 +307,13 @@ def drop_bells(paths):
             os.remove(p)
         except OSError:
             pass
+
+
+def clear_bell(addr, lid):
+    """그 편지의 이 기기 초인종을 지운다 — 감시가 꺼진 동안 받아 이미 확인(ack)한 편지로 재장전 때 헛깨지 않게
+    (통합 F 2라운드)."""
+    k = re.sub(r"[^A-Za-z0-9_.-]", "_", str(lid).replace(":", "__"))
+    drop_bells([os.path.join(bell_dir(addr), k + ".ring")])
 
 
 def take_bells(addr):

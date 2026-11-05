@@ -121,8 +121,12 @@ def main(argv=None):
     if a.file == "-":
         text = sys.stdin.read()
     else:
-        with open(a.file, encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        try:
+            with open(a.file, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"❌ 편지 파일을 읽을 수 없다: {e}", file=sys.stderr)   # 코드 2 — 1(서버 불통)로 오판하지 않게
+            return 2
     try:
         letter, fm, _ = build(text, not a.no_meta)
     except ValueError as e:

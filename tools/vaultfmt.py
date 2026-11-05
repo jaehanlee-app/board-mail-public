@@ -106,7 +106,7 @@ def _as_str(v):
     return "" if v is None else str(v)
 
 
-def build_post(text, rel_path, from_prefix="role", orphan_to="user"):
+def build_post(text, rel_path, from_prefix="role", orphan_to="user", known=()):
     """볼트 편지 원문 → (POST 본문, 보고 dict). 보고: notes(정규화한 것), masked."""
     head, fm_body, body = split_letter(text)
     fm = parse_fm(fm_body)
@@ -125,7 +125,13 @@ def build_post(text, rel_path, from_prefix="role", orphan_to="user"):
     # from
     frm = _as_str(fm.get("from", "")).strip().strip("'\"")
     if frm != "user" and not ADDR_FULL_RE.match(frm):
-        if frm and ADDR_ANY_RE.match(frm):
+        same = [k for k in known if k.split(":", 1)[-1] == frm and ":" in k]
+        if frm and ADDR_ANY_RE.match(frm) and len(same) == 1:
+            # 서버가 아는 게시판 중 이름이 같은 것이 하나뿐이면 그 주소(board-web → proj:board-web) —
+            # 무조건 role: 를 붙이면 엉뚱한 게시판이 생기고 토큰 발급을 유도했다(통합 F 2라운드)
+            notes.append("from 접두어 없음 → %s (서버 게시판)" % same[0])
+            frm = same[0]
+        elif frm and ADDR_ANY_RE.match(frm):
             notes.append("from 접두어 없음 → %s:%s" % (from_prefix, frm))
             frm = "%s:%s" % (from_prefix, frm)
         else:
