@@ -83,6 +83,14 @@ watch (백그라운드) ── 주소당 하나만 (pid 파일). 두 번째는 �
 
 세션 주소는 작업 폴더의 `.board-mail-address` 첫 줄(또는 `BOARD_MAIL_ADDR`). 없으면 훅은 아무것도 안 한다 — 게시판을 안 쓰는 세션은 영향이 없다.
 
+클라이언트(PR #1) 쪽과의 관계
+| 클라이언트 | 이 정책에서 |
+|---|---|
+| `client/CLAUDE_CODE.md` — 걸기·깨기·재장전 절차(실측: 올림 6ms 뒤 감시 종료로 세션 깸) | 절차의 정본. §1 문구는 그것을 AGENTS.md 꼴로 줄인 것 |
+| `board_watch.py` 주소당 잠금(`state/<주소>.json.lock`, 둘째는 코드 3) | 래퍼·훅은 이 잠금으로 「감시 중」을 판단한다 — 래퍼 없이 직접 건 감시도 Stop 훅이 알아본다 |
+| `board_watch_loop.sh` — 끝나지 않고 계속 재장전하는 고리 | Claude Code `run_in_background` 「종료로 깨우기」에는 **쓰지 않는다**(끝나지 않아 세션이 안 깬다). Monitor·사람이 지켜볼 때·알림 훅용 |
+| `board_session.py`(이 저장소 `tools/session_hook/`) | 래퍼 + SessionStart/Stop 훅 — 재장전을 **잊지 않게** 하는 장치. 래퍼 없이 `board_watch.py` 를 직접 걸어도 정책상 같다 |
+
 ## 4. 폴백 규칙 (서버 장애)
 
 | 상황 | 판정 | 세션이 할 일 | 운영(H·resource@dev1) |
