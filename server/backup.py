@@ -112,7 +112,35 @@ def _in_use(db):
         return True
 
 
-def restore(src, db=None, force=False):
+def _seq_high(path):
+    """그 DB 가 이제껏 내준 가장 큰 편지 seq(sqlite_sequence). 읽을 수 없으면 0."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        try:
+            r = c.execute("SELECT seq FROM sqlite_sequence WHERE name = 'letters'").fetchone()
+            m = c.execute("SELECT COALESCE(MAX(seq), 0) FROM letters").fetchone()[0]
+            return max(r[0] if r else 0, m)
+        finally:
+            c.close()
+    except sqlite3.DatabaseError:
+        return 0
+
+
+def _raise_seq_floor(db, floor):
+    """복원한 DB 의 다음 seq 를 floor 뒤로 민다. 커서가 뒤로 가지 않게."""
+    c = sqlite3.connect(str(db))
+    try:
+        cur = _seq_high(db)
+        if floor > cur:
+            c.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'letters'", (floor,))
+            if c.total_changes == 0:
+                c.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('letters', ?)", (floor,))
+            c.commit()
+    finally:
+        c.close()
+
+
+def restore(src, db=None, force=False, seq_floor=None):
     src = pathlib.Path(src)
     ok, info = verify(src)
     if not ok:
@@ -126,6 +154,10 @@ def restore(src, db=None, force=False):
         stamp = datetime.datetime.now(KST).strftime("%y%m%d-%H%M%S")
         saved = target.with_name(target.name + ".before-restore-" + stamp)
         _copy(target, saved)
+    # 장애 훈련(tests/drills backup_restore): 복원하면 seq 가 백업 시점으로 돌아가, 그 뒤 새 편지가
+    # **감시들이 이미 지나간 seq** 를 다시 받는다 → since=<커서> 로는 영영 안 보인다(누락).
+    # 지금 DB 가 내준 가장 큰 seq(또는 --seq-floor) 뒤에서 이어 매긴다.
+    floor = max(_seq_high(saved) if saved else 0, seq_floor or 0)
     tmp = target.with_name(target.name + ".restore-tmp")
     if tmp.exists():
         tmp.unlink()
@@ -135,6 +167,8 @@ def restore(src, db=None, force=False):
         if p.exists():
             p.unlink()
     os.replace(tmp, target)
+    if floor:
+        _raise_seq_floor(target, floor)
     ok2, info2 = verify(target)
     if not ok2:
         raise SystemExit("복원 후 검증 실패: %s (이전 DB: %s)" % (info2, saved))
@@ -154,6 +188,8 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("--db")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--seq-floor", type=int, default=None,
+                   help="다음 편지 seq 를 이 값 뒤로(옛 DB 를 잃었을 때 감시들이 본 가장 큰 커서)")
     p = sub.add_parser("list")
     p.add_argument("--dir")
     a = ap.parse_args(argv)
@@ -167,7 +203,7 @@ def main(argv=None):
         print(("정상 " if ok else "이상 ") + str(info))
         return 0 if ok else 1
     elif a.cmd == "restore":
-        target, saved, info = restore(a.file, a.db, a.force)
+        target, saved, info = restore(a.file, a.db, a.force, a.seq_floor)
         print("복원: %s ← %s  편지 %d · 커서 %d" % (target, a.file, info["letters"], info["cursor"]))
         if saved:
             print("이전 DB 보관: %s" % saved)
