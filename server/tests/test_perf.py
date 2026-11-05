@@ -57,6 +57,27 @@ class BoardQueryTest(unittest.TestCase):
                 self.assertEqual(got, want, (b, unread))
 
 
+class LetterBriefTest(unittest.TestCase):
+    """ack 가 쓰는 가벼운 조회(letter_brief)가 편지 전체와 같은 수신 판정을 내는가."""
+
+    def test_brief_matches_full_letter(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        st = Store(pathlib.Path(tmp.name) / "b.sqlite3")
+        self.addCleanup(st.close)
+        names = ["role:a", "proj:a", "role:b", "proj:c"]
+        cases = [(["all"], []), (["a"], []), (["role:b"], ["proj:c", "role:a"]), (["proj:c"], [])]
+        for i, (to, cc) in enumerate(cases):
+            for frm in names:
+                lid = "brief-%d-%s" % (i, frm.replace(":", "_"))
+                st.post_letter({"id": lid, "from": frm, "to": to, "cc": cc, "body_md": "x"}, ADMIN)
+                full, brief = st.get_letter(lid), st.letter_brief(lid)
+                self.assertEqual((brief["seq"], brief["created_at"]), (full["seq"], full["created_at"]))
+                for b in names:
+                    self.assertEqual(why_mine(brief, b), why_mine(full, b), (lid, b))
+        self.assertIsNone(st.letter_brief("없는-id"))
+
+
 class KeepAliveTest(unittest.TestCase):
     def setUp(self):
         self.s = LiveServer()

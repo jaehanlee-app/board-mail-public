@@ -118,7 +118,8 @@ def write_id_into(path, text, lid):
 def cmd_import(api, a):
     n_new = n_dup = n_bad = 0
     for path in md_files(a.paths):
-        text = path.read_text(encoding="utf-8")
+        # read_text 는 \r\n 을 \n 으로 바꿔 읽는다(보편 줄바꿈) — 바이트로 읽어야 CRLF 편지가 바이트 왕복된다
+        text = path.read_bytes().decode("utf-8")
         try:
             data = letterfmt.parse_markdown(text)
         except ValueError as e:
@@ -156,7 +157,7 @@ def index_dir(d):
     out = {}
     for p in md_files([d]):
         try:
-            head = p.read_text(encoding="utf-8")[:4000].replace("\r\n", "\n")
+            head = p.read_bytes()[:16000].decode("utf-8", "replace").lstrip("\ufeff").replace("\r\n", "\n")
         except (OSError, UnicodeDecodeError):
             continue
         m = re.match(r"---\n(.*?\n)?---", head, re.S)

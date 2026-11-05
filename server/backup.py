@@ -41,9 +41,15 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
+        # 사본은 WAL 머리를 물려받는다 → 닫을 때 `-wal`·`-shm` 이 남는다(세션 H 보고). 사본은 DELETE 모드로.
+        dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()
         src.close()
+    for suffix in ("-wal", "-shm"):
+        p = pathlib.Path(str(dst_path) + suffix)
+        if p.exists():
+            p.unlink()
 
 
 def verify(path):
@@ -98,8 +104,40 @@ def backup(db=None, out_dir=None, keep=None):
     return dst, info
 
 
+def _shm_held(shm):
+    """다른 프로세스의 SQLite 연결이 `-shm` 을 쥐고 있나. 연결은 열려 있는 동안 shm 128번째 바이트(DMS)에
+    읽기 잠금을 둔다 — 배타 잠금이 안 잡히면 누가 연 것이다. True/False, 알 수 없으면(Windows) None.
+    SIGKILL 로 죽은 서버가 남긴 `-shm` 은 아무도 안 쥐므로 False → 복원을 막지 않는다."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        fd = os.open(str(shm), os.O_RDWR)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 128)
+        except OSError:
+            return True
+        fcntl.lockf(fd, fcntl.LOCK_UN, 1, 128)
+        return False
+    finally:
+        os.close(fd)
+
+
 def _in_use(db):
-    """다른 프로세스가 쓰기 잠금을 쥐고 있으면 True."""
+    """다른 프로세스가 DB 를 열고 있으면 True.
+
+    WAL 모드에서는 BEGIN EXCLUSIVE 가 읽는 쪽을 막지 않아 잠금만으로는 돌고 있는 서버를 못 알아본다
+    (검토 1). 서버는 시작 스레드의 연결을 늘 열어 두므로 `<db>-shm` 이 있으면 쓰는 중으로 본다.
+    (서버가 죽은 뒤 남은 `-shm` 이면 --force 로 넘어간다.)"""
+    shm = pathlib.Path(str(db) + "-shm")
+    if shm.exists():
+        held = _shm_held(shm)
+        if held is None or held:
+            return True
     try:
         c = sqlite3.connect(str(db), timeout=0.2)
         try:

@@ -343,7 +343,11 @@ class ApiTest(unittest.TestCase):
         self.assertIn("role:lead", addrs)
         self.assertNotIn("all", addrs)
         _, mine = self.s.req("GET", "/v0/boards", self.infra)
-        self.assertEqual(mine["boards"], [{"address": "role:lead", "url": "role__lead"}])
+        self.assertEqual([(x["address"], x["url"]) for x in mine["boards"]],
+                         [("role:lead", "role__lead")])
+        self.assertNotIn("user", addrs)                       # user 앞 편지가 없으면 안 보인다
+        _, b = self.s.req("GET", "/v0/boards?user=1", self.admin)
+        self.assertEqual(b["boards"][0]["address"], "user")   # ?user=1 이면 맨 위
 
     # --- 재시작 --------------------------------------------------------------
     def test_restart_keeps_letters_and_acks(self):
