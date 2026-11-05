@@ -21,7 +21,7 @@ KST = datetime.timezone(datetime.timedelta(hours=9), "Asia/Seoul")  # 한국은 
 DEFAULT_DB = pathlib.Path(__file__).resolve().parent / "data" / "board-mail.sqlite3"
 
 ADDR_RE = re.compile(r"^[a-z][a-z0-9_\-]*:[A-Za-z0-9_.@\-]+$")
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,199}$")
 BROADCAST = "all"
 USER = "user"          # 폰으로 참여하는 사용자 — 관리자 토큰만 이 이름을 쓴다
 IMPACTS = ("low", "medium", "high")
@@ -153,7 +153,8 @@ class Store:
             pathlib.Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._write_lock = threading.Lock()
-        self.new_letter = threading.Condition()   # 긴 폴링(wait) 깨우기
+        self.notifier = Notifier()                # 긴 폴링(wait) 깨우기 — 메모리만
+        self.listeners = []                       # 새 편지 훅 fn(letter_summary) — 푸시 등
         self._memory_conn = None
         if self.path == ":memory:":
             self._memory_conn = self._open()
@@ -203,6 +204,7 @@ class Store:
             self.conn.executescript(SCHEMA)
             self.conn.execute(
                 "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')")
+        self.notifier.start_seq = self.max_seq()
 
     def _tx(self):
         return _Tx(self)
@@ -323,7 +325,7 @@ class Store:
         lid = data.get("id")
         if lid is not None:
             if not isinstance(lid, str) or not ID_RE.match(lid):
-                raise StoreError(400, "bad_id", "id 형식이 잘못됐다(영숫자·_.- , 200자 이하)")
+                raise StoreError(400, "bad_id", "id 형식이 잘못됐다(영숫자·_.:@- , 200자 이하)")
             existing = self._summary_by_id(lid)
             if existing is not None:
                 if existing["from"] != from_addr:
@@ -336,39 +338,47 @@ class Store:
         masked = n1 + n2 + n3
 
         dt = now()
-        with self.new_letter:
-            with self._tx() as c:
-                for _ in range(5):
-                    use_id = lid or make_letter_id(from_addr, dt)
-                    cur = c.execute(
-                        "INSERT OR IGNORE INTO letters(id, from_addr, subject, body_md, impact,"
-                        " for_program, meta_json, masked_count, created_at, created_ms)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (use_id, from_addr, subject, body, impact, for_program,
-                         json.dumps(meta, ensure_ascii=False), masked, iso(dt), epoch_ms(dt)))
-                    if cur.rowcount:
-                        break
-                    if lid:      # 동시에 같은 id 가 들어왔다 — 먼저 들어온 쪽이 정본
-                        break
-                else:
-                    raise StoreError(500, "id_exhausted", "id 생성 실패")
-                if not cur.rowcount:
-                    seq = None
-                else:
-                    seq = cur.lastrowid
-                    for kind, lst in (("to", to), ("cc", cc)):
-                        for pos, a in enumerate(lst):
-                            c.execute("INSERT INTO recipients(letter_seq, address, kind, pos)"
-                                      " VALUES (?,?,?,?)", (seq, a, kind, pos))
-            if seq is not None:
-                self.new_letter.notify_all()
+        with self._tx() as c:
+            for _ in range(5):
+                use_id = lid or make_letter_id(from_addr, dt)
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO letters(id, from_addr, subject, body_md, impact,"
+                    " for_program, meta_json, masked_count, created_at, created_ms)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (use_id, from_addr, subject, body, impact, for_program,
+                     json.dumps(meta, ensure_ascii=False), masked, iso(dt), epoch_ms(dt)))
+                if cur.rowcount:
+                    break
+                if lid:      # 동시에 같은 id 가 들어왔다 — 먼저 들어온 쪽이 정본
+                    break
+            else:
+                raise StoreError(500, "id_exhausted", "id 생성 실패")
+            if not cur.rowcount:
+                seq = None
+            else:
+                seq = cur.lastrowid
+                for kind, lst in (("to", to), ("cc", cc)):
+                    for pos, a in enumerate(lst):
+                        c.execute("INSERT INTO recipients(letter_seq, address, kind, pos)"
+                                  " VALUES (?,?,?,?)", (seq, a, kind, pos))
+        if seq is not None:
+            self.notifier.publish(seq, from_addr, to, cc)   # 커밋 뒤 — 깬 쪽이 바로 읽는다
         if seq is None:
             existing = self._summary_by_id(lid)
             if existing["from"] != from_addr:
                 raise StoreError(409, "id_conflict", "같은 id 가 다른 발신자로 이미 있다")
             return existing, False
-        return {"id": use_id, "created_at": iso(dt), "masked_count": masked,
-                "from": from_addr, "seq": seq}, True
+        summary = {"id": use_id, "created_at": iso(dt), "masked_count": masked,
+                   "from": from_addr, "seq": seq}
+        if self.listeners:
+            info = dict(summary, to=to, cc=cc, subject=subject, impact=impact,
+                        for_program=for_program)
+            for fn in list(self.listeners):
+                try:
+                    fn(info)
+                except Exception:      # 훅 실패가 편지 저장을 막지 않는다
+                    pass
+        return summary, True
 
     def _summary_by_id(self, lid):
         r = self.conn.execute(
@@ -402,7 +412,7 @@ class Store:
             out[r["letter_seq"]].append({"board": r["address"], "acked_at": r["acked_at"]})
         return out
 
-    def _rows_to_letters(self, rows, board=None):
+    def _rows_to_letters(self, rows, board=None, reader=None):
         seqs = [r["seq"] for r in rows]
         rc = self._recipients(seqs)
         ak = self._acks(seqs)
@@ -426,7 +436,7 @@ class Store:
             }
             if board is not None:
                 d["why"] = why_mine(d, board)
-                mine_ack = [a for a in d["acks"] if a["board"] == board]
+                mine_ack = [a for a in d["acks"] if a["board"] == (reader or board)]
                 d["acked_at"] = mine_ack[0]["acked_at"] if mine_ack else None
             out.append(d)
         return out
@@ -437,8 +447,11 @@ class Store:
             return None
         return self._rows_to_letters([r])[0]
 
-    def board_letters(self, board, since=0, unread=False, limit=100):
-        """board 앞 편지(to·cc·방송 all). 자기가 보낸 방송·cc 는 뺀다(inbox.py 규칙)."""
+    def board_letters(self, board, since=0, unread=False, limit=100, reader=None):
+        """board 앞 편지(to·cc·방송 all). 자기가 보낸 방송·cc 는 뺀다(inbox.py 규칙).
+
+        reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
+        reader = reader or board
         stem = addr_stem(board)
         sql = """
         SELECT l.* FROM letters l
@@ -454,11 +467,11 @@ class Store:
         if unread:
             sql += " AND NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = l.seq" \
                    " AND a.address = ?)"
-            args.append(board)
+            args.append(reader)
         sql += " ORDER BY l.seq LIMIT ?"
         args.append(limit)
         rows = self.conn.execute(sql, args).fetchall()
-        return self._rows_to_letters(rows, board=board)
+        return self._rows_to_letters(rows, board=board, reader=reader)
 
     def all_letters(self, since=0, limit=100):
         rows = self.conn.execute("SELECT * FROM letters WHERE seq > ? ORDER BY seq LIMIT ?",
@@ -503,17 +516,62 @@ class Store:
                             (seq, board)).fetchone()
         return row["acked_at"], created
 
-    def wait_for_new(self, after_seq, timeout):
-        """after_seq 보다 새 편지가 생기거나 timeout 이 지날 때까지 기다린다."""
+    def wait_for_board(self, board, after_seq, timeout):
+        """board 앞 새 편지(after_seq 이후)가 생기거나 timeout 이 지날 때까지 기다린다.
+
+        DB 를 두드리지 않는다 — 올리기가 메모리 알림판에 남긴 수신자 목록만 본다."""
+        return self.notifier.wait_for(board, after_seq, timeout)
+
+
+class Notifier:
+    """새 편지 알림판. 이 프로세스에서 올라온 최근 KEEP 통의 (seq, from, 수신자) 를 둔다.
+
+    - 기다리는 쪽은 **자기 앞 편지가 올 때만** 깬다(남의 편지로는 DB 를 안 읽는다).
+    - 알림판이 모르는 구간(시작 전·밀려난 옛 구간)을 물으면 「있음」으로 답해 DB 를 보게 한다.
+    - 커밋 뒤에 알리므로 동시 올리기끼리 순서가 조금 뒤바뀔 수 있다 — 그래서 끝까지 훑는다."""
+
+    KEEP = 4096
+
+    def __init__(self, start_seq=0):
+        import collections
+        self.cond = threading.Condition()
+        self.recent = collections.deque(maxlen=self.KEEP)
+        self.start_seq = start_seq     # 이보다 큰 seq 는 모두 publish 로 알게 된다
+        self.waiting = 0
+
+    def publish(self, seq, from_addr, to, cc):
+        with self.cond:
+            self.recent.append((seq, from_addr, frozenset(to) | frozenset(cc),
+                                BROADCAST in to))
+            self.cond.notify_all()
+
+    def _has(self, board, after_seq):
+        if after_seq < self.start_seq:
+            return True
+        if len(self.recent) == self.KEEP and after_seq < self.recent[0][0]:
+            return True
+        stem = addr_stem(board)
+        for seq, frm, rcpt, bc in reversed(self.recent):
+            if seq <= after_seq - 256:     # 뒤바뀜은 동시 올리기 몇 통 폭 — 넉넉히 끊는다
+                break
+            if seq > after_seq and (board in rcpt or stem in rcpt or (bc and frm != board)):
+                return True
+        return False
+
+    def wait_for(self, board, after_seq, timeout):
         import time
         deadline = time.monotonic() + timeout
-        with self.new_letter:
-            while self.max_seq() <= after_seq:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return False
-                self.new_letter.wait(min(left, 1.0))
-        return True
+        with self.cond:
+            self.waiting += 1
+            try:
+                while not self._has(board, after_seq):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return False
+                    self.cond.wait(left)
+                return True
+            finally:
+                self.waiting -= 1
 
 
 def why_mine(letter, board):

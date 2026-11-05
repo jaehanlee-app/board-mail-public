@@ -208,6 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             "time": store_mod.iso(store_mod.now()),
             "uptime_s": int(time.time() - STARTED),
             "letters": c["letters"], "acks": c["acks"],
+            "waiting": self.store.notifier.waiting,
             "cursor": str(self.store.max_seq()),
         })
 
@@ -237,15 +238,21 @@ class Handler(BaseHTTPRequestHandler):
         if state not in ("all", "unread"):
             raise StoreError(400, "bad_request", "state 는 all 또는 unread")
         limit = self._limit(q)
+        reader = q.get("reader") or None
+        if reader and not p["admin"] and reader != board:
+            raise StoreError(403, "forbidden", "reader 는 관리자만 바꾼다")
         wait = min(float(_int(q.get("wait"), 0, "wait")), MAX_WAIT)
-        letters = self.store.board_letters(board, since, state == "unread", limit)
-        deadline = time.monotonic() + wait
-        seen = max(since, self.store.max_seq())
-        while not letters and time.monotonic() < deadline:
-            if not self.store.wait_for_new(seen, deadline - time.monotonic()):
-                break
-            seen = self.store.max_seq()
-            letters = self.store.board_letters(board, since, state == "unread", limit)
+        seen = self.store.max_seq()      # 조회 **전에** 읽어야 그 사이 온 편지를 놓치지 않는다
+        letters = self.store.board_letters(board, since, state == "unread", limit, reader)
+        if not letters and wait > 0:
+            deadline = time.monotonic() + wait
+            while not letters:
+                left = deadline - time.monotonic()
+                if left <= 0 or not self.store.wait_for_board(board, seen, left):
+                    break
+                seen = self.store.max_seq()
+                letters = self.store.board_letters(board, since, state == "unread", limit,
+                                                   reader)
         next_cursor = letters[-1]["seq"] if letters else since
         self.send_json(200, {"board": board, "letters": letters,
                              "next_cursor": str(next_cursor),
@@ -325,6 +332,7 @@ class Handler(BaseHTTPRequestHandler):
 class BoardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 256           # 80세션이 한꺼번에 다시 붙어도 받는다
 
     def __init__(self, addr, store, web_dir=None, quiet=False):
         super().__init__(addr, Handler)

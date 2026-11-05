@@ -106,8 +106,8 @@ def to_markdown(letter):
 
 
 def filename(letter):
-    """볼트 사본 파일 이름 제안 — id 는 파일 이름에 그대로 쓸 수 있다."""
-    return letter["id"] + ".md"
+    """볼트 사본 파일 이름 제안 — `:` 는 Windows 파일 이름에 못 쓰므로 `__` 로."""
+    return letter["id"].replace(":", "__") + ".md"
 
 
 # --- 반대 방향: 볼트 편지 → POST 본문 (클라이언트·사본 대조용) ---------------
