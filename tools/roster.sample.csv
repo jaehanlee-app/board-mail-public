@@ -1,0 +1,82 @@
+# 합성 명단 80명 (tools/provision.py sample, seed 261105) — 실제 명단은 팀 한 장 명단에서 만든다
+address,team,device,label
+role:coordinator,meta,dev2,메타
+role:lead,infra,dev2,인프라 팀장
+proj:server-tools,infra,dev1,게시판 서버
+proj:client-tools,infra,dev1,게시판 클라이언트
+proj:p29,infra,dev3,에이전트 콘솔
+role:resource-dev1,infra,dev1,dev1 자원
+role:r09,infra,dev2,dev2 자원
+role:r10,infra,dev3,dev3 자원
+role:r11,infra,win,win 자원
+role:r40,infra,dev2,비밀 관리
+role:r39,infra,dev2,기록
+proj:p09,infra,dev2,배선
+role:r04,policy,dev3,보안 감사
+role:r46,news,dev3,뉴스
+role:r44,news,dev3,데스크
+role:r13,sidebiz,win,부업 팀장
+proj:copy,design,dev3,
+proj:mailroom,ops,dev2,
+proj:factcheck,news,win,
+proj:datasets,research,dev1,
+proj:bench,research,dev1,
+role:pricing,sidebiz,win,
+proj:billing,ops,dev1,
+role:r35,ops,dev1,
+role:archive,news,win,
+proj:backup-ops,infra,dev2,
+role:audit-log,policy,win,
+role:r19,policy,win,
+role:icons,design,dev3,
+proj:coordination,policy,dev2,
+proj:survey,research,dev2,
+proj:rules,policy,win,
+proj:papers,research,dev1,
+role:ledger,sidebiz,win,
+proj:reviewer,meta,dev2,
+role:build,infra,dev2,
+proj:planner,meta,dev2,
+proj:vault-sync,infra,win,
+proj:fanout,infra,dev2,
+role:translator,news,win,
+proj:calendar,ops,win,
+proj:net-ops,infra,dev1,
+role:r07,research,dev1,
+proj:daily-brief,news,dev2,
+proj:layout,design,win,
+role:r18,design,dev3,
+proj:notes,research,win,
+proj:ads,sidebiz,win,
+role:inventory,ops,dev2,
+proj:listing,sidebiz,win,
+proj:ui-kit,design,dev1,
+proj:editor,news,dev1,
+role:travel,ops,dev2,
+role:ladder,infra,win,
+role:scheduler,meta,win,
+proj:support,sidebiz,win,
+role:headline,news,dev2,
+proj:shop,sidebiz,dev3,
+proj:copy-2,design,dev2,
+proj:mailroom-2,ops,dev2,
+proj:factcheck-2,news,dev2,
+role:datasets-2,research,dev2,
+proj:bench-2,research,win,
+proj:pricing-2,sidebiz,win,
+proj:billing-2,ops,dev3,
+role:team-ops-2,ops,dev3,
+proj:archive-2,news,dev2,
+role:backup-ops-2,infra,dev2,
+proj:audit-log-2,policy,dev3,
+role:team-policy-2,policy,win,
+role:icons-2,design,dev1,
+proj:coordination-2,policy,dev3,
+role:survey-2,research,win,
+proj:rules-2,policy,dev2,
+proj:papers-2,research,win,
+proj:ledger-2,sidebiz,dev2,
+role:reviewer-2,meta,win,
+role:build-2,infra,dev1,
+proj:planner-2,meta,win,
+role:vault-sync-2,infra,win,
