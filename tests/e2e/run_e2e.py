@@ -625,6 +625,16 @@ def s5_load(ctx, R, wait=None):
     for p in pollers:                      # 기준선 잡는 요청은 부하 통계에서 뺀다
         with p.lock:
             p.req_times.clear()
+    if wait:
+        try:
+            h = bm.Client(ctx.base, None).health()
+        except Exception:
+            h = {}
+        if "waiting" not in (h or {}):
+            for p in pollers:
+                p.stop()
+            R.skipped = "서버가 긴 폴링(health.waiting)을 모름"
+            return
     rss0 = ctx.server.rss_kb() if ctx.server else None
     t_post, to_of, post_err = {}, {}, []
     stop = threading.Event()

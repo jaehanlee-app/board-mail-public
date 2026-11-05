@@ -181,6 +181,9 @@ class H(BaseHTTPRequestHandler):
                 if "all" in boards:
                     boards.discard("all")
                     boards |= set(self.tokens.values())
+                for x in [b for b in boards if ":" not in b]:      # API v1: 접두어 없는 이름 = 그 이름의 모든 게시판
+                    boards.discard(x)
+                    boards |= {t for t in self.tokens.values() if t.split(":", 1)[-1] == x}
                 boards.discard(frm)
                 self.db.c.executemany("INSERT OR IGNORE INTO rcpt VALUES(?,?)", [(seq, x) for x in boards])
                 self.db.c.execute("COMMIT")

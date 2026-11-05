@@ -189,7 +189,10 @@ class Employee(threading.Thread):
             rows, self.off = read_new_rows(self.lat, self.off)
             with self.led.lock:
                 self.led.watch_rc[rc] += 1
-            if self.killed or self.stop_evt.is_set():
+            if (self.killed or self.stop_evt.is_set()) and rc == 0 and not rows:
+                continue
+            # 죽이려 했어도 그 전에 스스로 끝났으면(rc=0, 출력 있음) 세션은 받은 것이다 — 종료 코드로 가른다
+            if (self.killed or self.stop_evt.is_set()) and rc != 0:
                 if rows:          # 죽는 순간 깨운 것 — 세션은 못 읽었다. 배달로 치지 않는다(다시 깨야 합격)
                     with self.led.lock:
                         self.led.killed_rows.extend((r["id"], self.addr) for r in rows)
@@ -230,6 +233,11 @@ class Employee(threading.Thread):
                 break
         with self.led.lock:
             self.led.ack_fail.append((self.addr, ids[:3], p.stderr[-200:]))
+
+    def baseline(self):
+        """앞 시나리오가 남긴 편지(방송 등)는 기준으로 삼는다 — 이 시나리오의 편지만 세게."""
+        subprocess.run(self.watch_argv() + ["--baseline", "--once"], env=self.penv(), capture_output=True, timeout=60)
+        self.off = os.path.getsize(self.lat) if os.path.exists(self.lat) else 0
 
     def stop(self):
         self.stop_evt.set()
@@ -499,6 +507,7 @@ def c2_reload(env, R, a):
     rcv, frm = "proj:rl-recv", "proj:rl-send"
     env.everyone_extra = None
     emp = Employee(env, led, rcv, [], {"watch_args": a.watch_args})
+    emp.baseline()
     snd = env.api(frm)
     adm_ack = env.api(rcv)
     modes = collections.Counter()
@@ -555,9 +564,15 @@ def c2_reload(env, R, a):
             print(f"   재장전 {i + 1}/{a.reloads} · 보낸 {len(led.sent)} · 깸 {len(led.wakes)}", flush=True)
     # 마지막 묶음 일부는 감시가 끝난 뒤 도착할 수 있다 → 다음 재장전이 받아야 정상. 남은 게 있으면 한 번 더 띄운다.
     if {lid for lid in led.sent} - {k[0] for k in led.wakes}:
-        p = subprocess.run(emp.watch_argv(), env=emp.penv(), capture_output=True, timeout=60)
+        q = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
+        try:
+            o, _ = q.communicate(timeout=10)          # 남은 게 있으면 바로 깬다. 10초 안에 안 깨면 = 남은 게 없다고 본다
+        except subprocess.TimeoutExpired:
+            q.kill()
+            o, _ = q.communicate()
         rows, emp.off = read_new_rows(emp.lat, emp.off)
-        emp._record(rows, time.monotonic(), p.stdout.decode("utf-8", "replace"))
+        if rows:
+            emp._record(rows, time.monotonic(), o.decode("utf-8", "replace"))
         modes["마지막 회수 재장전"] += 1
     # 그다음 아무것도 안 올 때 깨면 안 된다: --once 로 한 번 확인
     p = subprocess.run(emp.watch_argv() + ["--once"], env=emp.penv(), capture_output=True, text=True)
@@ -587,8 +602,7 @@ def c3_latency(env, R, a):
         rcv, frm = "proj:lat-recv", "proj:lat-send"
         emp = Employee(env, led, rcv, [], {"watch_args": args})
         shutil.rmtree(os.path.join(emp.home, "state"), ignore_errors=True)
-        emp.off = os.path.getsize(emp.lat) if os.path.exists(emp.lat) else 0
-        env.everyone = env.everyone_base | {rcv}
+        emp.baseline()
         for i in range(n):
             p = subprocess.Popen(emp.watch_argv(), env=emp.penv(), stdout=subprocess.PIPE, stderr=emp.log)
             time.sleep(random.uniform(*settle))   # 감시가 기다리는 중 아무 때나 도착
@@ -739,6 +753,7 @@ def c5_device(env, R, a):
     cfg = {"home": home, "token_file": True, "watch_args": []}
     emp = Employee(env, led, rcv, [], cfg)
     env.env(snd, home=home, token_file=True)       # 보낸 이 토큰 파일도 만든다
+    emp.baseline()
     srcs = collections.Counter()
     n = a.device_n
     for i in range(n + 1):
