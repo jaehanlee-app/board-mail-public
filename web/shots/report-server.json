@@ -1,7 +1,7 @@
 {
  "kind": "server",
  "base": "http://127.0.0.1:8787/web/",
- "at": "2026-11-05T05:01:39.177Z",
+ "at": "2026-11-05T05:12:48.174Z",
  "report": [
   {
    "file": "01-login-light.png",

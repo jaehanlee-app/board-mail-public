@@ -146,6 +146,80 @@ const boardLetters = async (b, q) => (await api('GET', '/v0/boards/' + b.replace
   const cnts = await p2.$$eval('#blist .count', l => l.map(x => x.textContent));
   ok(cnts.length && !cnts.includes('999'), '옛 서버의 unread(999) 를 내 수로 안 씀 → ' + cnts.slice(0, 4).join(','));
 
+
+  // ── 검토 3회차에서 고친 것 ──
+  await p.evaluate(() => { BoardMail.settings.refresh = { mode: 'long' }; });
+  // ⑧ 대기 중인 옛 상태가 나중에 바로 보낸 상태를 덮지 않음
+  const S1 = (await post({ from: 'role:coordinator', to: ['user'], subject: U + ' 상태 경합' })).id;
+  await p.goto(BASE + '#/l/' + encodeURIComponent(S1) + '?b=user'); await p.waitForSelector('#stbtn');
+  await ctx.setOffline(true); await p.click('#stbtn'); await p.waitForTimeout(300); // done → 대기열
+  await ctx.setOffline(false);                                                       // online 이벤트는 일부러 안 보냄(iOS 가 놓친 경우)
+  await p.click('#stbtn'); await p.waitForFunction(() => document.querySelector('#stv').textContent === 'open'); // open 바로 성공
+  await p.evaluate(() => BoardMail.outbox.flush()); await p.waitForTimeout(800);
+  ok((await api('GET', '/v0/letters/' + encodeURIComponent(S1))).status === 'open', '대기 중이던 옛 상태(done)가 나중 상태(open)를 안 덮음');
+
+  // ⑨ 자동 갱신이 스크롤·「더 보기」를 지킴
+  const batch = Array.from({ length: 180 }, (_, i) => ({ from: 'proj:e2e', to: ['role:lead'], cc: [], subject: U + ' 많이 ' + i, body_md: 'x', impact: '', for_program: '' }));
+  await api('POST', '/v0/letters/batch', { letters: batch });
+  await p.goto(BASE + '#/b/role%3Ateam-infra'); await p.reload(); await p.waitForSelector('#llist .row');
+  await p.click('[data-f=all]'); await p.click('#more'); await p.waitForTimeout(200);
+  const rowsBefore = (await p.$$('#llist .row')).length;
+  await p.evaluate(() => window.scrollTo(0, 3000)); await p.waitForTimeout(300);
+  const yBefore = await p.evaluate(() => window.scrollY);
+  const ev0 = await p.evaluate(() => BoardMail.events.length);
+  await post({ from: 'proj:e2e', to: ['role:lead'], subject: U + ' 스크롤 중 새 편지' });
+  await p.waitForFunction(e => BoardMail.events.length > e, ev0, { timeout: 8000 }); await p.waitForTimeout(800);
+  const rowsAfter = (await p.$$('#llist .row')).length, yAfter = await p.evaluate(() => window.scrollY);
+  ok(rowsAfter >= rowsBefore && Math.abs(yAfter - yBefore) < 50, '자동 갱신 뒤에도 「더 보기」(' + rowsBefore + '→' + rowsAfter + '줄)·스크롤(' + yBefore + '→' + yAfter + ') 유지');
+
+  // ⑩ 입력 중이면 미뤘다가, 입력칸에서 나가면 갱신
+  await p.evaluate(() => window.scrollTo(0, 0));
+  await p.focus('#lq'); await p.type('#lq', '많이');
+  const ev1 = await p.evaluate(() => BoardMail.events.length);
+  await post({ from: 'proj:e2e', to: ['role:lead'], subject: U + ' 입력 중 새 편지' });
+  await p.waitForFunction(e => BoardMail.events.length > e, ev1, { timeout: 8000 }); await p.waitForTimeout(500);
+  ok((await p.inputValue('#lq')) === '많이' && !/입력 중 새 편지/.test(await p.textContent('#llist')), '입력 중엔 다시 그리지 않음(검색어 유지)');
+  await p.fill('#lq', ''); await p.evaluate(() => document.activeElement.blur()); await p.waitForTimeout(1500);
+  ok(/입력 중 새 편지/.test(await p.textContent('#llist')), '입력칸에서 나가면 미뤄 둔 갱신');
+
+  // ⑪ 내가 보낸 편지는 「새 편지」로 안 셈
+  await p.goto(BASE + '#/b/role%3Ameta'); await p.waitForSelector('#llist'); await p.waitForTimeout(800);
+  await p.click('#fab'); await p.waitForSelector('textarea[name=body_md]');
+  await p.fill('input[name=to]', 'role:coordinator'); await p.fill('input[name=subject]', U + ' 내가 보냄'); await p.fill('textarea[name=body_md]', 'x');
+  await p.click('button[type=submit]'); await p.waitForFunction(() => location.hash.startsWith('#/b/'), null, { timeout: 8000 });
+  const ev2 = await p.evaluate(() => BoardMail.events.length);
+  await p.waitForTimeout(3000);
+  ok((await p.evaluate(() => BoardMail.events.length)) === ev2 && !/새 편지/.test(await p.textContent('#toast')), '내가 보낸 편지 → 「새 편지」 알림 없음');
+
+  // ⑫ 확인 창은 하나만 / 화면을 옮기면 닫힘
+  await p.goto(BASE + '#/b/user'); await p.waitForSelector('#llist');
+  await post({ from: 'role:coordinator', to: ['user'], subject: U + ' 창 시험' }); await p.click('#refresh'); await p.waitForSelector('#ackall');
+  await p.click('#ackall'); await p.evaluate(() => document.querySelector('#ackall') && document.querySelector('#ackall').click());
+  ok((await p.$$('.sheet')).length === 1, '「모두 읽음」 두 번 눌러도 확인 창 1개');
+  await p.goto(BASE + '#/'); await p.waitForTimeout(300);
+  ok((await p.$$('.sheet')).length === 0, '화면을 옮기면 확인 창 닫힘');
+
+  // ⑬ 내가 보낸 방송에 답장 → 받는이 all
+  const B1 = (await post({ from: 'user', to: ['all'], subject: U + ' 내 방송' })).id;
+  await p.goto(BASE + '#/new?reply=' + encodeURIComponent(B1)); await p.reload(); await p.waitForSelector('textarea[name=body_md]');
+  await p.waitForFunction(() => document.querySelector('input[name=to]').value, null, { timeout: 5000 }).catch(() => {});
+  ok((await p.inputValue('input[name=to]')) === 'all', '내가 보낸 방송에 답장 → 받는이 all');
+
+  // ⑭ wait 를 무시하는 서버(빈 답이 바로 옴)에도 요청이 쏟아지지 않음
+  let waits = 0;
+  await ctx.route('**/letters?*wait=*', r => { waits++; r.fulfill({ status: 200, contentType: 'application/json', body: '{"letters":[],"next_cursor":"0","has_more":false}' }); });
+  await p.goto(BASE + '#/'); await p.evaluate(() => { BoardMail.watcher.cursor = null; BoardMail.watcher.start(); });
+  await p.waitForTimeout(8000);
+  ok(waits <= 6, 'wait 무시하는 서버: 8초 동안 장기 폴링 요청 ' + waits + '번(물러나기)');
+  await ctx.unroute('**/letters?*wait=*');
+
+  // ⑮ 401 이면 자동 갱신 멈춤
+  await ctx.route('**/v0/**', r => r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized","message":"x"}' }));
+  await p.goto(BASE + '#/b/role%3Ameta'); await p.reload(); await p.waitForSelector('input[name=token]');
+  let after401 = 0; p.on('request', r => { if (r.url().includes('/v0/')) after401++; });
+  await p.waitForTimeout(7000);
+  ok((await p.evaluate(() => BoardMail.watcher.state)) === '꺼짐' && after401 <= 1, '401 → 자동 갱신 멈춤(그 뒤 요청 ' + after401 + '번)');
+  await ctx.unroute('**/v0/**');
   await b.close();
   console.log(fails ? `\n실패 ${fails}` : '\n모두 통과');
   process.exit(fails ? 1 : 0);
