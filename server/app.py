@@ -195,6 +195,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- 분기 ---------------------------------------------------------------
     def do_OPTIONS(self):
+        self._dispatch("OPTIONS")
+
+    def _options(self):
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -222,9 +225,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             q = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
             parts = [urllib.parse.unquote(p) for p in url.path.split("/") if p]
-            if method in ("POST", "DELETE"):
-                # 본문을 먼저 비워야 keep-alive 연결이 꼬이지 않는다
-                self._raw = self.read_body()
+            # 본문은 메서드와 상관없이 먼저 비운다 — GET 에 본문이 붙어 와도 그 바이트가 다음 요청으로
+            # 읽히지 않게(검토 2: GET + Content-Length 로 응답이 두 개 나갔다)
+            self._raw = self.read_body()
+            if method == "OPTIONS":
+                self._route_name = "options"
+                self._options()
+                return
             handler, args = self._route(method, parts)
             if handler is None:
                 if method == "GET" and self._static(url.path):

@@ -111,11 +111,43 @@ def _migrate_v2(c):
     # 토큰이 있던 주소는 게시판으로 등록(옛 방송도 다 보이게 first_seq = 0)
     t = iso(now())
     c.execute("INSERT OR IGNORE INTO boards(address, created_at, first_seq)"
-              " SELECT DISTINCT address, ?, 0 FROM tokens WHERE address IS NOT NULL", (t,))
+              " SELECT DISTINCT address, ?, 0 FROM tokens WHERE address IS NOT NULL"
+              " AND revoked_at IS NULL", (t,))           # 다 폐기된 주소는 등록하지 않는다(검토 2)
 
 
 MIGRATIONS = [(2, _migrate_v2)]
 STATUS_RE = re.compile(r"^[a-z][a-z0-9_\-]{0,31}$")
+
+
+class FairGate:
+    """동시 읽기 수를 묶는 관문 — 먼저 온 차례대로(FIFO).
+
+    threading.Semaphore 는 공정하지 않아, 게시판 80개 통계처럼 관문을 짧게 여러 번 잡는 쪽이 풀자마자
+    다시 잡아 기다리던 긴 폴링 조회가 통째로 9초 넘게 굶었다(검토 2)."""
+
+    def __init__(self, n=1):
+        import collections
+        self.n = max(1, n)
+        self.busy = 0
+        self.cond = threading.Condition()
+        self.queue = collections.deque()
+
+    def __enter__(self):
+        me = object()
+        with self.cond:
+            self.queue.append(me)
+            while self.queue[0] is not me or self.busy >= self.n:
+                self.cond.wait()
+            self.queue.popleft()
+            self.busy += 1
+            self.cond.notify_all()        # 다음 차례도 자리가 있으면 들어오게
+        return self
+
+    def __exit__(self, *a):
+        with self.cond:
+            self.busy -= 1
+            self.cond.notify_all()
+        return False
 
 
 class StoreError(Exception):
@@ -217,7 +249,7 @@ class Store:
         self._write_lock = threading.Lock()
         # 부하 시험 cold: Python sqlite3 는 행마다 GIL 을 놓고 다시 잡는다. 읽기 스레드 16개 이상이
         # 한꺼번에 돌면 GIL 쟁탈로 쪽 하나에 서버 CPU 5ms → 93ms. 동시 읽기를 몇 개로 묶으면 나머지는 잠들어 기다린다.
-        self._read_gate = threading.BoundedSemaphore(int(os.environ.get("BOARD_MAIL_READERS", "1")))
+        self._read_gate = FairGate(int(os.environ.get("BOARD_MAIL_READERS", "1")))
         self.notifier = Notifier()                # 긴 폴링(wait) 깨우기 — 메모리만
         self.listeners = []                       # 새 편지 훅 fn(letter_summary) — 푸시 등
         self._memory_conn = None
@@ -225,14 +257,22 @@ class Store:
         self._gen = 0                              # 쓰기마다 +1 — 통계 캐시 무효화
         self._stats_cache = {}
         self._stats_lock = threading.Lock()
+        self._stats_compute = threading.Lock()
         if self.path == ":memory:":
             self._memory_conn = self._open()
         self.init()
 
     # --- 연결 ---------------------------------------------------------------
     def _open(self):
-        conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False,
-                               isolation_level=None)
+        if getattr(self, "_inited", False) and self.path != ":memory:":
+            # 시작 뒤에는 파일이 없으면 새로 만들지 않는다 — 누가 DB 를 지웠을 때 빈 DB 가 조용히 생겨
+            # 다음 재시작에 「편지 0통」으로 뜨지 않게(검토 2). healthz 가 503 을 낸다.
+            import urllib.parse
+            conn = sqlite3.connect("file:%s?mode=rw" % urllib.parse.quote(os.path.abspath(self.path)),
+                                   uri=True, timeout=30, check_same_thread=False, isolation_level=None)
+        else:
+            conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False,
+                                   isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 30000")
@@ -298,6 +338,7 @@ class Store:
                     c.execute("ROLLBACK")
                     raise
         self.notifier.start_seq = self.max_seq()
+        self._inited = True
 
     def schema_version(self):
         r = self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
@@ -380,8 +421,13 @@ class Store:
             c.execute("INSERT INTO boards(address, label, created_at, first_seq) VALUES (?,?,?,?)",
                       (address, label, iso(now()), ms))
             return True
-        if r[0] is not None:
+        if r[0] is not None:                    # 지운 게시판을 되살린다 — 메모·from_now 도 적용(검토 2)
             c.execute("UPDATE boards SET deleted_at = NULL WHERE address = ?", (address,))
+            if label:
+                c.execute("UPDATE boards SET label = ? WHERE address = ?", (label, address))
+            if from_now:
+                ms = c.execute("SELECT COALESCE(MAX(seq), 0) FROM letters").fetchone()[0]
+                c.execute("UPDATE boards SET first_seq = ? WHERE address = ?", (ms, address))
             return True
         if label:
             c.execute("UPDATE boards SET label = ? WHERE address = ?", (label, address))
@@ -449,23 +495,144 @@ class Store:
     def board_stats(self, board, reader=None):
         """게시판 하나: 받은 편지 수·안 읽은 수(reader 기준)·열린 편지·최근 활동.
 
-        쓰기가 없었으면 지난 결과를 그대로 준다(폰이 게시판 80개를 자주 새로 봐도 DB 를 안 읽게)."""
+        모든 게시판을 한 번에 세는 all_board_stats 의 캐시에서 꺼낸다. 목록에 없는 주소만 따로 센다."""
+        allst = self.all_board_stats(reader)
+        hit = allst.get(board)
+        if hit is not None:
+            return dict(hit)
+        return self._board_stats(board, reader)
+
+    def all_board_stats(self, reader=None):
+        """{주소: 통계} — 알려진 모든 게시판을 묶음 질의 몇 개로 센다(게시판마다 따로 세면 80게시판·
+        160만 통에서 10초, 검토 2). 캐시:
+          - 이 프로세스의 쓰기(세대)가 없고 STATS_TTL 안이면 그대로 준다.
+          - 세는 데 오래 걸린 큰 DB 면 걸린 시간의 3배(최소 STATS_TTL)까지는 쓰기가 있어도 지난 값을 준다
+            — 폰이 자주 새로 봐도 DB 를 계속 훑지 않게. 작은 DB 는 쓰기마다 바로 새로 센다."""
         import time
-        key = (board, reader)
+        key = ("*", reader)
         gen = self._gen
-        t = time.monotonic()
         with self._stats_lock:
             hit = self._stats_cache.get(key)
-        # 이 프로세스의 쓰기는 세대로 바로 무효. 다른 프로세스(board-admin 로컬 등)의 쓰기는
-        # 세대를 못 바꾸므로 STATS_TTL 초가 지나면 다시 센다(검토 1).
-        if hit and hit[0] == gen and t - hit[2] < STATS_TTL:
-            return dict(hit[1])
-        out = self._board_stats(board, reader)
-        with self._stats_lock:
-            if len(self._stats_cache) > 4096:
-                self._stats_cache.clear()
-            self._stats_cache[key] = (gen, out, t)
-        return dict(out)
+        t = time.monotonic()
+        if hit:
+            hgen, val, done_at, cost = hit
+            age = t - done_at
+            if (hgen == gen and age < STATS_TTL) or (cost > 0.2 and age < max(STATS_TTL, cost * 3)):
+                return val
+        # 한 번에 하나만 센다. 누가 세는 중이면 지난 값이 있으면 그것을 준다(다 같이 4초씩 세지 않게).
+        if not self._stats_compute.acquire(blocking=hit is None):
+            return hit[1]
+        try:
+            t0 = time.monotonic()
+            val = self._all_board_stats(reader)
+            t1 = time.monotonic()
+            with self._stats_lock:
+                self._stats_cache[key] = (gen, val, t1, t1 - t0)
+        finally:
+            self._stats_compute.release()
+        return val
+
+    def _all_board_stats(self, reader=None):
+        # 읽기 관문을 잡지 않는다 — 큰 DB 에서 몇 초 걸리는 통계가 긴 폴링 조회를 그동안 막지 않게(검토 2).
+        # 관문은 행을 많이 넘기는 목록 조회 여러 개의 GIL 쟁탈을 묶으려는 것이라, 한 스레드 통계는 상관없다.
+        import bisect
+        c = self.conn
+        addrs = set(self.boards()) | {r[0] for r in c.execute("SELECT address FROM boards")}
+        addrs.add(USER)
+        first = {r[0]: r[1] for r in c.execute("SELECT address, first_seq FROM boards")}
+        # 직접(to·cc) — 주소별 묶음. reader 를 주면 그 이름의 ack 로 안 읽음을 센다
+        direct = {}
+        for a, n, mx, unread, open_n in c.execute(
+                "SELECT r.address, COUNT(*), MAX(r.letter_seq),"
+                " SUM(CASE WHEN a.letter_seq IS NULL THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN l.status = 'open' THEN 1 ELSE 0 END)"
+                " FROM recipients r JOIN letters l ON l.seq = r.letter_seq"
+                " LEFT JOIN acks a ON a.letter_seq = r.letter_seq"
+                "  AND a.address = COALESCE(?, r.address)"
+                " WHERE r.address != 'all' GROUP BY r.address", (reader,)):
+            direct[a] = (n, mx, unread or 0, open_n or 0)
+        # 방송 — 몇 안 되니 파이썬에서 게시판마다 bisect 로 센다
+        bseqs, bopen, own, own_open = [], [], {}, {}
+        for seq, frm, st in c.execute(
+                "SELECT l.seq, l.from_addr, l.status FROM recipients r JOIN letters l"
+                " ON l.seq = r.letter_seq WHERE r.address = 'all' AND r.kind = 'to' ORDER BY l.seq"):
+            bseqs.append(seq)
+            own.setdefault(frm, []).append(seq)
+            if st == "open":
+                bopen.append(seq)
+                own_open.setdefault(frm, []).append(seq)
+        if reader is None:
+            back = {a: n for a, n in c.execute(
+                "SELECT a.address, COUNT(*) FROM acks a JOIN recipients r ON r.letter_seq = a.letter_seq"
+                " AND r.address = 'all' AND r.kind = 'to' JOIN letters l ON l.seq = a.letter_seq"
+                " WHERE l.from_addr != a.address GROUP BY a.address")}
+            racked = None
+        else:
+            racked = sorted(r[0] for r in c.execute(
+                "SELECT a.letter_seq FROM acks a JOIN recipients r ON r.letter_seq = a.letter_seq"
+                " AND r.address = 'all' AND r.kind = 'to' WHERE a.address = ?", (reader,)))
+            racked_set = set(racked)
+        sent = {a: (n, mx) for a, n, mx in c.execute(
+            "SELECT from_addr, COUNT(*), MAX(seq) FROM letters GROUP BY from_addr")}
+        acked_ms = {a: m for a, m in c.execute(
+            "SELECT address, MAX(acked_ms) FROM acks GROUP BY address")}
+        tokens = {a: n for a, n in c.execute(
+            "SELECT address, COUNT(*) FROM tokens WHERE revoked_at IS NULL AND address IS NOT NULL"
+            " GROUP BY address")}
+        stem_rows = {a for a in direct if ":" not in a and a != USER}
+
+        def after(lst, x):
+            return len(lst) - bisect.bisect_right(lst, x)
+
+        out, need_seq = {}, {}
+        for b in addrs:
+            if b == BROADCAST:
+                continue
+            if addr_stem(b) in stem_rows and addr_stem(b) != b:
+                continue                    # 접두어 없는 수신자가 섞인 게시판 — 아래서 따로 정확히
+            f = first.get(b, 0)
+            mine_own = own.get(b, [])
+            vis = after(bseqs, f) - after(mine_own, f)
+            vopen = after(bopen, f) - after(own_open.get(b, []), f)
+            if reader is None:
+                bun = vis - back.get(b, 0)
+            else:
+                acked_vis = after(racked, f) - sum(1 for x in mine_own if x > f and x in racked_set)
+                bun = vis - acked_vis
+            bmax = None
+            if vis:
+                i = len(bseqs) - 1
+                ownset = set(mine_own)
+                while i >= 0 and bseqs[i] in ownset:
+                    i -= 1
+                if i >= 0 and bseqs[i] > f:
+                    bmax = bseqs[i]
+            dn, dmx, dun, dopen = direct.get(b, (0, None, 0, 0))
+            last_in = max([x for x in (dmx, bmax) if x] or [0]) or None
+            sn, smx = sent.get(b, (0, None))
+            am = acked_ms.get(reader or b)
+            out[b] = {"letters": dn + vis, "unread": max(0, dun + bun), "open": dopen + vopen,
+                      "sent": sn, "_in": last_in, "_out": smx,
+                      "last_ack_at": iso(datetime.datetime.fromtimestamp(am / 1000, KST))
+                      if am else None, "tokens": tokens.get(b, 0)}
+            for k in ("_in", "_out"):
+                if out[b][k]:
+                    need_seq[out[b][k]] = None
+        seqs = list(need_seq)
+        for i in range(0, len(seqs), 500):
+            chunk = seqs[i:i + 500]
+            for sq, ca in c.execute("SELECT seq, created_at FROM letters WHERE seq IN (%s)"
+                                    % ",".join("?" * len(chunk)), chunk):
+                need_seq[sq] = ca
+        for b, v in out.items():
+            v["last_received_at"] = need_seq.get(v.pop("_in"))
+            v["last_sent_at"] = need_seq.get(v.pop("_out"))
+            acts = [x for x in (v["last_received_at"], v["last_sent_at"], v["last_ack_at"]) if x]
+            v["last_activity"] = max(acts) if acts else None
+        for b in addrs:
+            if b not in out and b != BROADCAST:
+                out[b] = self._board_stats(b, reader)
+        return out
 
     def _board_stats(self, board, reader=None):
         with self._read_gate:
@@ -508,10 +675,12 @@ class Store:
     def global_stats(self):
         c = self.conn
         day_ago = epoch_ms(now()) - 86400 * 1000
-        lat = [r[0] for r in c.execute(
-            "SELECT a.acked_ms - l.created_ms FROM acks a JOIN letters l ON l.seq = a.letter_seq"
-            " WHERE a.acked_ms >= ? AND a.address != 'user' ORDER BY 1", (day_ago,))]
         q = lambda sql, *a: c.execute(sql, a).fetchone()[0]
+        lat_sql = ("SELECT a.acked_ms - l.created_ms FROM acks a JOIN letters l ON l.seq = a.letter_seq"
+                   " WHERE a.acked_ms >= ? AND a.address != 'user' ORDER BY 1 LIMIT 1 OFFSET ?")
+        n_lat = q("SELECT COUNT(*) FROM acks WHERE acked_ms >= ? AND address != 'user'", day_ago)
+        pick = lambda k: q(lat_sql, day_ago, k) if n_lat else None    # 24시간 지연을 파이썬에 다 싣지 않는다
+        lat = [pick(n_lat // 2), pick(int(n_lat * 0.9)), pick(n_lat - 1)] if n_lat else []
         return {
             "letters": q("SELECT COUNT(*) FROM letters"),
             "letters_24h": q("SELECT COUNT(*) FROM letters WHERE created_ms >= ?", day_ago),
@@ -522,10 +691,10 @@ class Store:
             "tokens": q("SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL"),
             "masked_letters": q("SELECT COUNT(*) FROM letters WHERE masked_count > 0"),
             "ack_latency_ms_24h": {
-                "n": len(lat),
-                "p50": lat[len(lat) // 2] if lat else None,
-                "p90": lat[int(len(lat) * 0.9)] if lat else None,
-                "max": lat[-1] if lat else None},
+                "n": n_lat,
+                "p50": lat[0] if lat else None,
+                "p90": lat[1] if lat else None,
+                "max": lat[2] if lat else None},
             "cursor": str(self.max_seq()),
             "schema_version": self.schema_version(),
         }
@@ -955,13 +1124,15 @@ class Store:
             raise StoreError(400, "bad_request", "status 는 소문자로 시작하는 32자 이하 (예: open, done)")
         dt = now()
         with self._tx() as c:
-            r = c.execute("SELECT seq, status, meta_json FROM letters WHERE id = ?", (lid,)).fetchone()
+            r = c.execute("SELECT * FROM letters WHERE id = ?", (lid,)).fetchone()
             if r is None:
                 raise StoreError(404, "not_found", "편지가 없다")
             old = r["status"]
             if old == status:
                 return {"id": lid, "status": status, "previous": old, "changed": False}
             meta = json.loads(r["meta_json"] or "{}")
+            before = self._rows_to_letters([r])[0] if isinstance(meta.get("_fm"), dict) \
+                and meta["_fm"].get("crlf_lines") else None
             meta["status"] = status
             hint = meta.get("_fm")
             if isinstance(hint, dict) and isinstance(hint.get("text"), str):
@@ -971,6 +1142,13 @@ class Store:
                 else:
                     t = (t if t.endswith("\n") or not t else t + "\n") + "status: %s\n" % status
                 hint["text"] = t
+            if before is not None:
+                # 줄 끝이 섞인 편지: 상태 줄이 끼면 그 뒤 줄 번호가 밀린다 → CRLF 줄 번호를 옮긴다(검토 2)
+                from server import letterfmt
+                after = dict(before, meta=meta)
+                hint["crlf_lines"] = letterfmt.remap_lines(
+                    letterfmt.to_markdown_lf(before), letterfmt.to_markdown_lf(after),
+                    before["meta"]["_fm"]["crlf_lines"])
             c.execute("UPDATE letters SET status = ?, status_at = ?, status_by = ?, meta_json = ?"
                       " WHERE seq = ?", (status, iso(dt), by, json.dumps(meta, ensure_ascii=False),
                                          r["seq"]))
