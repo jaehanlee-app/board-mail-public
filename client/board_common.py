@@ -311,8 +311,11 @@ def take_bells(addr):
 def parse_time(s):
     if not s:
         return None
+    s = str(s).strip().replace("Z", "+00:00")
+    # Python 3.8~3.10 fromisoformat 은 소수 초가 3·6자리만 된다 → 6자리로 맞춘다
+    s = re.sub(r"(T\d{2}:\d{2}:\d{2})\.(\d+)", lambda m: m.group(1) + "." + (m.group(2) + "000000")[:6], s)
     try:
-        t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        t = datetime.datetime.fromisoformat(s)
     except ValueError:
         return None
     return t if t.tzinfo else t.replace(tzinfo=KST)

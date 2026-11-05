@@ -66,9 +66,13 @@ class RealServer:
                 time.sleep(0.05)
         raise RuntimeError("서버가 안 떴다")
 
-    def kill(self, sig=signal.SIGKILL):
+    def kill(self, sig=None):
+        """기본은 강제 종료(SIGKILL / Windows TerminateProcess)."""
         if self.p and self.p.poll() is None:
-            self.p.send_signal(sig)
+            if sig is None:
+                self.p.kill()
+            else:
+                self.p.send_signal(sig)
             self.p.wait(10)
         self.log.close()
 
@@ -300,14 +304,14 @@ class RealServerTest(Base):
         """서버 DB 를 옛 사본으로 바꿔 끼워도(복원) 감시가 새 편지를 본다 — 커서 역행 감지."""
         import shutil
         os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
-        self.srv.kill(signal.SIGTERM)
+        self.srv.kill(getattr(signal, "SIGTERM", None))
         shutil.copy(self.srv.db, self.srv.db + ".bak")              # 빈 DB 사본(복원본)
         self.srv = RealServer(self.tmp, port=self.srv.port).start()
         for i in range(3):
             self.send_as(TOKENS["boards"][ME], self.letter(f"b{i}.md", subject=f"복원 전 {i}"))
         os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
         call(board_watch.main, [OTHER])                              # 커서 3
-        self.srv.kill(signal.SIGTERM)
+        self.srv.kill(getattr(signal, "SIGTERM", None))
         shutil.copy(self.srv.db + ".bak", self.srv.db)               # 복원
         for ext in ("-wal", "-shm"):
             if os.path.exists(self.srv.db + ext):
