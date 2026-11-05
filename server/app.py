@@ -131,6 +131,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # pragma: no cover — 마지막 안전망
             self.log_message("오류: %r", e)
             self.send_error_json(500, "internal", "서버 내부 오류")
+        finally:
+            self.store.release()
 
     def _route(self, method, p):
         self._route_args = ()

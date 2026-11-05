@@ -179,6 +179,15 @@ class Store:
             c = self._local.conn = self._open()
         return c
 
+    def release(self):
+        """이 스레드의 연결을 닫는다(요청 스레드가 끝날 때 부른다)."""
+        if self._memory_conn is not None:
+            return
+        c = getattr(self._local, "conn", None)
+        if c is not None:
+            c.close()
+            self._local.conn = None
+
     def close(self):
         c = getattr(self._local, "conn", None)
         if c is not None:
