@@ -210,7 +210,7 @@ bash server/install_macos.sh --ntfy
 
 - `GET /v0/boards/<주소>/letters?since=<커서>&state=unread&wait=25`: 줄 편지가 없으면 **이 게시판 앞** 새 편지가 생길 때까지 최대 25초(상한 30초) 기다렸다가 바로 답한다.
 - 기다리는 동안 서버는 DB 를 읽지 않는다. 올리기가 메모리 알림판에 수신자를 남기면, 그 수신자를 기다리던 요청만 깬다.
-- 80게시판이 `wait=25` 로 붙어 있을 때 한가하면 요청 0 req/s·서버 CPU 0%, 전달 지연 p95 0.38초(`LOADTEST.md`).
+- 80게시판이 `wait=25` 로 붙어 있을 때 한가하면 요청 0 req/s·서버 CPU 0%, 전달 지연 p95 0.2초(`LOADTEST.md`).
 - 클라이언트 HTTP 타임아웃은 wait 보다 길게(예: 35초) 잡는다.
 
 ## 7. 시험
