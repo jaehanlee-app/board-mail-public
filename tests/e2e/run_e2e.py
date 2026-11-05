@@ -20,6 +20,7 @@ import json
 import os
 import random
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -46,9 +47,13 @@ class Ctx:
         os.makedirs(self.dir, exist_ok=True)
         self.tokens_file = os.path.join(self.dir, "tokens.json")
         self.addrs = ([f"proj:e2e-s{i}" for i in range(4)] + [f"proj:e2e-r{i}" for i in range(6)]
-                      + ["proj:e2e-lat", "proj:e2e-lat2", "proj:e2e-rs", "proj:e2e-fb", "proj:e2e-mask"]
+                      + ["proj:e2e-lat", "proj:e2e-lat2", "proj:e2e-lat3", "proj:e2e-rs", "proj:e2e-fb", "proj:e2e-mask"]
                       + [f"proj:load-{i:02d}" for i in range(a.load_boards)])
-        if a.tokens:
+        if a.provision_cmd:
+            t = provision(a, self.dir, self.addrs)
+            with open(self.tokens_file, "w", encoding="utf-8") as fh:
+                json.dump(t, fh, ensure_ascii=False, indent=1)
+        elif a.tokens:
             t = json.load(open(a.tokens, encoding="utf-8"))
             missing = [x for x in self.addrs if x not in t["boards"]]
             if missing:
@@ -75,6 +80,32 @@ class Ctx:
 
     def admin(self):
         return bm.Client(self.base, self.admin_token, self.a.timeout)
+
+
+def provision(a, workdir, addrs):
+    """서버 쪽 토큰 발급 CLI 로 게시판마다 토큰을 받는다(서버 시작 전, 같은 DB).
+
+    --provision-cmd       "{python} …/server/admin.py --db {db} issue {addr} --json"
+    --provision-admin-cmd "{python} …/server/admin.py --db {db} issue --admin --json"
+    표준출력 마지막 줄이 JSON 이면 그 "token", 아니면 그 줄 자체를 토큰으로 본다.
+    """
+    db = os.path.join(workdir, "board.db")
+
+    def run(tpl, addr=""):
+        cmd = tpl.format(python=sys.executable, db=db, dir=workdir, repo=bm.REPO, addr=addr)
+        out = subprocess.run(shlex.split(cmd), capture_output=True, text=True, cwd=bm.REPO)
+        if out.returncode:
+            raise SystemExit(f"토큰 발급 실패({addr or 'admin'}): {out.stderr.strip()[:300]}")
+        line = [x for x in out.stdout.strip().splitlines() if x.strip()][-1]
+        try:
+            return json.loads(line)["token"]
+        except (ValueError, KeyError, TypeError):
+            return line.strip()
+    t0 = time.monotonic()
+    boards = {x: run(a.provision_cmd, x) for x in addrs}
+    adm = run(a.provision_admin_cmd) if a.provision_admin_cmd else a.admin_token
+    print(f"  토큰 {len(boards)}+1개 발급 ({time.monotonic() - t0:.1f}s)", flush=True)
+    return {"admin": adm, "boards": boards}
 
 
 class Result:
@@ -112,6 +143,7 @@ class Poller(threading.Thread):
     """한 게시판을 interval 초마다 본다. 새 편지마다 ack 하고 ack 완료 시각을 남긴다.
 
     mode=cursor: since=<cursor> 로 새 것만 / mode=unread: state=unread 전체를 보고 ack 로 치운다.
+    mode=both: since=<cursor>&state=unread (wp2-client board_watch 와 같은 질의).
     오류(서버 내려감 등)는 세고 계속 돈다 — 재접속 회수 확인용.
     """
 
@@ -138,7 +170,7 @@ class Poller(threading.Thread):
                 self.req_times.append(time.monotonic() - t0)
 
     def run(self):
-        if self.mode == "cursor" and self.start_cursor == "baseline":
+        if self.mode in ("cursor", "both") and self.start_cursor == "baseline":
             while not self.stop_evt.is_set():
                 try:
                     _, self.cursor, _ = self.cl.list_all(self.addr)
@@ -166,6 +198,8 @@ class Poller(threading.Thread):
         while True:
             if self.mode == "cursor":
                 ls, nxt = self._timed(self.cl.list_page, self.addr, since=self.cursor)
+            elif self.mode == "both":     # wp2-client board_watch 방식: since + state=unread
+                ls, nxt = self._timed(self.cl.list_page, self.addr, since=self.cursor, state="unread")
             else:
                 ls, nxt = self._timed(self.cl.list_page, self.addr, state="unread")
             fresh = []
@@ -180,7 +214,7 @@ class Poller(threading.Thread):
                 self._timed(self.cl.ack, lid)
                 with self.lock:
                     self.acked_at.setdefault(lid, time.monotonic())
-            if self.mode == "cursor":
+            if self.mode in ("cursor", "both"):
                 done = not ls or nxt is None or nxt == self.cursor
                 if nxt is not None:
                     self.cursor = nxt
@@ -221,7 +255,7 @@ def s1_latency(ctx, R):
     a = ctx.a
     poll = a.poll
     lim_med, lim_max = poll + a.lat_slack, 2 * poll + 2 * a.lat_slack
-    for mode, recv in (("cursor", "proj:e2e-lat"), ("unread", "proj:e2e-lat2")):
+    for mode, recv in (("cursor", "proj:e2e-lat"), ("unread", "proj:e2e-lat2"), ("both", "proj:e2e-lat3")):
         p = Poller(ctx, recv, poll, mode)
         p.start()
         p.ready.wait(10)
@@ -243,7 +277,7 @@ def s1_latency(ctx, R):
         dup = [x for x, n in p.seen.items() if n > 1 and x in t_post]
         R.metrics[mode] = {"latency": {k: f3(v) for k, v in s.items()}, "post_fail": fail,
                            "poll_errors": p.errors, "requests": len(p.req_times)}
-        lab = "커서" if mode == "cursor" else "unread"
+        lab = {"cursor": "커서", "unread": "unread", "both": "커서+unread"}[mode]
         R.check(f"[{lab}] 전달 지연 중앙값 (n={s['n']}, 폴링 {poll}s)", sec(s.get("median")),
                 f"≤ {lim_med:.1f}s (잠정)", s["n"] and s["median"] <= lim_med)
         R.check(f"[{lab}] 전달 지연 최대", sec(s.get("max")), f"≤ {lim_max:.1f}s (잠정)",
@@ -703,10 +737,14 @@ def write_report(ctx, results, out, t_start):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server-cmd", help="서버 실행 템플릿. 자리표시자 {python} {port} {db} {dir} {tokens} {repo}")
+    ap.add_argument("--wp1", metavar="저장소경로", help="wp1-server 체크아웃(server/ 가 있는 곳) — 서버·토큰 템플릿을 채운다. "
+                    "현재 저장소면 '.'")
     ap.add_argument("--base-url", help="이미 떠 있는 서버(재시작·폴백 시나리오는 건너뜀)")
     ap.add_argument("--port", type=int)
     ap.add_argument("--tokens", help='{"admin": "...", "boards": {"proj:x": "..."}} — 없으면 만들어서 {tokens} 로 넘김')
     ap.add_argument("--admin-token")
+    ap.add_argument("--provision-cmd", help="게시판 토큰 발급 템플릿 {python} {db} {addr} {dir} {repo}")
+    ap.add_argument("--provision-admin-cmd", help="관리자 토큰 발급 템플릿")
     ap.add_argument("--workdir")
     ap.add_argument("--out", help="결과 폴더 (기본 tests/e2e/results/<시각>)")
     ap.add_argument("--only", help="쉼표 구분: " + ",".join(k for k, _, _ in SCEN))
@@ -725,6 +763,13 @@ def main():
     ap.add_argument("--load-p95", type=float, default=0.5)
     ap.add_argument("--seed", type=int)
     a = ap.parse_args()
+    if a.wp1:
+        sv = os.path.join(os.path.abspath(a.wp1), "server")
+        if not os.path.isfile(os.path.join(sv, "app.py")):
+            raise SystemExit(f"--wp1: {sv}/app.py 가 없다")
+        a.server_cmd = a.server_cmd or f"{{python}} {sv}/app.py --port {{port}} --db {{db}} --quiet"
+        a.provision_cmd = a.provision_cmd or f"{{python}} {sv}/admin.py --db {{db}} issue {{addr}} --json"
+        a.provision_admin_cmd = a.provision_admin_cmd or f"{{python}} {sv}/admin.py --db {{db}} issue --admin --json"
     if a.quick:
         a.lat_n, a.noloss_n, a.restart_n, a.load_duration = 10, 120, 20, 15.0
     if a.seed is not None:
