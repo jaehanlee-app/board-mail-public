@@ -229,7 +229,12 @@ def render_letter(letter):
     meta = letter.get("meta") or {}
     hint = meta.get(HINT_KEY)
     if hint is None:
-        clean = dict(letter, meta=meta)
+        # 게시판에서 처음 쓴 편지(폰 웹 등)는 meta 가 비기 쉽다. status 가 없으면 볼트 inbox.py 가
+        # 열린 편지로 세지 않아(status == open 만 본다) 볼트로만 받는 직원에게 안 보인다 → 기본값을 채운다.
+        m = dict(meta)
+        m.setdefault("type", "handoff")
+        m.setdefault("status", "open")
+        clean = dict(letter, meta=m)
         return letterfmt.filename(clean), letterfmt.to_markdown(clean)
     flag, payload = decode_hint(hint)
     head = payload.get("h") or render_head(letter, flag)

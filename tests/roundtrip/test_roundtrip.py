@@ -198,6 +198,26 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(rep["counts"]["in_vault"], 1, out)
         self.assertEqual(sorted(p.name for p in d.iterdir()), ["261105_meta-to-infra_sent.md"])
 
+    def test_8_phone_letter_visible_to_inbox_py(self):
+        """폰 웹처럼 meta 없이 올린 편지도 내보내면 status: open 이라 볼트 inbox.py 가 센다."""
+        import shutil
+        import subprocess
+        st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
+            "from": "user", "to": ["role:r46"], "subject": "폰에서 부탁", "body_md": "해 줘"})
+        self.assertEqual(st, 201)
+        v = pathlib.Path(self.tmp.name) / "phone-vault"
+        box, tools = v / "_meta" / "handoffs", v / "_meta" / "tools"
+        tools.mkdir(parents=True)
+        box.mkdir()
+        shutil.copy(ROOT / "reference" / "inbox.py", tools / "inbox.py")
+        rc, rep, out = self.report(vault_export, [str(box), "--since", str(int(r["cursor"]) - 1)] + self.args)
+        self.assertEqual(rep["counts"]["new"], 1, out)
+        text = (box / (r["id"].replace(":", "__") + ".md")).read_text(encoding="utf-8")
+        self.assertIn("type: handoff\n", text)
+        self.assertIn("status: open\n", text)
+        res = subprocess.run([sys.executable, str(tools / "inbox.py"), "role:r46"], capture_output=True, text=True)
+        self.assertIn(r["id"].replace(":", "__") + ".md", res.stdout)
+
     def test_4_board_origin_letter_exports_server_format(self):
         """게시판에서 처음 쓴 편지(vault_fmt 없음)는 서버 형식 + id 줄로."""
         st, r = self.srv.req("POST", "/v0/letters", token=self.admin, body={
