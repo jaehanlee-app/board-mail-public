@@ -746,9 +746,9 @@ def c4_fallback(env, R, a):
         q = subprocess.run(emp.watch_argv() + ["--once"], env=emp.penv(), capture_output=True, text=True, timeout=60)
         again = bool(lid) and lid in q.stdout
         R.check(f"[{variant}] 재장전 --once 실행 정상", q.returncode, "0", q.returncode == 0)
-        known = not named_by_id and not a.strict_known      # KD-1: README 「알려진 결함」
-        R.check(f"[{variant}] 복구 뒤 재장전: 같은 편지로 다시 깨지 않음 (SPEC 이중 깨움 방지)" + (" — 🟠 알려진 결함 KD-1" if known else ""),
-                "다시 깸" if again else "안 깸", "안 깸", not again, hard=not known)
+        # KD-1(볼트 폴백 이중 깨움)은 통합본에서 고쳐졌다 → 다시 엄격 판정(회귀 시험)
+        R.check(f"[{variant}] 복구 뒤 재장전: 같은 편지로 다시 깨지 않음 (SPEC 이중 깨움 방지 · KD-1 회귀)",
+                "다시 깸" if again else "안 깸", "안 깸", not again)
         if again:
             R.notes.append(f"[{variant}] 이중 깨움: 볼트 폴백 때 감시는 파일 이름 `{name}` 을 알린 것으로 적고, 서버에는 id `{lid}` 로 올라와 "
                            "다른 편지로 본다 — client/board_watch.py 폴백이 frontmatter id 를 읽어야 함")
