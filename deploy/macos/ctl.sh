@@ -28,8 +28,8 @@ case "${1:-status}" in
   status)
     for j in server backup logrotate export import; do
       if launchctl print "$DOMAIN/$PREFIX.$j" >/tmp/.bm.$$ 2>/dev/null; then
-        st=$(grep -E '^\s*state = ' /tmp/.bm.$$ | head -1 | sed 's/.*= //')
-        pid=$(grep -E '^\s*pid = ' /tmp/.bm.$$ | head -1 | sed 's/.*= //')
+        st=$(grep -E '^[[:space:]]*state = ' /tmp/.bm.$$ | head -1 | sed 's/.*= //')
+        pid=$(grep -E '^[[:space:]]*pid = ' /tmp/.bm.$$ | head -1 | sed 's/.*= //')
         ex=$(grep -E 'last exit code = ' /tmp/.bm.$$ | head -1 | sed 's/.*= //')
         printf '  %-10s %-10s pid=%-7s 마지막 종료=%s\n' "$j" "${st:-?}" "${pid:--}" "${ex:--}"
       else
