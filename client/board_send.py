@@ -22,6 +22,7 @@ frontmatter 에서 읽는 것: from · to · cc · subject · impact · for_prog
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,9 +55,31 @@ def build(text, with_meta=True):
     if fm.get("id"):
         letter["id"] = fm["id"]
     meta = {k: v for k, v in fm.items() if k not in KNOWN}
-    if meta and with_meta:
+    if with_meta:
+        shape = raw_shape(text)
+        if shape:
+            letter["body_md"] = shape.pop("body")
+            meta["_fm"] = shape            # 서버 export 가 원문 모양 그대로 되살린다(API.md meta._fm)
         letter["meta"] = meta
     return letter, fm, body
+
+
+def raw_shape(text):
+    """API.md `meta._fm`: frontmatter 원문(text)·닫는 --- 뒤 빈 줄(sep)·끝 줄바꿈(eof_nl)·CRLF.
+    이걸 주면 키 순서·주석·`cc: []`·CRLF 가 어떻든 export == 원문(+ 없던 `id:` 한 줄)."""
+    crlf = "\r\n" in text
+    t = text.replace("\r\n", "\n").lstrip("\ufeff")
+    m = re.match(r"---\n(.*?\n)?---(\n|$)", t, re.S)
+    if not m:
+        return None
+    rest = t[m.end():]
+    body = rest.lstrip("\n")
+    shape = {"text": m.group(1) or "", "sep": rest[: len(rest) - len(body)], "body": body}
+    if body and not body.endswith("\n"):
+        shape["eof_nl"] = False
+    if crlf:
+        shape["crlf"] = True
+    return shape
 
 
 def write_id(path, text, lid):
@@ -98,8 +121,12 @@ def main(argv=None):
     if a.file == "-":
         text = sys.stdin.read()
     else:
-        with open(a.file, encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        try:
+            with open(a.file, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"❌ 편지 파일을 읽을 수 없다: {e}", file=sys.stderr)   # 코드 2 — 1(서버 불통)로 오판하지 않게
+            return 2
     try:
         letter, fm, _ = build(text, not a.no_meta)
     except ValueError as e:

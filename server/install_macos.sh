@@ -12,6 +12,8 @@
 #   <LaunchAgents 또는 LaunchDaemons>/com.board-mail.server.plist   서버 (죽으면 다시 띄움)
 #   <LaunchAgents 또는 LaunchDaemons>/com.board-mail.backup.plist   매시 정각 백업 (--keep 개수)
 #   <데이터 폴더>/board-mail.sqlite3, backups/, logs/
+#     logs/server.log    접근·오류 로그 — 서버가 10MB × 7 개로 스스로 회전
+#     logs/launchd.log   시작 줄·죽을 때 출력(작다)
 # 토큰·비밀은 plist 에 넣지 않는다. 푸시(ntfy)를 쓰려면 <데이터 폴더>/ntfy.json (chmod 600) 을
 # 만들고 --ntfy 로 설치한다 (server/README.md §7).
 set -euo pipefail
@@ -106,6 +108,9 @@ $user_key
     <string>--host</string><string>$(xml_escape "$HOST")</string>
     <string>--port</string><string>$(xml_escape "$PORT")</string>
     <string>--db</string><string>$(xml_escape "$DB")</string>
+    <string>--log-file</string><string>$(xml_escape "$LOGS/server.log")</string>
+    <string>--log-max-mb</string><string>10</string>
+    <string>--log-backups</string><string>7</string>
 $ntfy_args
   </array>
   <key>EnvironmentVariables</key>
@@ -116,8 +121,9 @@ $ntfy_args
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$(xml_escape "$LOGS/server.log")</string>
-  <key>StandardErrorPath</key><string>$(xml_escape "$LOGS/server.log")</string>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
+  <key>StandardOutPath</key><string>$(xml_escape "$LOGS/launchd.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$LOGS/launchd.log")</string>
 </dict>
 </plist>
 EOF
@@ -221,8 +227,9 @@ fi
 cat <<EOF
 
 다음 할 일
-  관리자 토큰(폰):  (cd "$REPO" && "$PY" -m server.admin --db "$DB" issue --admin --label phone)
-  게시판 토큰:      (cd "$REPO" && "$PY" -m server.admin --db "$DB" issue role:coordinator --label dev2)
+  관리자 토큰(폰):  "$REPO/server/board-admin" --db "$DB" token issue --admin --label phone
+  게시판 만들기:    "$REPO/server/board-admin" --db "$DB" board create role:coordinator --token --label dev2
+  통계:             "$REPO/server/board-admin" --db "$DB" stats
   폰 웹:            http://$HOST:$PORT/web/
   로그:             tail -f "$LOGS/server.log"
   상태·제거:        bash server/install_macos.sh --status | --uninstall

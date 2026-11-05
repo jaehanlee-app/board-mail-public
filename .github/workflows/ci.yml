@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "wp*", perf-fixes, ops-migration, e2e-tests]   # integration 은 PR 로 돈다(두 번 돌지 않게)
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: 전체 시험 (${{ matrix.os }} · py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.9", web: true }    # macOS 기본 python3 와 같은 판
+          - { os: ubuntu-latest, python: "3.12", web: true }
+          - { os: macos-latest, python: "3.12", web: false }   # 실행 대상(dev1)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        if: matrix.web
+        with:
+          node-version: "20"
+      - name: Playwright(폰 웹 계약 시험용)
+        if: matrix.web
+        run: |
+          npm install --no-save --no-package-lock playwright@1.48.2
+          npx playwright install --with-deps chromium
+      - name: 서버
+        run: make test-server
+      - name: 클라이언트
+        run: make test-client
+      - name: 계약(실제 서버 × 클라이언트 × 폰 웹)
+        run: make test-contract
+      - name: 볼트 왕복
+        run: make test-roundtrip
+      - name: 배포
+        run: make test-deploy
+      - name: 토큰 배정·세션 훅·이전 리허설
+        run: make test-provision test-hook test-rehearsal
+      - name: 웹
+        run: make test-web
+      - name: 공통 측정 e2e (짧게)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: make e2e
+      - name: e2e 결과 보관
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: tests/e2e/results/
+          if-no-files-found: ignore

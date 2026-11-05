@@ -1,0 +1,7 @@
+#!/bin/sh
+# board-admin — 게시판·토큰·통계 관리 (server/admin.py). 어디서 불러도 된다.
+#   server/board-admin board list
+#   server/board-admin --url http://dev1:8787 --token-file ~/.config/board-mail/admin.token stats
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${BOARD_MAIL_PYTHON:-python3}"
+PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m server.admin "$@"

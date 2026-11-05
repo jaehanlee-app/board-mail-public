@@ -87,6 +87,9 @@ def reconcile(vault, admin, tokens=None, dry=False, base=None, timeout=10.0):
 
     for lid, (it, s) in sorted(srv.items()):
         if lid not in vlt:
+            if not dry and os.path.exists(os.path.join(fb.box(vault), fb.fname(lid))):
+                rep.setdefault("kept_existing", []).append(lid)   # 같은 이름 파일(원본)이 있다 — 덮지 않음(통합 F)
+                continue
             if not dry:
                 if it.get("markdown") and ("id: " + lid) in it["markdown"]:
                     fb.write_raw(vault, lid, it["markdown"])        # 서버 마크다운 그대로(meta·frontmatter 보존)

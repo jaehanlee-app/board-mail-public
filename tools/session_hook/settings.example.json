@@ -1,0 +1,11 @@
+{
+  "_설명": "Claude Code 설정(.claude/settings.json 또는 ~/.claude/settings.json)의 hooks 에 합친다. 경로는 그 기기의 저장소 위치로. 세션 주소는 작업 폴더의 .board-mail-address 첫 줄(또는 BOARD_MAIL_ADDR).",
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3 ~/board-mail/tools/session_hook/board_session.py hook-start"}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python3 ~/board-mail/tools/session_hook/board_session.py hook-stop"}]}
+    ]
+  }
+}

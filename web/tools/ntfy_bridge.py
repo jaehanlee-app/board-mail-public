@@ -131,9 +131,19 @@ def main(argv=None):
             if a.all:
                 time.sleep(a.interval)
         except urllib.error.HTTPError as e:
-            print('HTTP %s %s' % (e.code, e.read()[:200]), file=sys.stderr, flush=True)
+            body = e.read()
+            print('HTTP %s %s' % (e.code, body[:200]), file=sys.stderr, flush=True)
             if e.code in (401, 403):
                 return 2
+            if e.code == 409 and b'cursor_ahead' in body:
+                # 서버 DB 가 바뀌었다(새 DB·복원) — 서버 마지막 커서로 맞춘다(옛 편지 알림을 쏟지 않게, 통합 F 2라운드)
+                try:
+                    cursor = str(json.loads(body.decode('utf-8')).get('cursor') or '0')
+                except ValueError:
+                    cursor = '0'
+                st[key] = cursor
+                save_state(a.state, st)
+                continue
             time.sleep(backoff); backoff = min(backoff * 2, 60)
         except (urllib.error.URLError, OSError, ValueError) as e:
             print('연결 실패: %s' % e, file=sys.stderr, flush=True)

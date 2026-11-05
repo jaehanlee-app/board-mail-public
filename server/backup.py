@@ -41,9 +41,16 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
+        # 사본은 원본의 WAL 모드를 물려받는다 → 열 때마다 <사본>-wal/-shm 이 생겨 백업 폴더에 남는다.
+        # 사본은 롤백 저널(DELETE)로 바꿔 한 파일로 닫는다. 서버는 열 때 다시 WAL 로 바꾼다(store._open).
+        dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()
         src.close()
+    for suffix in ("-wal", "-shm"):
+        p = pathlib.Path(str(dst_path) + suffix)
+        if p.exists():
+            p.unlink()
 
 
 def verify(path):
@@ -98,8 +105,43 @@ def backup(db=None, out_dir=None, keep=None):
     return dst, info
 
 
+SEQ_JUMP = 1000000      # 옛 DB 없이 복원할 때 seq 를 띄우는 폭
+
+
+def server_lock_path(db):
+    """서버(`python3 -m server.app`)가 떠 있는 동안 쥐는 잠금 파일."""
+    return pathlib.Path(str(db) + ".server.lock")
+
+
+def server_running(db):
+    """그 DB 로 서버가 떠 있나 — 서버가 쥔 flock 으로 본다(쉬는 순간에도 정확하다)."""
+    p = server_lock_path(db)
+    if not p.exists():
+        return False
+    try:
+        import fcntl
+    except ImportError:            # Windows — 서버는 macOS 에서 돈다. 잠금 확인 없이 SQLite 검사만
+        return False
+    with open(p, "a+") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return False
+
+
 def _in_use(db):
-    """다른 프로세스가 쓰기 잠금을 쥐고 있으면 True."""
+    """서버가 떠 있으면 True.
+
+    1) 서버가 쥔 `<db>.server.lock` flock 이 있으면 그것만 믿는다(쉬는 순간에도 정확, 죽은 뒤 남은 -shm 에 안 속음 — 통합 F).
+    2) 잠금 파일이 없는 옛 서버면: WAL 모드에서는 BEGIN EXCLUSIVE 가 읽는 쪽을 막지 않아 잠금만으로는 돌고 있는
+       서버를 못 알아본다(검토 1). 서버는 시작 스레드의 연결을 늘 열어 두므로 `<db>-shm` 이 있으면 쓰는 중으로 본다.
+       (서버가 죽은 뒤 남은 `-shm` 이면 --force 로 넘어간다.)"""
+    if server_lock_path(db).exists():
+        return server_running(db)
+    if pathlib.Path(str(db) + "-shm").exists():
+        return True
     try:
         c = sqlite3.connect(str(db), timeout=0.2)
         try:
@@ -112,7 +154,35 @@ def _in_use(db):
         return True
 
 
-def restore(src, db=None, force=False):
+def _seq_high(path):
+    """그 DB 가 이제껏 내준 가장 큰 편지 seq(sqlite_sequence). 읽을 수 없으면 0."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        try:
+            r = c.execute("SELECT seq FROM sqlite_sequence WHERE name = 'letters'").fetchone()
+            m = c.execute("SELECT COALESCE(MAX(seq), 0) FROM letters").fetchone()[0]
+            return max(r[0] if r else 0, m)
+        finally:
+            c.close()
+    except sqlite3.DatabaseError:
+        return 0
+
+
+def _raise_seq_floor(db, floor):
+    """복원한 DB 의 다음 seq 를 floor 뒤로 민다. 커서가 뒤로 가지 않게."""
+    c = sqlite3.connect(str(db))
+    try:
+        cur = _seq_high(db)
+        if floor > cur:
+            c.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'letters'", (floor,))
+            if c.total_changes == 0:
+                c.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('letters', ?)", (floor,))
+            c.commit()
+    finally:
+        c.close()
+
+
+def restore(src, db=None, force=False, seq_floor=None):
     src = pathlib.Path(src)
     ok, info = verify(src)
     if not ok:
@@ -126,6 +196,15 @@ def restore(src, db=None, force=False):
         stamp = datetime.datetime.now(KST).strftime("%y%m%d-%H%M%S")
         saved = target.with_name(target.name + ".before-restore-" + stamp)
         _copy(target, saved)
+    # 장애 훈련(tests/drills backup_restore): 복원하면 seq 가 백업 시점으로 돌아가, 그 뒤 새 편지가
+    # **감시들이 이미 지나간 seq** 를 다시 받는다 → since=<커서> 로는 영영 안 보인다(누락).
+    # 지금 DB 가 내준 가장 큰 seq(또는 --seq-floor) 뒤에서 이어 매긴다.
+    floor = max(_seq_high(saved) if saved else 0, seq_floor or 0)
+    if not saved and seq_floor is None:
+        # 옛 DB 를 잃었다 — 감시들이 어디까지 갔는지 모른다. 백업의 seq 에서 이어 매기면 그 사이 번호가
+        # 감시 커서 이하라 새 편지를 조용히 놓친다(통합 F 2라운드 장애 훈련). 크게 띄운다(커서 건너뜀은 무해).
+        floor = _seq_high(src) + SEQ_JUMP
+        print("ℹ️ 이전 DB 가 없어 다음 편지 번호를 %d 뒤로 띄운다(--seq-floor 로 정할 수 있다)" % floor)
     tmp = target.with_name(target.name + ".restore-tmp")
     if tmp.exists():
         tmp.unlink()
@@ -135,6 +214,8 @@ def restore(src, db=None, force=False):
         if p.exists():
             p.unlink()
     os.replace(tmp, target)
+    if floor:
+        _raise_seq_floor(target, floor)
     ok2, info2 = verify(target)
     if not ok2:
         raise SystemExit("복원 후 검증 실패: %s (이전 DB: %s)" % (info2, saved))
@@ -154,6 +235,8 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("--db")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--seq-floor", type=int, default=None,
+                   help="다음 편지 seq 를 이 값 뒤로(옛 DB 를 잃었을 때 감시들이 본 가장 큰 커서)")
     p = sub.add_parser("list")
     p.add_argument("--dir")
     a = ap.parse_args(argv)
@@ -167,7 +250,7 @@ def main(argv=None):
         print(("정상 " if ok else "이상 ") + str(info))
         return 0 if ok else 1
     elif a.cmd == "restore":
-        target, saved, info = restore(a.file, a.db, a.force)
+        target, saved, info = restore(a.file, a.db, a.force, a.seq_floor)
         print("복원: %s ← %s  편지 %d · 커서 %d" % (target, a.file, info["letters"], info["cursor"]))
         if saved:
             print("이전 DB 보관: %s" % saved)

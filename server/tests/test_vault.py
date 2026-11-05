@@ -65,8 +65,15 @@ def gen_letter(rng, i, with_id=True):
     text = "---\n" + "\n".join(lines) + "\n---\n" + sep + body
     if rng.random() < 0.1:
         text = text.rstrip("\n")                # 끝 줄바꿈 없음
-    if rng.random() < 0.1:
+    r = rng.random()
+    if r < 0.1:
         text = text.replace("\n", "\r\n")       # Windows
+    elif r < 0.17:                              # 줄 끝이 섞인 파일(일부 줄만 CRLF)
+        ls = text.split("\n")
+        text = "\n".join(l + ("\r" if rng.random() < 0.3 and j < len(ls) - 1 else "")
+                         for j, l in enumerate(ls))
+    if rng.random() < 0.05:
+        text = "\ufeff" + text                  # BOM
     return text
 
 
@@ -100,13 +107,18 @@ class RoundTripTest(unittest.TestCase):
                 data["id"] = "x-%d" % i
                 s, _ = st.post_letter(data, ADMIN)
                 md = letterfmt.to_markdown(st.get_letter(s["id"]))
-                nl = "\r\n" if "\r\n" in text else "\n"
-                # 기대값: frontmatter 끝에 id 한 줄만 더해진 원문
-                t = text.replace("\r\n", "\n")
-                end = t.index("\n---", 3) + 1
-                exp = t[:end] + "id: x-%d\n" % i + t[end:]
-                if nl == "\r\n":
-                    exp = exp.replace("\n", "\r\n")
+                # 기대값: frontmatter 끝(닫는 --- 줄 앞)에 id 한 줄만 더해진 원문.
+                # 줄 끝은 닫는 --- 줄과 같게.
+                bom = text.startswith("\ufeff")
+                t = text[1:] if bom else text
+                m = __import__("re").match(r"---\r?\n(.*?\r?\n)?(---\r?\n?)", t, __import__("re").S)
+                close = m.start(2)
+                eol = "\r\n" if t[m.start(2):m.end(2)].endswith("\r\n") else "\n"
+                if "\r\n" in t and t.count("\r\n") == t.count("\n"):
+                    eol = "\r\n"
+                exp = t[:close] + "id: x-%d" % i + eol + t[close:]
+                if bom:
+                    exp = "\ufeff" + exp
                 self.assertEqual(md, exp, i)
         finally:
             st.close()

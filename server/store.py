@@ -26,7 +26,7 @@ BROADCAST = "all"
 USER = "user"          # 폰으로 참여하는 사용자 — 관리자 토큰만 이 이름을 쓴다
 IMPACTS = ("low", "medium", "high")
 
-SCHEMA = """
+SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -71,6 +71,53 @@ CREATE TABLE IF NOT EXISTS acks (
 """
 
 
+SCHEMA_VERSION = 2          # 이 코드가 아는 가장 새 스키마
+STATS_TTL = 2.0             # 게시판 통계 캐시 최대 나이(초)
+
+
+def _migrate_v2(c):
+    """v1 → v2: 게시판 표(생성·삭제·방송 시작점), 편지 상태(open→done)·이력, 통계용 색인."""
+    c.execute("""CREATE TABLE IF NOT EXISTS boards (
+        address    TEXT PRIMARY KEY,
+        label      TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        deleted_at TEXT,
+        first_seq  INTEGER NOT NULL DEFAULT 0   -- 이보다 앞선 방송(all)은 이 게시판에 안 보인다
+    )""")
+    cols = {r[1] for r in c.execute("PRAGMA table_info(letters)")}
+    if "status" not in cols:
+        c.execute("ALTER TABLE letters ADD COLUMN status TEXT NOT NULL DEFAULT 'open'")
+        c.execute("ALTER TABLE letters ADD COLUMN status_at TEXT")
+        c.execute("ALTER TABLE letters ADD COLUMN status_by TEXT")
+    c.execute("""CREATE TABLE IF NOT EXISTS status_log (
+        letter_seq INTEGER NOT NULL REFERENCES letters(seq) ON DELETE CASCADE,
+        status     TEXT NOT NULL,
+        by_addr    TEXT NOT NULL,
+        at         TEXT NOT NULL
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS status_log_seq ON status_log(letter_seq)")
+    c.execute("CREATE INDEX IF NOT EXISTS letters_from ON letters(from_addr, seq)")
+    c.execute("CREATE INDEX IF NOT EXISTS letters_status ON letters(status, seq)")
+    c.execute("CREATE INDEX IF NOT EXISTS acks_addr ON acks(address, letter_seq)")
+    # 볼트에서 들어온 편지의 frontmatter status 를 상태 열로
+    rows = c.execute("SELECT seq, meta_json FROM letters").fetchall()
+    for seq, mj in rows:
+        try:
+            st = json.loads(mj or "{}").get("status")
+        except ValueError:
+            st = None
+        if isinstance(st, str) and STATUS_RE.match(st) and st != "open":
+            c.execute("UPDATE letters SET status = ? WHERE seq = ?", (st, seq))
+    # 토큰이 있던 주소는 게시판으로 등록(옛 방송도 다 보이게 first_seq = 0)
+    t = iso(now())
+    c.execute("INSERT OR IGNORE INTO boards(address, created_at, first_seq)"
+              " SELECT DISTINCT address, ?, 0 FROM tokens WHERE address IS NOT NULL", (t,))
+
+
+MIGRATIONS = [(2, _migrate_v2)]
+STATUS_RE = re.compile(r"^[a-z][a-z0-9_\-]{0,31}$")
+
+
 class StoreError(Exception):
     """API 오류로 그대로 내보낼 수 있는 예외."""
 
@@ -99,6 +146,13 @@ def hash_token(token):
 
 def addr_stem(addr):
     return addr.split(":", 1)[-1]
+
+
+def match_stem(board):
+    """접두어 없는 이름 매칭용 stem. 특수 주소 `user`(폰)는 stem 매칭에서 뺀다 —
+    안 그러면 `to: ["user"]` 편지가 `role:user`·`proj:user` 게시판에도 뜬다(통합 F 검토)."""
+    stem = addr_stem(board)
+    return board if stem == USER else stem
 
 
 def addr_to_url(addr):
@@ -135,6 +189,21 @@ def _as_list(v, field):
     return out
 
 
+def _depth(v, limit=9):
+    """JSON 값의 깊이(limit 에서 멈춘다 — 깊은 값으로 재귀가 터지지 않게)."""
+    stack, best = [(v, 1)], 0
+    while stack:
+        x, d = stack.pop()
+        best = max(best, d)
+        if best >= limit:
+            return best
+        if isinstance(x, dict):
+            stack.extend((y, d + 1) for y in x.values())
+        elif isinstance(x, list):
+            stack.extend((y, d + 1) for y in x)
+    return best
+
+
 def _check_addr(a, field, allow_all=False, allow_stem=True):
     if allow_all and a == BROADCAST:
         return
@@ -153,9 +222,16 @@ class Store:
             pathlib.Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._write_lock = threading.Lock()
+        # 부하 시험 cold: Python sqlite3 는 행마다 GIL 을 놓고 다시 잡는다. 읽기 스레드 16개 이상이
+        # 한꺼번에 돌면 GIL 쟁탈로 쪽 하나에 서버 CPU 5ms → 93ms. 동시 읽기를 몇 개로 묶으면 나머지는 잠들어 기다린다.
+        self._read_gate = threading.BoundedSemaphore(int(os.environ.get("BOARD_MAIL_READERS", "1")))
         self.notifier = Notifier()                # 긴 폴링(wait) 깨우기 — 메모리만
         self.listeners = []                       # 새 편지 훅 fn(letter_summary) — 푸시 등
         self._memory_conn = None
+        self.migration_backup = None
+        self._gen = 0                              # 쓰기마다 +1 — 통계 캐시 무효화
+        self._stats_cache = {}
+        self._stats_lock = threading.Lock()
         if self.path == ":memory:":
             self._memory_conn = self._open()
         self.init()
@@ -200,11 +276,50 @@ class Store:
             self._memory_conn = None
 
     def init(self):
+        """스키마를 만들고 필요한 마이그레이션을 차례로 한다.
+
+        - 새 DB 도 v1 을 만든 뒤 같은 마이그레이션 길로 올린다(늘 시험되는 길 하나).
+        - 편지가 있는 옛 DB 를 올릴 때는 먼저 `<db>.pre-v<N>-<시각>` 사본을 뜬다.
+        - DB 가 이 코드보다 새 판이면 시작하지 않는다(내려가지 않게)."""
         with self._write_lock:
-            self.conn.executescript(SCHEMA)
-            self.conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')")
+            c = self.conn
+            c.executescript(SCHEMA_V1)
+            c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')")
+            ver = self.schema_version()
+            if ver > SCHEMA_VERSION:
+                raise StoreError(500, "schema_too_new",
+                                 "DB 스키마 v%d 가 이 서버(v%d)보다 새롭다 — 서버 코드를 올려라"
+                                 % (ver, SCHEMA_VERSION))
+            pending = [(v, fn) for v, fn in MIGRATIONS if v > ver]
+            if pending and self.path != ":memory:":
+                n = c.execute("SELECT COUNT(*) FROM letters").fetchone()[0]
+                if n:
+                    self.migration_backup = self._pre_migration_copy(ver)
+            for v, fn in pending:
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    fn(c)
+                    c.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(v),))
+                    c.execute("COMMIT")
+                except Exception:
+                    c.execute("ROLLBACK")
+                    raise
         self.notifier.start_seq = self.max_seq()
+
+    def schema_version(self):
+        r = self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        return int(r[0]) if r else 0
+
+    def _pre_migration_copy(self, ver):
+        stamp = now().strftime("%y%m%d-%H%M%S")
+        dst = "%s.pre-v%d-%s" % (self.path, ver + 1, stamp)
+        d = sqlite3.connect(dst)
+        try:
+            self.conn.backup(d)
+            d.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            d.close()
+        return dst
 
     def _tx(self):
         return _Tx(self)
@@ -225,6 +340,8 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?)",
                 (hash_token(token), address, 1 if admin else 0, label, iso(now())))
             tid = cur.lastrowid
+            if address:
+                self._ensure_board(c, address)
         return {"id": tid, "token": token, "address": address, "admin": bool(admin),
                 "label": label}
 
@@ -240,6 +357,8 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?)",
                 (hash_token(token), None if admin else address, 1 if admin else 0, label,
                  iso(now())))
+            if not admin:
+                self._ensure_board(c, address)
             return cur.rowcount > 0
 
     def import_tokens_file(self, path):
@@ -254,6 +373,178 @@ class Store:
             for t in [toks] if isinstance(toks, str) else toks:
                 n += self.import_token(t, address=addr)
         return n
+
+    # --- 게시판 ---------------------------------------------------------------
+    def _ensure_board(self, c, address, label="", from_now=False):
+        """없으면 등록한다. 지워진 게시판이면 되살린다. (새로 만들었나) 반환.
+
+        방송 시작점(first_seq): 기본 0 — 옛 방송도 다 보인다(볼트 이전 뒤에 게시판을 만드는 흐름, 세션 H).
+        from_now=True 면 지금 이후 방송만(새 자리가 옛 방송 수백 통으로 깨지 않게)."""
+        r = c.execute("SELECT deleted_at FROM boards WHERE address = ?", (address,)).fetchone()
+        if r is None:
+            ms = c.execute("SELECT COALESCE(MAX(seq), 0) FROM letters").fetchone()[0] \
+                if from_now else 0
+            c.execute("INSERT INTO boards(address, label, created_at, first_seq) VALUES (?,?,?,?)",
+                      (address, label, iso(now()), ms))
+            return True
+        if r[0] is not None:
+            c.execute("UPDATE boards SET deleted_at = NULL WHERE address = ?", (address,))
+            return True
+        if label:
+            c.execute("UPDATE boards SET label = ? WHERE address = ?", (label, address))
+        return False
+
+    def create_board(self, address, label="", backfill=False, from_now=False):
+        """게시판을 만든다. from_now=True 면 지금 이후 방송만 보인다. backfill=True 면 (이미 있는
+        게시판도) 옛 방송이 다시 다 보이게 한다."""
+        _check_addr(address, "address", allow_stem=False)
+        if not isinstance(label, str):
+            raise StoreError(400, "bad_request", "label 은 문자열")
+        with self._tx() as c:
+            created = self._ensure_board(c, address, label, from_now=from_now)
+            if from_now and not created:
+                ms = c.execute("SELECT COALESCE(MAX(seq), 0) FROM letters").fetchone()[0]
+                c.execute("UPDATE boards SET first_seq = ? WHERE address = ?", (ms, address))
+            if backfill:
+                c.execute("UPDATE boards SET first_seq = 0 WHERE address = ?", (address,))
+        return self.board_info(address), created
+
+    def delete_board(self, address, revoke_tokens=True):
+        """게시판을 지운다(편지는 남긴다). 그 게시판 토큰은 폐기한다. 지운 게 있으면 True."""
+        with self._tx() as c:
+            cur = c.execute("UPDATE boards SET deleted_at = ? WHERE address = ? AND deleted_at IS NULL",
+                            (iso(now()), address))
+            n_tok = 0
+            if revoke_tokens:
+                n_tok = c.execute("UPDATE tokens SET revoked_at = ? WHERE address = ?"
+                                  " AND revoked_at IS NULL", (iso(now()), address)).rowcount
+        return cur.rowcount > 0, n_tok
+
+    def board_info(self, address):
+        r = self.conn.execute("SELECT * FROM boards WHERE address = ?", (address,)).fetchone()
+        if r is None:
+            return None
+        return {"address": r["address"], "url": addr_to_url(r["address"]), "label": r["label"],
+                "created_at": r["created_at"], "deleted_at": r["deleted_at"],
+                "first_seq": r["first_seq"]}
+
+    def _first_seq(self, board):
+        r = self.conn.execute("SELECT first_seq FROM boards WHERE address = ?", (board,)).fetchone()
+        return r[0] if r else 0
+
+    def list_boards(self, include_deleted=False, discovered=True, with_user=False):
+        """등록된 게시판 + (discovered) 편지를 주고받았지만 등록 안 된 주소 (+ with_user 면 폰 `user`)."""
+        rows = self.conn.execute("SELECT * FROM boards ORDER BY address").fetchall()
+        out, seen = [], set()
+        for r in rows:
+            seen.add(r["address"])
+            if r["deleted_at"] and not include_deleted:
+                continue
+            out.append({"address": r["address"], "url": addr_to_url(r["address"]),
+                        "label": r["label"], "registered": True,
+                        "created_at": r["created_at"], "deleted_at": r["deleted_at"]})
+        if discovered:
+            extra = set(self.boards()) - seen
+            if with_user:
+                extra.add(USER)
+            for a in sorted(extra - seen):
+                out.append({"address": a, "url": addr_to_url(a), "label": "",
+                            "registered": False, "created_at": None, "deleted_at": None})
+        out.sort(key=lambda b: (b["address"] != USER, b["address"]))
+        return out
+
+    def board_stats(self, board, reader=None):
+        """게시판 하나: 받은 편지 수·안 읽은 수(reader 기준)·열린 편지·최근 활동.
+
+        쓰기가 없었으면 지난 결과를 그대로 준다(폰이 게시판 80개를 자주 새로 봐도 DB 를 안 읽게)."""
+        import time
+        key = (board, reader)
+        gen = self._gen
+        t = time.monotonic()
+        with self._stats_lock:
+            hit = self._stats_cache.get(key)
+        # 이 프로세스의 쓰기는 세대로 바로 무효. 다른 프로세스(board-admin 로컬 등)의 쓰기는
+        # 세대를 못 바꾸므로 STATS_TTL 초가 지나면 다시 센다(검토 1).
+        if hit and hit[0] == gen and t - hit[2] < STATS_TTL:
+            return dict(hit[1])
+        out = self._board_stats(board, reader)
+        with self._stats_lock:
+            if len(self._stats_cache) > 4096:
+                self._stats_cache.clear()
+            self._stats_cache[key] = (gen, out, t)
+        return dict(out)
+
+    def _board_stats(self, board, reader=None):
+        with self._read_gate:
+            reader = reader or board
+            stem = match_stem(board)
+            first = self._first_seq(board)
+            mine = """
+                SELECT letter_seq AS seq FROM recipients WHERE address IN (?, ?)
+                UNION
+                SELECT r.letter_seq FROM recipients r JOIN letters x ON x.seq = r.letter_seq
+                 WHERE r.address = 'all' AND r.kind = 'to' AND r.letter_seq > ? AND x.from_addr != ?
+            """
+            args = [board, stem, first, board]
+            c = self.conn
+            row = c.execute(
+                "SELECT COUNT(*), MAX(m.seq),"
+                " SUM(CASE WHEN a.letter_seq IS NULL AND l.from_addr != ? THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN l.status = 'open' THEN 1 ELSE 0 END)"
+                " FROM (%s) m JOIN letters l ON l.seq = m.seq"
+                " LEFT JOIN acks a ON a.letter_seq = m.seq AND a.address = ?" % mine,
+                [reader if reader != board else ""] + args + [reader]).fetchone()   # 읽는 이가 보낸 편지는 「안 읽음」이 아니다(폰 답장, 통합 F 2라운드)
+            n, last_seq, unread, open_n = row[0], row[1], row[2] or 0, row[3] or 0
+            last_in = c.execute("SELECT created_at FROM letters WHERE seq = ?",
+                                (last_seq,)).fetchone() if last_seq else None
+            last_out = c.execute("SELECT created_at FROM letters WHERE from_addr = ?"
+                                 " ORDER BY seq DESC LIMIT 1", (board,)).fetchone()
+            sent = c.execute("SELECT COUNT(*) FROM letters WHERE from_addr = ?",
+                             (board,)).fetchone()[0]
+            last_ack = c.execute("SELECT MAX(acked_at) FROM acks WHERE address = ?",
+                                 (reader,)).fetchone()[0]
+            tokens = c.execute("SELECT COUNT(*) FROM tokens WHERE address = ? AND revoked_at IS NULL",
+                               (board,)).fetchone()[0]
+        acts = [x for x in (last_in and last_in[0], last_out and last_out[0], last_ack) if x]
+        return {"letters": n, "unread": unread, "open": open_n, "sent": sent,
+                "last_received_at": last_in[0] if last_in else None,
+                "last_sent_at": last_out[0] if last_out else None,
+                "last_ack_at": last_ack, "last_activity": max(acts) if acts else None,
+                "tokens": tokens}
+
+    def global_stats(self):
+        c = self.conn
+        day_ago = epoch_ms(now()) - 86400 * 1000
+        lat = [r[0] for r in c.execute(
+            "SELECT a.acked_ms - l.created_ms FROM acks a JOIN letters l ON l.seq = a.letter_seq"
+            " WHERE a.acked_ms >= ? AND a.address != 'user' ORDER BY 1", (day_ago,))]
+        q = lambda sql, *a: c.execute(sql, a).fetchone()[0]
+        return {
+            "letters": q("SELECT COUNT(*) FROM letters"),
+            "letters_24h": q("SELECT COUNT(*) FROM letters WHERE created_ms >= ?", day_ago),
+            "acks": q("SELECT COUNT(*) FROM acks"),
+            "acks_24h": q("SELECT COUNT(*) FROM acks WHERE acked_ms >= ?", day_ago),
+            "open": q("SELECT COUNT(*) FROM letters WHERE status = 'open'"),
+            "boards": q("SELECT COUNT(*) FROM boards WHERE deleted_at IS NULL"),
+            "tokens": q("SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL"),
+            "masked_letters": q("SELECT COUNT(*) FROM letters WHERE masked_count > 0"),
+            "ack_latency_ms_24h": {
+                "n": len(lat),
+                "p50": lat[len(lat) // 2] if lat else None,
+                "p90": lat[int(len(lat) * 0.9)] if lat else None,
+                "max": lat[-1] if lat else None},
+            "cursor": str(self.max_seq()),
+            "schema_version": self.schema_version(),
+        }
+
+    def recent_activity(self, limit=20):
+        c = self.conn
+        rows = c.execute("SELECT seq, id, from_addr, subject, impact, status, created_at"
+                         " FROM letters ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
+        rc = self._recipients([r["seq"] for r in rows])
+        return [{"id": r["id"], "from": r["from_addr"], "to": rc[r["seq"]]["to"],
+                 "cc": rc[r["seq"]]["cc"], "subject": r["subject"], "impact": r["impact"],
+                 "status": r["status"], "created_at": r["created_at"]} for r in rows]
 
     def list_tokens(self):
         rows = self.conn.execute(
@@ -295,6 +586,14 @@ class Store:
                              % principal["address"])
         to = _as_list(data.get("to"), "to")
         cc = _as_list(data.get("cc"), "cc")
+        # ⊕ ack_for (관리자만): 저장과 같은 트랜잭션에서 이 게시판들의 읽음을 기록한다.
+        #   볼트에서 이미 닫힌 편지를 가져올 때, 긴 폴링 감시가 ack 보다 먼저 깨는 것을 막는다.
+        ack_for = _as_list(data.get("ack_for"), "ack_for")
+        if ack_for and not principal["admin"]:
+            raise StoreError(403, "forbidden", "ack_for 는 관리자 토큰만 쓴다")
+        for a in ack_for:
+            if a != USER:
+                _check_addr(a, "ack_for", allow_stem=False)
         if not to:
             raise StoreError(400, "bad_request", "to 가 비었다")
         for a in to:
@@ -318,6 +617,8 @@ class Store:
             raise StoreError(400, "bad_request", "impact 는 %s 중 하나" % "/".join(IMPACTS))
         if not isinstance(meta, dict):
             raise StoreError(400, "bad_request", "meta 는 객체여야 한다")
+        if _depth(meta) > 8:
+            raise StoreError(400, "bad_request", "meta 가 너무 깊다(8단까지)")
         for k in meta:
             if not re.match(r"^[A-Za-z_][A-Za-z0-9_\-]*$", k):
                 raise StoreError(400, "bad_request", "meta 키 형식이 잘못됐다: %r" % k)
@@ -332,6 +633,8 @@ class Store:
                     raise StoreError(409, "id_conflict", "같은 id 가 다른 발신자로 이미 있다")
                 return existing, False
 
+        st0 = meta.get("status")
+        init_status = st0 if isinstance(st0, str) and STATUS_RE.match(st0) else "open"
         subject, n1 = masking.mask_text(subject)
         body, n2 = masking.mask_text(body)
         meta, n3 = masking.mask_value(meta)
@@ -343,10 +646,11 @@ class Store:
                 use_id = lid or make_letter_id(from_addr, dt)
                 cur = c.execute(
                     "INSERT OR IGNORE INTO letters(id, from_addr, subject, body_md, impact,"
-                    " for_program, meta_json, masked_count, created_at, created_ms)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    " for_program, meta_json, masked_count, created_at, created_ms, status)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (use_id, from_addr, subject, body, impact, for_program,
-                     json.dumps(meta, ensure_ascii=False), masked, iso(dt), epoch_ms(dt)))
+                     json.dumps(meta, ensure_ascii=False), masked, iso(dt), epoch_ms(dt),
+                     init_status))
                 if cur.rowcount:
                     break
                 if lid:      # 동시에 같은 id 가 들어왔다 — 먼저 들어온 쪽이 정본
@@ -361,6 +665,9 @@ class Store:
                     for pos, a in enumerate(lst):
                         c.execute("INSERT INTO recipients(letter_seq, address, kind, pos)"
                                   " VALUES (?,?,?,?)", (seq, a, kind, pos))
+                for a in ack_for:
+                    c.execute("INSERT OR IGNORE INTO acks(letter_seq, address, acked_at, acked_ms)"
+                              " VALUES (?,?,?,?)", (seq, a, iso(dt), epoch_ms(dt)))
         if seq is not None:
             self.notifier.publish(seq, from_addr, to, cc)   # 커밋 뒤 — 깬 쪽이 바로 읽는다
         if seq is None:
@@ -370,7 +677,9 @@ class Store:
             return existing, False
         summary = {"id": use_id, "created_at": iso(dt), "masked_count": masked,
                    "from": from_addr, "seq": seq}
-        if self.listeners:
+        if ack_for:
+            summary["acked_for"] = ack_for
+        if self.listeners and not ack_for:      # 이미 읽음으로 들어온 가져오기 편지는 푸시하지 않는다
             info = dict(summary, to=to, cc=cc, subject=subject, impact=impact,
                         for_program=for_program)
             for fn in list(self.listeners):
@@ -432,6 +741,9 @@ class Store:
                 "meta": json.loads(r["meta_json"] or "{}"),
                 "masked_count": r["masked_count"],
                 "created_at": r["created_at"],
+                "status": r["status"],
+                "status_at": r["status_at"],
+                "status_by": r["status_by"],
                 "acks": ak[r["seq"]],
             }
             if board is not None:
@@ -441,41 +753,114 @@ class Store:
             out.append(d)
         return out
 
-    def get_letter(self, lid):
+    def get_letter(self, *a, **kw):
+        with self._read_gate:
+            return self._get_letter(*a, **kw)
+
+    def _get_letter(self, lid):
         r = self.conn.execute("SELECT * FROM letters WHERE id = ?", (lid,)).fetchone()
         if r is None:
             return None
         return self._rows_to_letters([r])[0]
 
-    def board_letters(self, board, since=0, unread=False, limit=100, reader=None):
+    def board_letters(self, *a, **kw):
+        with self._read_gate:
+            return self._board_letters(*a, **kw)
+
+    def _board_letters(self, board, since=0, unread=False, limit=100, reader=None, status=None,
+                       max_bytes=None, seqs_only=False):
         """board 앞 편지(to·cc·방송 all). 자기가 보낸 방송·cc 는 뺀다(inbox.py 규칙).
 
         reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
         reader = reader or board
-        stem = addr_stem(board)
+        stem = match_stem(board)
+        # 부하 시험(tests/load cold): 옛 판은 letters 를 seq 순으로 **전부** 훑으며 편지마다 recipients 를
+        # 찾아봤다 — 편지 10만 통이면 since=0 한 쪽에 수백 ms. 이제 recipients(address, letter_seq)
+        # 색인에서 내 앞 seq 만 뽑아 쪽 크기만큼 자른 뒤 그 편지만 읽는다.
         sql = """
-        SELECT l.* FROM letters l
-        WHERE l.seq > ?
-          AND (
-            EXISTS (SELECT 1 FROM recipients r WHERE r.letter_seq = l.seq
-                    AND r.address IN (?, ?))
-            OR (l.from_addr != ? AND EXISTS (SELECT 1 FROM recipients r
-                    WHERE r.letter_seq = l.seq AND r.kind = 'to' AND r.address = 'all'))
-          )
+        SELECT c.seq FROM (
+            SELECT r.letter_seq AS seq FROM recipients r
+             WHERE r.address IN (?, ?) AND r.letter_seq > ?
+            UNION
+            SELECT r.letter_seq FROM recipients r JOIN letters x ON x.seq = r.letter_seq
+             WHERE r.address = 'all' AND r.kind = 'to' AND r.letter_seq > ? AND x.from_addr != ?
+        ) c
         """
-        args = [since, board, stem, board]
+        # 방송은 게시판이 생기기 전 것은 안 보인다(새 직원이 옛 방송 수백 통으로 깨지 않게)
+        args = [board, stem, max(since, self._first_seq(board)), board]
+        args.insert(2, since)
+        where = []
         if unread:
-            sql += " AND NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = l.seq" \
-                   " AND a.address = ?)"
+            where.append("NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = c.seq"
+                         " AND a.address = ?)")
             args.append(reader)
-        sql += " ORDER BY l.seq LIMIT ?"
+            if reader != board:
+                # 남의 게시판을 대신 읽는 이(폰 user)가 보낸 편지는 그에게 「안 읽음」이 아니다(통합 F 2라운드)
+                where.append("NOT EXISTS (SELECT 1 FROM letters o WHERE o.seq = c.seq AND o.from_addr = ?)")
+                args.append(reader)
+        if status:
+            where.append("EXISTS (SELECT 1 FROM letters s WHERE s.seq = c.seq AND s.status = ?)")
+            args.append(status)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY c.seq LIMIT ?"
         args.append(limit)
-        rows = self.conn.execute(sql, args).fetchall()
+        seqs = [r[0] for r in self.conn.execute(sql, args)]
+        if seqs_only:
+            return seqs
+        seqs = self._cap_bytes(seqs, max_bytes)
+        if not seqs:
+            return []
+        rows = self.conn.execute("SELECT * FROM letters WHERE seq IN (%s) ORDER BY seq"
+                                 % ",".join("?" * len(seqs)), seqs).fetchall()
         return self._rows_to_letters(rows, board=board, reader=reader)
 
-    def all_letters(self, since=0, limit=100):
-        rows = self.conn.execute("SELECT * FROM letters WHERE seq > ? ORDER BY seq LIMIT ?",
-                                 (since, limit)).fetchall()
+    def _cap_bytes(self, seqs, max_bytes):
+        """쪽 하나가 max_bytes 를 넘지 않게 앞에서부터 자른다(적어도 1통). 큰 본문 1MB × 500통 = 500MB 방지."""
+        self._local.truncated = False
+        if not max_bytes or not seqs:
+            return seqs
+        # JSON 으로 나갈 크기를 어림한다: UTF-8 바이트 + `"`·`\`·줄바꿈 등 이스케이프 몫(검토 1:
+        # 따옴표·줄바꿈 1MB 본문 8통이 8MB 상한에서 14MB 로 나갔다). meta_json 은 다시 한 번 이스케이프된다.
+        esc = lambda col: ("(LENGTH(CAST({c} AS BLOB)) + 1 * (LENGTH({c}) - LENGTH(REPLACE({c}, '\"', '')))"
+                           " + (LENGTH({c}) - LENGTH(REPLACE({c}, '\\', '')))"
+                           " + (LENGTH({c}) - LENGTH(REPLACE({c}, char(10), '')))"
+                           " + (LENGTH({c}) - LENGTH(REPLACE({c}, char(13), '')))"
+                           " + (LENGTH({c}) - LENGTH(REPLACE({c}, char(9), ''))))").format(c=col)
+        sizes = dict(self.conn.execute(
+            "SELECT seq, %s + %s + %s FROM letters WHERE seq IN (%s)"
+            % (esc("body_md"), esc("meta_json"), esc("subject"), ",".join("?" * len(seqs))),
+            seqs).fetchall())
+        out, total = [], 0
+        for sq in seqs:
+            total += sizes.get(sq, 0) + 512
+            if out and total > max_bytes:
+                self._local.truncated = True
+                break
+            out.append(sq)
+        return out
+
+    def truncated(self):
+        """이 스레드의 마지막 쪽이 바이트 상한으로 잘렸나."""
+        return getattr(self._local, "truncated", False)
+
+    def all_letters(self, *a, **kw):
+        with self._read_gate:
+            return self._all_letters(*a, **kw)
+
+    def _all_letters(self, since=0, limit=100, status=None, max_bytes=None):
+        if status:
+            seqs = [r[0] for r in self.conn.execute(
+                "SELECT seq FROM letters WHERE seq > ? AND status = ? ORDER BY seq LIMIT ?",
+                (since, status, limit))]
+        else:
+            seqs = [r[0] for r in self.conn.execute(
+                "SELECT seq FROM letters WHERE seq > ? ORDER BY seq LIMIT ?", (since, limit))]
+        seqs = self._cap_bytes(seqs, max_bytes)
+        if not seqs:
+            return []
+        rows = self.conn.execute("SELECT * FROM letters WHERE seq IN (%s) ORDER BY seq"
+                                 % ",".join("?" * len(seqs)), seqs).fetchall()
         return self._rows_to_letters(rows)
 
     def max_seq(self):
@@ -483,10 +868,12 @@ class Store:
         return r["m"]
 
     def boards(self):
-        """알려진 게시판 주소: 토큰이 있거나 편지를 받았거나 보낸 주소."""
+        """알려진 게시판 주소: 토큰이 있거나 편지를 받았거나 보낸 주소.
+        접두어 없는 받는 이(`staff-29`)는 게시판이 아니다 — `role:staff-29` 등이 받는다(80명 이전 때 목록이 2배가 되던 것)."""
         rows = self.conn.execute("""
             SELECT address FROM tokens WHERE address IS NOT NULL AND revoked_at IS NULL
             UNION SELECT address FROM recipients WHERE address != 'all'
+                                               AND (address LIKE '%:%' OR address = 'user')
             UNION SELECT from_addr FROM letters
             ORDER BY 1""").fetchall()
         return [r[0] for r in rows]
@@ -515,6 +902,96 @@ class Store:
             row = c.execute("SELECT acked_at FROM acks WHERE letter_seq = ? AND address = ?",
                             (seq, board)).fetchone()
         return row["acked_at"], created
+
+    def ack_many(self, board, reader, ids=None, until=None):
+        """board 앞 편지를 한꺼번에 reader 이름으로 확인한다.
+
+        ids 를 주면 그 편지들(board 앞이 아니면 skipped), until(커서)을 주면 그때까지의 안 읽은 편지 전부.
+        한 트랜잭션. {acked, already, skipped, not_found, acked_at} 를 돌려준다."""
+        mine = {}
+        if ids is not None:
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                raise StoreError(400, "bad_request", "ids 는 문자열 목록")
+            if len(ids) > 5000:
+                raise StoreError(400, "bad_request", "ids 는 5000개까지")
+            found = {}                     # id -> (seq, from) — 본문은 읽지 않는다(큰 편지 수천 통 대비)
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                found.update({r[0]: (r[1], r[2]) for r in self.conn.execute(
+                    "SELECT id, seq, from_addr FROM letters WHERE id IN (%s)"
+                    % ",".join("?" * len(chunk)), chunk)})
+            not_found = [i for i in ids if i not in found]
+            skipped = []
+            first = self._first_seq(board)
+            seqs = [v[0] for v in found.values()]
+            rc = {}
+            for i in range(0, len(seqs), 500):
+                rc.update(self._recipients(seqs[i:i + 500]))
+            for lid, (sq, frm) in found.items():
+                w = why_mine({"to": rc[sq]["to"], "cc": rc[sq]["cc"], "from": frm}, board)
+                if w == ["all"] and sq <= first:
+                    w = []
+                if w:
+                    mine[sq] = lid
+                else:
+                    skipped.append(lid)
+        else:
+            if until is None:
+                raise StoreError(400, "bad_request", "ids 또는 until 이 필요하다")
+            not_found, skipped = [], []
+            since = 0
+            while True:
+                page = self._board_letters(board, since, unread=True, limit=2000, reader=reader,
+                                           seqs_only=True)
+                for sq in page:
+                    if sq <= until:
+                        mine[sq] = None
+                if len(page) < 2000 or page[-1] > until:
+                    break
+                since = page[-1]
+        dt = now()
+        new = 0
+        with self._tx() as c:
+            for sq in mine:
+                new += c.execute("INSERT OR IGNORE INTO acks(letter_seq, address, acked_at, acked_ms)"
+                                 " VALUES (?,?,?,?)", (sq, reader, iso(dt), epoch_ms(dt))).rowcount
+        return {"acked": new, "already": len(mine) - new, "skipped": skipped,
+                "not_found": not_found, "acked_at": iso(dt), "board": board, "reader": reader}
+
+    def set_status(self, lid, status, by):
+        """편지 상태 바꾸기(open→done 등). meta.status·볼트 원문 줄도 같이 고쳐 export 에 반영한다."""
+        if not isinstance(status, str) or not STATUS_RE.match(status):
+            raise StoreError(400, "bad_request", "status 는 소문자로 시작하는 32자 이하 (예: open, done)")
+        dt = now()
+        with self._tx() as c:
+            r = c.execute("SELECT seq, status, meta_json FROM letters WHERE id = ?", (lid,)).fetchone()
+            if r is None:
+                raise StoreError(404, "not_found", "편지가 없다")
+            old = r["status"]
+            if old == status:
+                return {"id": lid, "status": status, "previous": old, "changed": False}
+            meta = json.loads(r["meta_json"] or "{}")
+            meta["status"] = status
+            hint = meta.get("_fm")
+            if isinstance(hint, dict) and isinstance(hint.get("text"), str):
+                t = hint["text"]
+                if re.search(r"(?m)^status\s*:.*$", t):
+                    t = re.sub(r"(?m)^status\s*:.*$", "status: " + status, t, count=1)
+                else:
+                    t = (t if t.endswith("\n") or not t else t + "\n") + "status: %s\n" % status
+                hint["text"] = t
+            c.execute("UPDATE letters SET status = ?, status_at = ?, status_by = ?, meta_json = ?"
+                      " WHERE seq = ?", (status, iso(dt), by, json.dumps(meta, ensure_ascii=False),
+                                         r["seq"]))
+            c.execute("INSERT INTO status_log(letter_seq, status, by_addr, at) VALUES (?,?,?,?)",
+                      (r["seq"], status, by, iso(dt)))
+        return {"id": lid, "status": status, "previous": old, "changed": True,
+                "status_at": iso(dt), "status_by": by}
+
+    def status_history(self, lid):
+        return [{"status": r[0], "by": r[1], "at": r[2]} for r in self.conn.execute(
+            "SELECT s.status, s.by_addr, s.at FROM status_log s JOIN letters l ON l.seq = s.letter_seq"
+            " WHERE l.id = ? ORDER BY s.rowid", (lid,))]
 
     def wait_for_board(self, board, after_seq, timeout):
         """board 앞 새 편지(after_seq 이후)가 생기거나 timeout 이 지날 때까지 기다린다.
@@ -550,7 +1027,7 @@ class Notifier:
             return True
         if len(self.recent) == self.KEEP and after_seq < self.recent[0][0]:
             return True
-        stem = addr_stem(board)
+        stem = match_stem(board)
         for seq, frm, rcpt, bc in reversed(self.recent):
             if seq <= after_seq - 256:     # 뒤바뀜은 동시 올리기 몇 통 폭 — 넉넉히 끊는다
                 break
@@ -576,7 +1053,7 @@ class Notifier:
 
 def why_mine(letter, board):
     """이 편지가 board 앞인 갈래: to / cc / 방송(all)."""
-    stem = addr_stem(board)
+    stem = match_stem(board)
     why = []
     if board in letter["to"] or stem in letter["to"]:
         why.append("to")
@@ -597,8 +1074,14 @@ class _Tx:
 
     def __enter__(self):
         self.store._write_lock.acquire()
-        c = self.store.conn
-        c.execute("BEGIN IMMEDIATE")
+        try:
+            c = self.store.conn
+            c.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            # BEGIN 이 실패하면(다른 프로세스가 오래 잠금 → busy timeout 등) __exit__ 가 안 불린다.
+            # 잠금을 여기서 풀지 않으면 그 뒤 모든 쓰기가 영영 멈춘다(검토 1).
+            self.store._write_lock.release()
+            raise
         return c
 
     def __exit__(self, et, ev, tb):
@@ -609,5 +1092,6 @@ class _Tx:
             else:
                 c.execute("ROLLBACK")
         finally:
+            self.store._gen += 1           # 잠금 안 — 통계 캐시를 지금 무효로
             self.store._write_lock.release()
         return False

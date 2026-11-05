@@ -115,7 +115,7 @@ def print_rows(a, rows, hidden):
         age = age_days(l)
         imp = l.get("impact") or "?"
         hot = is_stale(l, a.days)
-        out.append((hot, age if age != "" else 999, imp, "+".join(why), f"{l.get('id')}.md", l))
+        out.append((hot, age if age != "" else 999, imp, "+".join(why), bc.vault_name(l.get("id")), l))
     out.sort(key=lambda r: (not r[0], -r[1]))
     stale = sum(r[0] for r in out)
     print(f"📬 {a.addr} 앞 열린 핸드오프 {len(out)}통"
@@ -166,6 +166,7 @@ def main(argv=None):
         if a.ack and not a.ack_all:
             for lid in a.ack:
                 c.ack(lid)
+                bc.clear_bell(a.addr, lid)
                 print(f"👁 확인 {lid}")
             return 0
 
@@ -189,6 +190,7 @@ def main(argv=None):
         if a.ack_all:
             for l, _ in rows:
                 c.ack(l["id"])
+                bc.clear_bell(a.addr, l["id"])
             print(f"👁 {len(rows)}통 수신 확인", file=sys.stderr if a.json else sys.stdout)
             return 0
         return 1 if stale else 0

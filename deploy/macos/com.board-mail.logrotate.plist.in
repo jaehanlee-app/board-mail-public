@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 틀 파일: deploy/macos/install.sh 가 @…@ 를 채워 ~/Library/LaunchAgents/ 에 깐다. 손으로 고치지 말고 install.sh 를 다시 돌려라. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>@LABEL_PREFIX@.logrotate</string>
+@USERNAME_KEY@
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@REPO@/deploy/macos/rotate_logs.sh</string>
+    <string>@LOGDIR@</string>
+    <string>@LOGMAX@</string>
+    <string>@LOGKEEP@</string>
+  </array>
+  <!-- 매시 30분에 크기 확인 → 넘으면 회전 -->
+  <key>StartCalendarInterval</key><dict><key>Minute</key><integer>30</integer></dict>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>@LOGDIR@/launchd-jobs.out</string>
+  <key>StandardErrorPath</key><string>@LOGDIR@/launchd-jobs.out</string>
+</dict>
+</plist>

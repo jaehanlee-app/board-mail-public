@@ -56,7 +56,22 @@
   var mq = location.search.match(/[?&]mock=(1|big)\b/);
   if (mq) settings.mock = mq[1];
   if (settings.mock === true) settings.mock = '1';
-  function saveSettings() { store.set('settings', settings); }
+  function saveSettings() {
+    // 저장 직전에 다른 창이 바꾼 값을 존중: 토큰이 비어 있는데 저장소엔 있으면 지우지 않는다(로그아웃은 forgetToken)
+    var saved = store.get('settings', {});
+    var out = Object.assign({}, settings);
+    if (!out.token && saved.token && !forgetting) out.token = saved.token;
+    if (unverifiedToken && saved.token) out.token = saved.token; // 확인 전 토큰은 저장하지 않는다
+    if (/[?&]mock=/.test(location.search)) out.mock = saved.mock || false; // 주소의 ?mock= 은 저장하지 않는다
+    return store.set('settings', out);
+  }
+  var forgetting = false;
+  function forgetToken() { forgetting = true; settings.token = ''; var ok = saveSettings(); forgetting = false; return ok; }
+  // 다른 창(사파리 ↔ 홈 화면 앱은 저장소가 다르지만, 같은 사파리의 다른 탭)이 설정을 바꾸면 따라간다
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== 'bm.settings' || !ev.newValue) return;
+    try { var n = JSON.parse(ev.newValue); var m = settings.mock; Object.assign(settings, n); if (/[?&]mock=/.test(location.search)) settings.mock = m; } catch (e) {}
+  });
   function loggedIn() { return !!settings.mock || !!settings.token; }
 
   // ───────── 유틸 ─────────
@@ -116,6 +131,7 @@
   }
   function mineRead(l) {
     if (ackedLocal[l.id]) return true;
+    if (l.from === ME) return true;          // 내가 보낸 편지는 「안 읽음」이 아니다(답장 뒤 수가 늘던 것, 통합 F 2라운드)
     if (l.acks && l.acks.some(function (a) { return a.board === ME; })) return true;
     return false;
   }
@@ -123,6 +139,7 @@
     return MD.stripFrontmatter(String(l.body_md || '')).split('\n')
       .filter(function (x) { return x.trim() && !/^\s*(#|\|?\s*:?-{2,}|```|~~~|---)/.test(x); })
       .slice(0, 6).join(' ').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, function (_, t, a) { return a || t; })
+      .replace(/\[[xX]\]/g, '✓').replace(/\[ \]/g, '☐')
       .replace(/[*`>|]+|(^|\s)[-+]\s/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
   }
   // 동시에 n개까지만 (게시판 80개 → 요청 80개를 한꺼번에 쏘지 않는다)
@@ -142,29 +159,39 @@
   function ApiError(status, msg, code) { this.status = status; this.message = msg; this.code = code; }
   ApiError.prototype = Object.create(Error.prototype);
   function isNetErr(e) { return !(e instanceof ApiError) || e.status === 0; }
+  // 다시 해 볼 오류: 접속 실패 + 5xx(서버 재시작 중 tailscale serve 가 502)·408·429 — 쓰기·확인은 보낼 편지함에,
+  // 목록은 저장본으로(파이썬 클라이언트도 5xx 를 불통으로 본다, 통합 F 검토). 보낼 편지함 flush 는 따로 횟수를 센다.
+  function isRetryErr(e) { return isNetErr(e) || e.status >= 500 || e.status === 408 || e.status === 429; }
 
+  var REQ_TIMEOUT = 20000;
+  var unverifiedToken = false; // 서버에 닿지 않아 확인 못 한 토큰 — 저장하지 않고 메모리에서만 쓴다
   // ───────── 실제 API ─────────
   var real = {
-    req: function (method, path, body) {
-      var base = (settings.base || '').replace(/\/+$/, '');
-      var opt = { method: method, headers: { 'Authorization': 'Bearer ' + settings.token, 'Accept': 'application/json' }, cache: 'no-store' };
+    req: function (method, path, body, over) {
+      var base = ((over ? over.base : settings.base) || '').replace(/\/+$/, '');
+      var opt = { method: method, headers: { 'Authorization': 'Bearer ' + (over ? over.token : settings.token), 'Accept': 'application/json' }, cache: 'no-store' };
       if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-      return fetch(base + path, opt).then(function (res) {
+      // 시간 제한(아이폰 fetch 는 망이 나쁘면 수십 초 걸려 있는다) → 망 오류(0)로 처리
+      var ctl = window.AbortController ? new AbortController() : null, tm = null;
+      if (ctl) { opt.signal = ctl.signal; tm = setTimeout(function () { ctl.abort(); }, REQ_TIMEOUT); }
+      return fetch(base + path, opt).finally(function () { clearTimeout(tm); }).then(function (res) {
         return res.text().then(function (t) {
           var data = null;
           try { data = t ? JSON.parse(t) : null; } catch (e) { data = t; }
           if (!res.ok) throw new ApiError(res.status, (data && (data.message || data.error || data.detail)) || ('HTTP ' + res.status), data && data.error);
+          if (unverifiedToken && !over) { unverifiedToken = false; saveSettings(); } // 처음 성공한 요청 = 토큰 확인됨 → 이제 저장
           return data;
         });
       }, function () { throw new ApiError(0, '서버에 닿지 않습니다'); });
     },
     // ⊕ GET /v0/boards → {boards:[{address,url,unread?}]}. 없으면(404/405) null → 설정 목록
     boards: function () {
-      return real.req('GET', '/v0/boards').then(function (r) {
+      // ?reader=나&user=1: 서버가 게시판마다 「내가 안 읽은 수」와 내 게시판(user)까지 준다 → 요청 1개(통합 F 검토)
+      return real.req('GET', '/v0/boards?reader=' + encodeURIComponent(ME) + '&user=1').then(function (r) {
         var list = pickList(r, ['boards', 'items', 'data']);
         if (!list.length) return null;
         return list.map(function (b) {
-          return typeof b === 'string' ? { address: b } : { address: b.address || b.addr || b.id || b.name, unread: b.unread };
+          return typeof b === 'string' ? { address: b } : { address: b.address || b.addr || b.id || b.name, unread: b.unread, last: b.last_activity };
         });
       }).catch(function (e) {
         if (e instanceof ApiError && (e.status === 404 || e.status === 405 || e.status === 501)) return null;
@@ -321,7 +348,7 @@
       store.set(cacheKey(key), { at: Date.now(), data: slim ? slim(data) : data });
       return { data: data, stale: false };
     }).catch(function (e) {
-      if (isNetErr(e)) {
+      if (isRetryErr(e)) {
         var c = store.get(cacheKey(key));
         if (c) return { data: c.data, stale: true, savedAt: c.at };
       }
@@ -330,31 +357,70 @@
   }
 
   // ───────── 보낼 편지함(오프라인 대기열) ─────────
+  // 항목: {kind:'letter', body:{id…}} | {kind:'ack', id}. 키(종류+id)가 같으면 한 번만 넣는다.
+  // - 보낸 항목은 그때그때 하나씩 지운다(보내는 사이에 새로 쌓인 항목을 덮어쓰지 않게).
+  // - 창이 둘(사파리·홈 화면 앱)이어도 한쪽만 보내도록 localStorage 잠금. 같은 id 재전송은 서버가 어차피 무시(멱등).
+  // - 서버가 받아 주지 않는 편지(4xx)는 버리지 않고 「실패」로 옮겨 다시 쓸 수 있게 둔다.
+  var TAB = Math.random().toString(36).slice(2);
+  function itemKey(it) { return it.kind + ':' + (it.kind === 'ack' ? it.id : it.body && it.body.id); }
   var outbox = {
     list: function () { return store.get(cacheKey('outbox'), []); },
-    save: function (l) { store.set(cacheKey('outbox'), l); },
-    add: function (item) { var l = outbox.list(); l.push(item); outbox.save(l); },
-    flushing: false,
+    save: function (l) { return store.set(cacheKey('outbox'), l); },
+    failed: function () { return store.get(cacheKey('outbox.failed'), []); },
+    add: function (item) {
+      var l = outbox.list(), k = itemKey(item);
+      if (l.some(function (x) { return itemKey(x) === k; })) return true;
+      item.at = Date.now(); l.push(item);
+      return outbox.save(l);
+    },
+    remove: function (k) { outbox.save(outbox.list().filter(function (x) { return itemKey(x) !== k; })); },
+    update: function (it) { var k = itemKey(it); outbox.save(outbox.list().map(function (x) { return itemKey(x) === k ? it : x; })); },
+    fail: function (it, msg) {
+      outbox.remove(itemKey(it));
+      if (it.kind !== 'letter') return;
+      var f = outbox.failed().filter(function (x) { return itemKey(x.item) !== itemKey(it); });
+      f.push({ item: it, error: msg, at: Date.now() }); store.set(cacheKey('outbox.failed'), f);
+    },
+    dropFailed: function (k) { store.set(cacheKey('outbox.failed'), outbox.failed().filter(function (x) { return itemKey(x.item) !== k; })); },
+    lock: function () {
+      var l = store.get(cacheKey('outbox.lock'), null), now = Date.now();
+      if (l && l.tab !== TAB && l.until > now) return false;
+      store.set(cacheKey('outbox.lock'), { tab: TAB, until: now + 20000 });
+      return true;
+    },
+    unlock: function () { var l = store.get(cacheKey('outbox.lock'), null); if (l && l.tab === TAB) store.del(cacheKey('outbox.lock')); },
+    flushing: null,
     flush: function () {
-      if (outbox.flushing || !loggedIn()) return Promise.resolve(0);
-      var items = outbox.list();
-      if (!items.length) return Promise.resolve(0);
-      outbox.flushing = true;
-      var done = 0, left = [];
-      return items.reduce(function (p, it) {
-        return p.then(function () {
-          if (left.length) { left.push(it); return; }
-          var call = it.kind === 'ack' ? api().ack(it.id) : api().post(it.body);
-          return call.then(function () { done++; }, function (e) {
-            if (isNetErr(e) || e.status === 401 || e.status === 403) left.push(it);
-            else { done++; toast('보내지 못한 항목을 버렸습니다: ' + e.message); }
-          });
+      if (outbox.flushing) return outbox.flushing;
+      if (!loggedIn() || !outbox.list().length || !outbox.lock()) return Promise.resolve(0);
+      var done = 0, failed = 0;
+      function next() {
+        var it = outbox.list()[0];               // 늘 저장소의 맨 앞을 다시 읽는다
+        if (!it) return Promise.resolve();
+        outbox.lock();                           // 잠금 연장
+        var call = it.kind === 'ack' ? api().ack(it.id) : api().post(it.body);
+        return call.then(function () { outbox.remove(itemKey(it)); done++; return next(); }, function (e) {
+          if (isNetErr(e) || e.status === 401 || e.status === 408 || e.status === 429) return; // 나중에 다시(순서 유지)
+          if (e.status >= 500) {
+            // 같은 항목이 서버 오류를 거듭 받으면 뒤 항목을 막지 않게 실패로 옮긴다
+            it.tries = (it.tries || 0) + 1;
+            if (it.tries < 3) { outbox.update(it); return; }
+          }
+          if (it.kind === 'ack') {
+            outbox.remove(itemKey(it));
+            if (e.status !== 404) { delete ackedLocal[it.id]; store.set(cacheKey('acked'), ackedLocal); failed++; } // 화면의 「읽음」도 되돌린다
+            return next();
+          }
+          outbox.fail(it, e.message); failed++; return next();
         });
-      }, Promise.resolve()).then(function () {
-        outbox.save(left); outbox.flushing = false;
+      }
+      outbox.flushing = next().then(function () {
+        outbox.unlock(); outbox.flushing = null;
         if (done) toast('대기 중이던 ' + done + '건을 보냈습니다');
+        if (failed) toast('보내지 못한 것 ' + failed + '건 — 설정 → 보낼 편지함을 보세요');
         return done;
-      });
+      }, function () { outbox.unlock(); outbox.flushing = null; return done; });
+      return outbox.flushing;
     }
   };
 
@@ -398,6 +464,7 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 2800);
   }
   function loading() { view.innerHTML = '<div class="spinner">불러오는 중…</div>'; }
+  function errFor(seq) { return function (e) { if (seq === routeSeq) showError(e); }; } // 다른 화면으로 옮겨 갔으면 무시
   function showError(e) {
     if (e instanceof ApiError && e.status === 401) {
       toast('토큰이 맞지 않습니다. 다시 입력하세요.');
@@ -438,68 +505,110 @@
     $('#f').onsubmit = function (ev) {
       ev.preventDefault();
       var f = ev.target, btn = f.querySelector('button[type=submit]');
-      settings.token = f.token.value.trim(); settings.base = f.base.value.trim(); settings.mock = false;
+      // 확인될 때까지 settings 를 건드리지 않는다(틀린 토큰이 다른 저장에 섞여 들어가 맞는 토큰을 덮지 않게)
+      var tok = f.token.value.replace(/^\s*(Bearer\s+)?/i, '').trim(), base = f.base.value.trim();
       btn.disabled = true; btn.textContent = '확인 중…';
+      function accept(msg, delay, verified) {
+        var prevSaved = store.get('settings', {}).token;
+        settings.token = tok; settings.base = base; settings.mock = false;
+        var err = $('#err');
+        // 확인 못 한 토큰이 이미 저장된 (다른) 토큰을 덮지 않게: 메모리에서만 쓰고, 첫 요청이 성공하면 그때 저장
+        unverifiedToken = !verified && !!prevSaved && prevSaved !== tok;
+        if (unverifiedToken) { err.hidden = false; err.textContent = (msg ? msg + ' ' : '') + '서버가 확인해 줄 때까지 이전 토큰을 지우지 않습니다.'; setTimeout(function () { go('#/'); }, delay || 1500); return; }
+        if (!saveSettings()) { err.hidden = false; err.textContent = '이 브라우저에 저장하지 못했습니다(저장 공간·개인 정보 보호 모드). 이번 실행 동안만 씁니다.'; delay = 1800; }
+        else if (msg) { err.hidden = false; err.textContent = msg; }
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+        setTimeout(function () { go('#/'); }, delay || 0);
+      }
       // 토큰 확인: 관리자 전용인 내 게시판(user)을 한 번 불러 본다
-      real.req('GET', '/v0/boards/' + boardPath(ME) + '/letters?limit=1').then(function () { saveSettings(); go('#/'); }, function (e) {
+      real.req('GET', '/v0/boards/' + boardPath(ME) + '/letters?limit=1', undefined, { token: tok, base: base }).then(function () { accept(null, 0, true); }, function (e) {
         btn.disabled = false; btn.textContent = '열기';
         var err = $('#err'); err.hidden = false;
         if (e.status === 401) err.textContent = '토큰이 맞지 않습니다.';
         else if (e.status === 403) err.textContent = '관리자 토큰이 아닙니다(게시판 토큰은 폰 웹에 못 씁니다).';
-        else if (e.status === 0) {
-          err.textContent = '서버에 닿지 않습니다. 저장하고 마지막 목록으로 엽니다.';
-          saveSettings(); setTimeout(function () { go('#/'); }, 900);
-        } else { err.textContent = '확인 실패: ' + e.message + ' — 저장은 했습니다.'; saveSettings(); setTimeout(function () { go('#/'); }, 1200); }
+        else if (e.status === 0) accept('서버에 닿지 않습니다. 저장하고 마지막 목록으로 엽니다.', 900);
+        else accept('확인 실패: ' + e.message + ' — 저장은 했습니다.', 1200);
       });
     };
     $('#mock').onclick = function () { settings.mock = '1'; saveSettings(); go('#/'); };
   }
 
   // ───────── 화면: 게시판 목록 ─────────
-  var boardQuery = '', boardOnlyPending = false; // 「안 읽음 있는 것만」
+  var boardQuery = '', boardOnlyPending = false, boardSort = 'name'; // 찾기 · 「안 읽음 있는 것만」 · 정렬
   function vBoards() {
     setBar({ title: '게시판', refresh: true, settings: true, fab: true });
-    var t0 = performance.now();
+    var t0 = performance.now(), my = routeSeq;
     var prev = store.get(cacheKey('boards'));
     var counts = {}; (prev && prev.data || []).forEach(function (b) { counts[b.address] = b; });
     var bs = null, finished = 0;
 
+    var liMap = {};
+    // 구조는 한 번 그리고, 찾기·거르기는 줄을 숨기기만 한다(80곳도 글자 칠 때마다 즉시), 수가 오면 그 줄만 고친다
+    function sorted() {
+      var l = bs.slice();
+      if (boardSort === 'unread') l.sort(function (x, y) {
+        if (x.address === ME) return -1; if (y.address === ME) return 1;
+        var cx = counts[x.address], cy = counts[y.address];
+        return ((cy && cy.unread) || 0) - ((cx && cx.unread) || 0) || (x.address < y.address ? -1 : 1);
+      });
+      return l;
+    }
     function draw() {
       if (current !== 'boards') return;
-      var q = boardQuery.toLowerCase();
-      var list = bs.filter(function (b) {
+      var focus = document.activeElement && document.activeElement.id === 'bq', sel = focus ? $('#bq').selectionStart : 0;
+      view.innerHTML =
+        '<div class="toolbar"><input type="search" id="bq" placeholder="게시판 ' + bs.length + '곳에서 찾기" value="' + esc(boardQuery) + '" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="게시판 찾기">' +
+        '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 안 읽음 있는 것만</label>' +
+        '<select id="bs" aria-label="정렬"><option value="name"' + (boardSort === 'name' ? ' selected' : '') + '>이름순</option><option value="unread"' + (boardSort === 'unread' ? ' selected' : '') + '>안 읽음 많은 순</option></select></div>' +
+        '<div class="section-h" id="bhead"></div>' +
+        '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>' +
+        '<div class="empty" id="bempty" hidden></div>' +
+        '<ul class="list" id="blist">' + sorted().map(function (b) { return '<li data-a="' + esc(b.address) + '">' + rowInner(b) + '</li>'; }).join('') + '</ul>';
+      liMap = {};
+      $$('#blist > li').forEach(function (li) { liMap[li.getAttribute('data-a')] = li; });
+      var inp = $('#bq');
+      inp.oninput = function () { boardQuery = inp.value; applyFilter(); };
+      if (focus) { inp.focus(); try { inp.setSelectionRange(sel, sel); } catch (e) {} }
+      $('#bp').onchange = function () { boardOnlyPending = this.checked; applyFilter(); };
+      $('#bs').onchange = function () { boardSort = this.value; draw(); };
+      applyFilter();
+    }
+    function applyFilter() {
+      var q = boardQuery.trim().toLowerCase(), shown = 0;
+      bs.forEach(function (b) {
+        var li = liMap[b.address]; if (!li) return;
         var c = counts[b.address];
-        if (q && b.address.toLowerCase().indexOf(q) === -1) return false;
-        if (boardOnlyPending && !(c && c.unread)) return false;
-        return true;
+        var vis = (!q || b.address.toLowerCase().indexOf(q) !== -1) && (!boardOnlyPending || !!(c && c.unread));
+        li.hidden = !vis; if (vis) shown++;
       });
+      var em = $('#bempty');
+      em.hidden = shown > 0; em.textContent = bs.length ? '맞는 게시판이 없습니다' : '게시판이 없습니다. 설정에서 주소를 넣으세요.';
+      $('#blist').hidden = !shown;
+      header(shown);
+    }
+    function header(shown) {
+      var h = $('#bhead'); if (!h) return;
       var total = 0; bs.forEach(function (b) { var c = counts[b.address]; total += c && c.unread || 0; });
       var ob = outbox.list().length;
-      var html =
-        '<div class="toolbar"><input type="search" id="bq" placeholder="게시판 찾기" value="' + esc(boardQuery) + '" autocapitalize="off" spellcheck="false" aria-label="게시판 찾기">' +
-        '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 안 읽음 있는 것만</label></div>' +
-        '<div class="section-h">게시판 ' + bs.length + '곳 · 안 읽음 모두 ' + total + '통' + (finished < bs.length ? ' (세는 중 ' + finished + '/' + bs.length + ')' : '') +
-        (ob ? ' · 보낼 편지함 ' + ob + '건 대기' : '') + '</div>' +
-        '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>';
-      if (!list.length) html += '<div class="empty">' + (bs.length ? '맞는 게시판이 없습니다' : '게시판이 없습니다. 설정에서 주소를 넣으세요.') + '</div>';
-      else html += '<ul class="list" id="blist">' + list.map(rowHtml).join('') + '</ul>';
-      var focus = document.activeElement && document.activeElement.id === 'bq', sel = focus ? $('#bq').selectionStart : 0;
-      view.innerHTML = html;
-      var inp = $('#bq');
-      inp.oninput = debounce(function () { boardQuery = inp.value; draw(); }, 120);
-      if (focus) { inp.focus(); try { inp.setSelectionRange(sel, sel); } catch (e) {} }
-      $('#bp').onchange = function () { boardOnlyPending = this.checked; draw(); };
+      if (shown == null) shown = $$('#blist > li:not([hidden])').length;
+      h.textContent = '게시판 ' + (shown === bs.length ? bs.length + '곳' : shown + '/' + bs.length + '곳') + ' · 안 읽음 모두 ' + total + '통' +
+        (finished < bs.length ? ' (세는 중 ' + finished + '/' + bs.length + ')' : '') + (ob ? ' · 보낼 편지함 ' + ob + '건 대기' : '');
     }
-    function rowHtml(b) {
+    function updateRow(addr) {
+      var li = liMap[addr]; if (!li || current !== 'boards') return;
+      li.innerHTML = rowInner({ address: addr });
+      if (boardOnlyPending) applyFilter(); else header();
+    }
+    function rowInner(b) {
       var c = counts[b.address] || {}, n = c.unread;
       var badge = c.error ? '<span class="small muted">오류</span>' : n == null ? '<span class="count zero">…</span>'
         : '<span class="count' + (n ? '' : ' zero') + '" aria-label="안 읽음 ' + n + '통">' + n + '</span>';
-      return '<li><a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
+      return '<a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
         '<div class="main"><div class="t">' + esc(b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') + '</div>' +
-        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(c.latest))) + '</div>' : '')) +
-        '</div>' + badge + '<span class="chev">›</span></a></li>';
+        (c.error ? '<div class="s">' + esc(c.error) + '</div>' : (c.latest ? '<div class="s">최근 안 읽음 ' + esc(fmtTime(new Date(c.latest))) + '</div>'
+          : (c.last ? '<div class="s">최근 ' + esc(fmtTime(new Date(c.last))) + '</div>' : ''))) +
+        '</div>' + badge + '<span class="chev">›</span></a>';
     }
-    var redraw = debounce(draw, 60);
 
     if (prev && prev.data) { bs = prev.data.map(function (b) { return { address: b.address }; }); draw(); }
     else loading();
@@ -507,10 +616,11 @@
     api().boards().then(function (list) {
       list = list && list.length ? list : settings.boards.map(function (a) { return { address: a }; });
       // 내 앞(user)은 맨 위에 늘 둔다
-      list = [{ address: ME }].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
+      var mine = list.filter(function (b) { return b.address === ME; })[0] || { address: ME };   // 서버가 준 unread 를 살린다
+      list = [mine].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
       list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
       bs = list; finished = 0;
-      list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread }; finished++; } });
+      list.forEach(function (b) { if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread, last: b.last }; finished++; } });
       draw();
       var need = list.filter(function (b) { return typeof b.unread !== 'number'; });
       return pool(need, 8, function (b) {
@@ -523,19 +633,20 @@
           }
           counts[b.address] = { address: b.address, unread: n, latest: latest ? latest.getTime() : null };
         }, function (e) {
-          if (isNetErr(e)) throw e;
+          if (isRetryErr(e)) throw e;
           counts[b.address] = { address: b.address, unread: null, error: e.message };
-        }).then(function () { finished++; redraw(); });
+        }).then(function () { finished++; updateRow(b.address); });
       }).then(function (res) {
         var net = res.filter(function (x) { return x && x.error; });
         if (net.length === need.length && need.length) throw net[0].error;
         store.set(cacheKey('boards'), { at: Date.now(), data: bs.map(function (b) { return counts[b.address] || { address: b.address }; }) });
         banner(null);
         perf('boards', t0);
-        draw();
+        if (boardSort === 'unread') draw(); else header();
       });
     }).catch(function (e) {
-      if (isNetErr(e) && prev) { staleBanner({ stale: true, savedAt: prev.at }); finished = bs.length; draw(); return; }
+      if (my !== routeSeq) return;
+      if (isRetryErr(e) && prev) { staleBanner({ stale: true, savedAt: prev.at }); finished = bs.length; header(); return; }
       showError(e);
     });
   }
@@ -563,6 +674,7 @@
           return {
             id: l.id, from: l.from, to: l.to, cc: l.cc, subject: l.subject, impact: l.impact, created_at: l.created_at,
             acks: l.acks.filter(function (a) { return a.board === ME; }), pending: !all && addr !== ME && !l.acked_at,
+            status: String((l.meta && l.meta.status) || l.status || ''),
             preview: previewText(l), body: String(l.body_md || '')
           };
         });
@@ -583,8 +695,14 @@
       });
       ls.sort(function (a, b) { return b._t - a._t || (a.id < b.id ? 1 : -1); });
       var nUnread = 0, nPending = 0, senders = {};
-      ls.forEach(function (l) { if (l.unread) nUnread++; if (l.pending) nPending++; senders[l.from || ''] = (senders[l.from || ''] || 0) + 1; });
-      var st = listState[key] || (listState[key] = { f: nUnread ? 'unread' : 'all', q: '', from: '' });
+      var statuses = {}, impacts = {};
+      ls.forEach(function (l) {
+        if (l.unread) nUnread++; if (l.pending) nPending++;
+        senders[l.from || ''] = (senders[l.from || ''] || 0) + 1;
+        if (l.status) statuses[l.status] = (statuses[l.status] || 0) + 1;
+        impacts[l.impact || ''] = (impacts[l.impact || ''] || 0) + 1;
+      });
+      var st = listState[key] || (listState[key] = { f: nUnread ? 'unread' : 'all', q: '', from: '', status: '', impact: '' });
       var limit = PAGE;
 
       function filtered() {
@@ -593,25 +711,28 @@
           if (st.f === 'unread' && !l.unread) return false;
           if (st.f === 'pending' && !l.pending) return false;
           if (st.from && l.from !== st.from) return false;
+          if (st.status && l.status !== st.status) return false;
+          if (st.impact && (st.impact === '-' ? !!l.impact : l.impact !== st.impact)) return false;
           for (var i = 0; i < q.length; i++) if (l._hay.indexOf(q[i]) === -1) return false;
           return true;
         });
       }
       function rowHtml(l) {
-        return '<li><a class="row ' + (l.unread ? 'unread' : 'read') + '" href="#/l/' + encodeURIComponent(l.id) + (all ? '' : '?b=' + encodeURIComponent(addr)) + '">' +
+        return '<li><a class="row ' + (l.unread ? 'unread' : 'read') + '" href="#/l/' + encodeURIComponent(l.id) + '?b=' + (all ? '*' : encodeURIComponent(addr)) + '">' +
           '<span class="dot" aria-label="' + (l.unread ? '안 읽음' : '읽음') + '"></span><div class="main">' +
           '<div class="t">' + MD.inline(l.subject) + '</div>' +
           '<div class="s">' + esc(l.from || '') + (all ? ' → ' + esc((l.to || []).join(', ')) : '') + ' · ' + esc(fmtTime(l._d)) +
-          (l.impact ? ' ' + impactTag(l.impact) : '') + (l.pending ? ' <span class="tag pend">미처리</span>' : '') + '</div>' +
+          (l.impact ? ' ' + impactTag(l.impact) : '') + (l.pending ? ' <span class="tag pend">미처리</span>' : '') + (l.status ? ' <span class="tag st">' + esc(l.status) + '</span>' : '') + '</div>' +
           (l.preview ? '<div class="s">' + esc(l.preview) + '</div>' : '') +
           '</div><span class="chev">›</span></a></li>';
       }
       function drawList() {
         var shown = filtered();
         var box = $('#llist');
+        if (!box || current !== 'letters:' + key) return; // 늦게 도는 검색(디바운스)이 다른 화면을 건드리지 않게
         box.innerHTML = shown.length ? '<ul class="list">' + shown.slice(0, limit).map(rowHtml).join('') + '</ul>' +
           (shown.length > limit ? '<div class="actions"><button class="btn block" type="button" id="more">더 보기 (' + (shown.length - limit) + '통 남음)</button></div>' : '')
-          : '<div class="empty">' + (st.q || st.from ? '찾는 편지가 없습니다' : st.f === 'unread' ? '안 읽은 편지가 없습니다 ✓' : st.f === 'pending' ? '미처리 편지가 없습니다 ✓' : '편지가 없습니다') + '</div>';
+          : '<div class="empty">' + (st.q || st.from || st.status || st.impact ? '찾는 편지가 없습니다' : st.f === 'unread' ? '안 읽은 편지가 없습니다 ✓' : st.f === 'pending' ? '미처리 편지가 없습니다 ✓' : '편지가 없습니다') + '</div>';
         $('#lcount').textContent = shown.length + '통';
         var m = $('#more');
         if (m) m.onclick = function () {
@@ -635,7 +756,14 @@
         }).join('') + '</div>' +
         '<div class="toolbar">' +
         '<input type="search" id="lq" placeholder="제목·본문·보낸이 검색" value="' + esc(st.q) + '" aria-label="편지 검색">' +
-        '<select id="lf" aria-label="보낸이"><option value="">보낸이 전체</option>' + senderOpts + '</select></div>' +
+        '<select id="lf" aria-label="보낸이"><option value="">보낸이 전체</option>' + senderOpts + '</select>' +
+        '<select id="li" aria-label="중요도"><option value="">중요도 전체</option>' + ['high', 'medium', 'low', ''].filter(function (x) { return impacts[x]; }).map(function (x) {
+          return '<option value="' + (x || '-') + '"' + (st.impact === (x || '-') ? ' selected' : '') + '>' + (x || '(없음)') + ' (' + impacts[x] + ')</option>';
+        }).join('') + '</select>' +
+        (Object.keys(statuses).length ? '<select id="ls" aria-label="상태"><option value="">상태 전체</option>' + Object.keys(statuses).sort().map(function (x) {
+          return '<option value="' + esc(x) + '"' + (st.status === x ? ' selected' : '') + '>' + esc(x) + ' (' + statuses[x] + ')</option>';
+        }).join('') + '</select>' : '') +
+        (st.q || st.from || st.status || st.impact ? '<button class="btn" type="button" id="lclear">거르기 풀기</button>' : '') + '</div>' +
         '<div class="section-h" id="lcount"></div><div id="llist"></div>' +
         (r.data.partial && !r.stale ? '<div class="actions"><button class="btn block" type="button" id="older">더 오래된 편지 불러오기 (지금은 최근 ' + ls.length + '통)</button></div>' : '');
       $$('[data-f]').forEach(function (b) {
@@ -647,15 +775,19 @@
       });
       $('#lq').oninput = debounce(function () { st.q = this.value; limit = PAGE; drawList(); }.bind($('#lq')), 150);
       $('#lf').onchange = function () { st.from = this.value; limit = PAGE; drawList(); };
+      $('#li').onchange = function () { st.impact = this.value; limit = PAGE; drawList(); };
+      var lsS = $('#ls'); if (lsS) lsS.onchange = function () { st.status = this.value; limit = PAGE; drawList(); };
+      var lc = $('#lclear'); if (lc) lc.onclick = function () { st.q = st.from = st.status = st.impact = ''; route(); };
       var ol = $('#older'); if (ol) ol.onclick = function () { allFull = true; ol.disabled = true; ol.textContent = '불러오는 중…'; route(); };
       drawList();
       perf(all ? 'list:*' : 'list:' + addr, t0);
-    }).catch(showError);
+    }).catch(errFor(routeSeq));
   }
 
   // ───────── 화면: 편지 본문 ─────────
   function vLetter(id, addr) {
     setBar({ title: '편지', back: true, refresh: true });
+    var my = routeSeq;
     loading();
     cached('letter.' + id, function () { return api().letter(id); }).then(function (r) {
       if (current !== 'letter:' + id) return;
@@ -686,18 +818,19 @@
         var bs = $$('#ack,#ack2');
         bs.forEach(function (b) { b.disabled = true; });
         api().ack(id).then(function () { done('읽음으로 표시했습니다'); }, function (e) {
-          if (isNetErr(e)) { outbox.add({ kind: 'ack', id: id }); done('오프라인 — 연결되면 확인을 보냅니다'); }
-          else { toast('확인 실패: ' + e.message); bs.forEach(function (b) { b.disabled = false; }); }
+          if (isRetryErr(e)) { outbox.add({ kind: 'ack', id: id }); done('오프라인 — 연결되면 확인을 보냅니다'); }
+          else { toast('확인 실패: ' + e.message); if (my === routeSeq) bs.forEach(function (b) { b.disabled = false; }); }
         });
       }
       function done(msg) {
         markAcked(id); toast(msg);
+        if (my !== routeSeq) return; // 그사이 다른 화면으로 갔다
         var a = $('#ack'); if (a) { a.className = 'btn ok'; a.textContent = '✓ 읽음'; a.disabled = true; }
         var a2 = $('#ack2'); if (a2) a2.parentNode.remove();
       }
       var a1 = $('#ack'); if (a1 && !read) a1.onclick = doAck;
       var a2 = $('#ack2'); if (a2) a2.onclick = doAck;
-    }).catch(showError);
+    }).catch(errFor(routeSeq));
   }
 
   // ───────── 화면: 새 편지 ─────────
@@ -705,8 +838,12 @@
     setBar({ title: q.reply ? '답장' : '새 편지', back: true });
     banner(navigator.onLine ? null : '오프라인 — 보내면 보낼 편지함에 두었다가 연결되면 보냅니다.');
     var draft = store.get(cacheKey('draft'), null);
+    if (q.b === '*') q.b = '';
     var init = { to: q.to || (q.b && !q.reply && q.b !== ME ? q.b : ''), cc: '', subject: '', impact: 'medium', for_program: '', body_md: '' };
-    if (q.reply) {
+    // 초안 = 입력값 + _id(이 편지의 id — 보내다 화면을 떠나 다시 열어도 같은 id → 서버가 중복 무시) + _reply + _failed
+    var useDraft = draft && (q.reply ? draft._reply === q.reply : !draft._reply && !q.to);
+    if (useDraft) init = Object.assign(init, draft);
+    else if (q.reply) {
       var c = store.get(cacheKey('letter.' + q.reply));
       if (c) {
         var rt = normLetter(c.data);
@@ -717,7 +854,7 @@
         init.impact = rt.impact || 'medium';
         init.body_md = '회신 대상: `' + rt.id + '`\n\n';
       }
-    } else if (draft && !q.to) init = Object.assign(init, draft);
+    }
     var v = function (k) { return esc(init[k] || ''); };
     view.innerHTML =
       '<form class="card" id="f" autocomplete="off">' +
@@ -738,16 +875,22 @@
       '<p class="small muted" style="margin:0">보낸이: <b>' + esc(settings.from) + '</b></p>' +
       '</form>';
     var f = $('#f');
+    var pendingId = useDraft && draft._id || null; // 다시 눌러도·다시 열어도 같은 id → 서버가 중복 무시(멱등)
+    var failedKey = useDraft && draft._failed || null;
     function values() {
-      return { to: f.to.value, cc: f.cc.value, subject: f.subject.value, impact: f.impact.value, for_program: f.for_program.value, body_md: f.body_md.value };
+      return { to: f.to.value, cc: f.cc.value, subject: f.subject.value, impact: f.impact.value, for_program: f.for_program.value, body_md: f.body_md.value,
+        _id: pendingId, _reply: q.reply || null, _failed: failedKey };
     }
-    if (!q.reply) f.oninput = debounce(function () { store.set(cacheKey('draft'), values()); }, 300);
+    function saveDraft() { store.set(cacheKey('draft'), values()); }
+    function clearDraft(id) { var d = store.get(cacheKey('draft'), null); if (d && (!d._id || d._id === id)) store.del(cacheKey('draft')); }
+    var submitted = false; // 보낸 뒤에 늦게 도는 임시저장이 보낸 편지를 초안으로 되살리지 않게(→ 다른 id 로 또 보내는 중복)
+    f.oninput = debounce(function () { if (!submitted) saveDraft(); }, 300);
+    function here() { return current === 'new' && f.isConnected; } // 늦은 응답이 다른 화면을 끌고 가지 않게
     $('#pvb').onclick = function () {
       var pv = $('#pv');
       if (pv.hidden) { pv.innerHTML = MD.render(f.body_md.value) || '<p class="muted">(빈 본문)</p>'; pv.hidden = false; this.textContent = '미리보기 닫기'; }
       else { pv.hidden = true; this.textContent = '미리보기'; }
     };
-    var pendingId = null; // 다시 눌러도 같은 id → 서버가 중복 무시(멱등)
     f.onsubmit = function (ev) {
       ev.preventDefault();
       var x = values(), btn = f.querySelector('button[type=submit]');
@@ -759,16 +902,24 @@
       if (!body.to.length) { toast('받는이를 넣으세요'); return; }
       if (body.to.indexOf('all') !== -1 && body.to.length > 1) { toast('all(방송)은 다른 받는이와 섞을 수 없습니다'); return; }
       btn.disabled = true; btn.textContent = '보내는 중…';
+      saveDraft(); submitted = true; // 응답 전에 화면을 떠나도 초안에 id 가 남아 있다
       api().post(body).then(function (r) {
-        store.del(cacheKey('draft'));
+        clearDraft(body.id); if (failedKey) outbox.dropFailed(failedKey);
         toast((r && r.duplicate ? '이미 보낸 편지입니다 — ' : '보냈습니다 — ') + ((r && r.id) || body.id) + (r && r.masked_count ? ' (비밀 ' + r.masked_count + '곳 가림)' : ''));
-        goBack();
+        if (here()) goBack();
       }, function (e) {
-        if (isNetErr(e)) {
-          outbox.add({ kind: 'letter', body: body }); store.del(cacheKey('draft'));
-          toast('오프라인 — 보낼 편지함에 두었습니다'); go('#/');
+        if (isRetryErr(e)) {
+          if (!outbox.add({ kind: 'letter', body: body })) {
+            submitted = false;
+            if (here()) { btn.disabled = false; btn.textContent = '보내기'; }
+            toast('저장 공간이 없어 보낼 편지함에 넣지 못했습니다 — 본문을 복사해 두세요'); return;
+          }
+          clearDraft(body.id); if (failedKey) outbox.dropFailed(failedKey);
+          toast('오프라인 — 보낼 편지함에 두었습니다'); if (here()) go('#/');
         } else {
-          btn.disabled = false; btn.textContent = '보내기';
+          submitted = false;
+          if (e.status === 409) { pendingId = null; } // 같은 id 를 남이 썼다 → 다음엔 새 id
+          if (here()) { btn.disabled = false; btn.textContent = '보내기'; saveDraft(); }
           toast('보내기 실패: ' + e.message);
         }
       });
@@ -821,6 +972,22 @@
     }
   };
 
+  function outboxCard() {
+    var ob = outbox.list(), fl = outbox.failed();
+    if (!ob.length && !fl.length) return '<div class="card"><div class="section-h" style="margin-top:0">보낼 편지함</div><p class="small muted" style="margin:0">비어 있습니다.</p></div>';
+    var li = function (it, extra) {
+      var t = it.kind === 'ack' ? '확인 — ' + it.id : (it.body.subject || '(제목 없음)') + ' → ' + (it.body.to || []).join(', ');
+      return '<li class="obi"><div class="main"><div class="t">' + esc(t) + '</div><div class="s">' + esc(fmtTime(new Date(it.at || Date.now()))) + (extra || '') + '</div></div>';
+    };
+    return '<div class="card"><div class="section-h" style="margin-top:0">보낼 편지함 ' + ob.length + '건</div>' +
+      (ob.length ? '<ul class="olist">' + ob.map(function (it) { return li(it) + '<button class="btn" type="button" data-odel="' + esc(itemKey(it)) + '">지우기</button></li>'; }).join('') + '</ul>' +
+        '<div class="actions" style="margin:8px 0 0"><button class="btn primary" type="button" id="flush">지금 보내기</button></div>' : '') +
+      (fl.length ? '<div class="section-h">보내지 못함 ' + fl.length + '통</div><ul class="olist">' + fl.map(function (x) {
+        var k = esc(itemKey(x.item));
+        return li(x.item, ' · ' + esc(x.error || '')) + '<button class="btn" type="button" data-fedit="' + k + '">다시 쓰기</button><button class="btn" type="button" data-fdel="' + k + '">버리기</button></li>';
+      }).join('') + '</ul>' : '') + '</div>';
+  }
+
   // ───────── 화면: 설정 ─────────
   function vSettings() {
     setBar({ title: '설정', back: true });
@@ -838,8 +1005,8 @@
       '<button class="btn primary block" type="submit">저장</button></form>' +
 
       '<div class="card"><div class="section-h" style="margin-top:0">글씨 크기</div>' +
-      '<div class="seg" role="group" aria-label="글씨 크기">' + scales.map(function (s) {
-        return '<button type="button" data-fs="' + s[0] + '" aria-pressed="' + (+settings.fontScale === s[0]) + '" style="font-size:' + s[0] + 'em">' + s[1] + '</button>';
+      '<div class="seg fs-grid" role="group" aria-label="글씨 크기">' + scales.map(function (s) {
+        return '<button type="button" data-fs="' + s[0] + '" aria-pressed="' + (+settings.fontScale === s[0]) + '"><span class="fs-sample" style="font-size:' + s[0] + 'em" aria-hidden="true">가</span> ' + s[1] + '</button>';
       }).join('') + '</div>' +
       '<p class="small muted" style="margin:0">아이폰 설정 → 손쉬운 사용 → 디스플레이 및 텍스트 크기 → 「더 큰 텍스트」도 따라갑니다.</p></div>' +
 
@@ -856,13 +1023,13 @@
       '<div class="card"><div class="section-h" style="margin-top:0">상태</div>' +
       '<p class="small" style="margin:0 0 8px">모드: <b>' + (settings.mock ? '가짜 데이터(' + (settings.mock === 'big' ? '대량' : 'web/mock') + ')' : '실제 서버') + '</b> · 판 ' + VERSION + (standalone ? ' · 홈 화면 앱' : '') + '</p>' +
       '<p class="small" style="margin:0 0 8px" id="health">서버 상태: 확인 중…</p>' +
-      '<p class="small" style="margin:0 0 10px">보낼 편지함: ' + ob.length + '건</p>' +
       '<div class="actions" style="margin:0">' +
-      (ob.length ? '<button class="btn" type="button" id="flush">지금 보내기</button>' : '') +
+      (settings.token ? '<button class="btn" type="button" id="tcopy">토큰 복사</button>' : '') +
       (settings.mock ? '<button class="btn" type="button" id="mreset">가짜 데이터 초기화</button>' : '') +
       '<button class="btn" type="button" id="cclear">저장본 지우기</button>' +
       '</div></div>' +
 
+      outboxCard() +
       '<div class="card"><button class="btn block" type="button" id="logout">' + (settings.mock ? '가짜 모드 끝내기' : '토큰 지우고 나가기') + '</button></div>';
     var f = $('#f');
     f.onsubmit = function (ev) {
@@ -900,17 +1067,42 @@
       }
     };
     api().health().then(function (h) {
-      var el = $('#health'); if (el) el.textContent = '서버 상태: 정상' + (h && h.version ? ' (' + h.version + (h.letters != null ? ', 편지 ' + h.letters + '통' : '') + ')' : '');
+      var el = $('#health'); if (el) el.textContent = '서버 상태: 정상' + (h && h.version ? ' (' + h.version + (h.letters != null ? ', 편지 ' + h.letters + '통' : '') + ')' : '') +
+        (h && h.push ? ' · 서버 푸시 ' + (h.push.enabled ? '켜짐(보냄 ' + (h.push.sent || 0) + ', 실패 ' + (h.push.failed || 0) + ')' : '꺼짐') : '');
     }, function (e) { var el = $('#health'); if (el) el.textContent = '서버 상태: ' + e.message; });
     var fl = $('#flush'); if (fl) fl.onclick = function () { outbox.flush().then(function () { route(); }); };
+    $$('[data-odel]').forEach(function (b) {
+      b.onclick = function () { if (confirm('이 항목을 보내지 않고 지울까요?')) { outbox.remove(b.getAttribute('data-odel')); route(); } };
+    });
+    $$('[data-fdel]').forEach(function (b) { b.onclick = function () { outbox.dropFailed(b.getAttribute('data-fdel')); route(); }; });
+    $$('[data-fedit]').forEach(function (b) {
+      b.onclick = function () {
+        var k = b.getAttribute('data-fedit'), x = outbox.failed().filter(function (y) { return itemKey(y.item) === k; })[0];
+        if (!x) return;
+        var l = x.item.body, d = store.get(cacheKey('draft'), null);
+        if (d && d._failed !== k && (d.body_md || d.subject) && !confirm('쓰던 초안이 있습니다. 덮고 이 편지를 다시 쓸까요?')) return;
+        // 실패 항목은 다시 보내거나 대기열에 넣을 때 지운다(그 전엔 남겨 둔다). id 는 새로(409 였을 수 있으니)
+        store.set(cacheKey('draft'), { to: (l.to || []).join(', '), cc: (l.cc || []).join(', '), subject: l.subject, impact: l.impact, for_program: l.for_program, body_md: l.body_md, _id: null, _reply: null, _failed: k });
+        location.hash = '#/new';
+      };
+    });
+    var tc = $('#tcopy'); if (tc) tc.onclick = function () {
+      // 홈 화면 앱은 사파리와 저장소가 따로다 — 토큰을 옮겨 붙일 때 쓴다
+      (navigator.clipboard ? navigator.clipboard.writeText(settings.token) : Promise.reject()).then(function () { toast('토큰을 복사했습니다'); },
+        function () { prompt('토큰 (길게 눌러 복사)', settings.token); });
+    };
     var mr = $('#mreset'); if (mr) mr.onclick = function () { mock.reset(); ackedLocal = {}; store.del(cacheKey('acked')); toast('초기화했습니다'); };
     $('#cclear').onclick = function () {
       try { Object.keys(localStorage).forEach(function (k) { if (/^bm\.(mock)?cache\.(letter|letters|list|boards)/.test(k)) localStorage.removeItem(k); }); } catch (e) {}
       toast('저장본을 지웠습니다');
     };
     $('#logout').onclick = function () {
-      if (settings.mock) settings.mock = false; else settings.token = '';
-      saveSettings(); ntfy.stop(); go('#/login');
+      if (settings.mock) { settings.mock = false; saveSettings(); }
+      else {
+        if (!confirm('토큰을 지우면 다시 붙여 넣어야 합니다. 지울까요?')) return;
+        forgetToken();
+      }
+      ntfy.stop(); go('#/login');
     };
   }
 
@@ -923,9 +1115,11 @@
     });
     return { parts: path.split('/').filter(Boolean).map(decodeURIComponent), q: q };
   }
-  var depth = 0, replacing = false;
+  var routeSeq = 0, lastMode = settings.mock;
   function route() {
+    routeSeq++;
     clearInterval(timer); timer = null;
+    if (lastMode !== settings.mock) { lastMode = settings.mock; ackedLocal = store.get(cacheKey('acked'), {}); } // #9 모드별 읽음 기록
     window.scrollTo(0, 0);
     var r = parseHash(), p = r.parts;
     if (!loggedIn() && p[0] !== 'login') { current = 'login'; return vLogin(); }
@@ -950,15 +1144,14 @@
   }
   function parentHash() {
     var r = parseHash();
+    if ((r.parts[0] === 'l' || r.parts[0] === 'new') && r.q.b === '*') return '#/all';
     if ((r.parts[0] === 'l' || r.parts[0] === 'new') && r.q.b) return '#/b/' + encodeURIComponent(r.q.b);
     return '#/';
   }
-  function goBack() {
-    if (depth > 0) { depth -= 2; history.back(); }
-    else { replacing = true; location.replace(parentHash()); }
-  }
+  // 앱 안 「뒤로」는 늘 상위 화면으로(사파리 쓸어 넘기기 뒤로와 섞여도 앱 밖으로 나가지 않게)
+  function goBack() { location.replace(parentHash()); }
 
-  window.addEventListener('hashchange', function () { if (replacing) replacing = false; else depth++; route(); });
+  window.addEventListener('hashchange', function () { route(); });
   $('#back').onclick = goBack;
   $('#refresh').onclick = function () { refresh(false); };
   $('#settings-btn').onclick = function () { location.hash = '#/settings'; };
