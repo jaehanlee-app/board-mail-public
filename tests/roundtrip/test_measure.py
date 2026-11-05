@@ -30,17 +30,19 @@ class Measure(unittest.TestCase):
             cli = boardhttp.Client(srv.base, admin)
             boards = [x["address"] for x in cli.req("GET", "/v0/boards")[1]["boards"]]
             letters = [lt for lt, _ in cli.paged("/v0/letters", "0")]
-            r = measure.measure(letters, boards, late=600)
+            unread = measure.unread_map(cli, boards)
+            r = measure.measure(letters, boards, late=600, unread=unread)
             self.assertEqual(r["letters"], 3)
             self.assertEqual(r["latency"]["n"], 2)                       # b 가 두 통 확인
             self.assertLess(r["latency"]["max_s"], 30)
             self.assertEqual(sorted((u["id"], u["board"]) for u in r["unacked_recent"]),
-                             sorted([(r1["id"], "proj:c"), (r2["id"], "proj:c"), (r3["id"], "role:b")]))
+                             sorted([(r1["id"], "proj:c"), (r2["id"], "proj:c"), (r3["id"], "role:b")]
+                                    + [(r2["id"], "user")] * ("user" in boards)))   # v1: 폰 user 도 방송을 받는다
             self.assertEqual(r["missing_candidates"], [])
             self.assertEqual(r["suspected_duplicates"], [[r1["id"], r3["id"]]])
             later = dt.datetime.now(measure.KST) + dt.timedelta(hours=1)
-            r = measure.measure(letters, boards, late=600, now=later)
-            self.assertEqual(len(r["missing_candidates"]), 3)
+            r = measure.measure(letters, boards, late=600, now=later, unread=unread)
+            self.assertEqual(len(r["missing_candidates"]), 3 + ("user" in boards))
             self.assertEqual(measure.measure(letters, boards, only={"role:b"})["latency"]["n"], 2)
         finally:
             srv.close()

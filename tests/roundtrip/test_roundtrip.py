@@ -172,11 +172,9 @@ class RoundTrip(unittest.TestCase):
         (d / "closed-bcast.md").write_text(src.replace("to: role:lead", "to: all"), encoding="utf-8")
         self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
         self.srv.store.issue_token("role:late-hire")
-        st, page = self.srv.req("GET", "/v0/boards/role__late-hire/letters?state=unread&limit=500", token=self.admin)
-        self.assertIn("closed-bcast", {x["id"] for x in page["letters"]})
+        # 서버 v1 「방송 시작점」이면 늦게 생긴 게시판은 옛 방송을 아예 안 본다. 옛 서버면 보이지만 다시 돌리면 읽음이 된다.
         rc, rep, out = self.report(vault_import, [str(d), "--ack", "closed"] + self.args)
         self.assertEqual(rep["counts"]["new"], 0)
-        self.assertGreaterEqual(rep["counts"]["acked"], 1, out)
         st, page = self.srv.req("GET", "/v0/boards/role__late-hire/letters?state=unread&limit=500", token=self.admin)
         self.assertNotIn("closed-bcast", {x["id"] for x in page["letters"]})
         # 볼트에서 뒤늦게 닫은 편지도 다음 실행에 읽음으로

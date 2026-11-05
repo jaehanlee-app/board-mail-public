@@ -64,7 +64,7 @@ class Provision(unittest.TestCase):
         admin = (out / "admin_token").read_text().strip()
         st, b = self.srv.req("GET", "/v0/boards", token=admin)
         self.assertEqual(st, 200)
-        self.assertEqual({x["address"] for x in b["boards"]}, {r["address"] for r in rows})
+        self.assertEqual({x["address"] for x in b["boards"]} - {"user"}, {r["address"] for r in rows})  # 폰 user 는 늘 있다(v1)
 
         # 직원별 파일: staff/<url>/.config/board-mail/tokens/<url>, 권한 0600, 서버 주소
         for r in rows:

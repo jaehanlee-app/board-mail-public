@@ -43,6 +43,8 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual(args[args.index("--host") + 1], "203.0.113.7")
         self.assertEqual(args[args.index("--db") + 1], str(data / "board-mail.sqlite3"))
         self.assertNotIn("--ntfy-config", args)
+        self.assertEqual(args[args.index("--log-file") + 1], str(data / "logs" / "server.log"))
+        self.assertEqual(srv["StandardOutPath"], str(data / "logs" / "launchd.log"))
         self.assertEqual(bk["StartCalendarInterval"], {"Minute": 0})
         self.assertEqual(bk["ProgramArguments"][-2:], ["--keep", "24"])
         self.assertTrue((data / "board-mail.sqlite3").exists())   # DB 를 만들었다
@@ -90,3 +92,31 @@ class LoadTestSmokeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LogRotationTest(unittest.TestCase):
+    def test_access_log_rotates(self):
+        import logging
+        from server import app
+        from server.tests.helpers import LiveServer
+        tmp = tempfile.TemporaryDirectory()
+        logf = pathlib.Path(tmp.name) / "logs" / "server.log"
+        access = app.setup_logging(str(logf), max_mb=0.002, backups=2)   # 약 2KB
+        s = LiveServer()
+        s.srv.access_log = access
+        try:
+            tok = s.store.issue_token("role:a")["token"]
+            for i in range(60):
+                s.req("GET", "/v0/boards/role__a/letters?since=%d" % i, tok)
+            for h in logging.getLogger("board-mail").handlers:
+                h.flush()
+            files = sorted(p.name for p in logf.parent.iterdir())
+            self.assertEqual(files, ["server.log", "server.log.1", "server.log.2"])
+            text = logf.read_text(encoding="utf-8")
+            self.assertIn("GET /v0/boards/role__a/letters", text)
+            self.assertNotIn(tok, "".join(p.read_text() for p in logf.parent.iterdir()))
+            self.assertLess(sum(p.stat().st_size for p in logf.parent.iterdir()), 10000)
+        finally:
+            s.close()
+            app.setup_logging(None, quiet=True)
+            tmp.cleanup()

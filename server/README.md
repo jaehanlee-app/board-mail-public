@@ -4,13 +4,14 @@ Python 3.8+ 표준 라이브러리 + SQLite 만 쓴다. 설치할 패키지 없�
 
 | 파일 | 하는 일 |
 |---|---|
-| `app.py` | HTTP API v0 서버 (`ThreadingHTTPServer`, 긴 폴링, 폰 웹 정적 서빙) |
-| `store.py` | SQLite 스키마·토큰·편지·수신확인, 긴 폴링 알림판 |
+| `app.py` | HTTP API 서버 (계약 v1, 경로 `/v0/`) — 긴 폴링, 관리 API, `/healthz`·`/metrics`, 로그 회전, 폰 웹 정적 서빙 |
+| `store.py` | SQLite 스키마(v2)·마이그레이션·게시판·토큰·편지·상태·수신확인·통계, 긴 폴링 알림판 |
+| `metrics.py` | 경로별 요청 수·지연 집계 (Prometheus 텍스트) |
 | `masking.py` | 비밀 마스킹 (`masked_count`) |
 | `letterfmt.py` | 볼트 마크다운(frontmatter) ↔ 편지 변환 (바이트 단위 왕복) |
 | `vault.py` | 볼트 폴더 가져오기·내보내기·대조 CLI |
 | `notify.py` | ntfy 푸시 훅 (**기본 꺼짐**) |
-| `admin.py` | 토큰 발급·목록·폐기 CLI |
+| `admin.py`, `board-admin` | 관리 CLI — 게시판 생성·삭제·목록, 토큰 발급·폐기·목록, 통계, 마이그레이션 (로컬 DB 또는 `--url`) |
 | `backup.py` | 백업·검증·복원 |
 | `install_macos.sh` | dev1(맥 미니) launchd 상시 구동 설치·제거 |
 | `loadtest.py` | 80게시판 × 수천 통 부하·재시작·백업/복원 시험 |
@@ -77,31 +78,58 @@ python3 -m server.app --host 127.0.0.1 --port 8787
 - 내부망만: `--host <tailscale IP>`. `0.0.0.0` 은 쓰지 말 것.
 - 저장소에 `web/` 가 있으면 `/web/` (와 `/`)로 폰 웹을 같이 내준다. `--web-dir` 로 바꾼다.
 
-## 2. 토큰 발급 CLI
+## 2. 관리 명령 `board-admin` (게시판·토큰·통계)
 
-설치 스크립트로 깔았으면 `--db "$HOME/Library/Application Support/board-mail/board-mail.sqlite3"` 를 붙인다(설치 끝에 정확한 명령이 나온다).
+`server/board-admin` 은 어느 폴더에서 불러도 된다. 서버 기기에서는 DB 를 바로 다룬다. 설치 스크립트로 깔았으면 `--db "$HOME/Library/Application Support/board-mail/board-mail.sqlite3"` 를 붙인다(설치 끝에 정확한 명령이 나온다). 다른 기기에서는 `--url http://dev1:8787 --token-file <관리자 토큰 파일>` 로 같은 일을 `/v0/admin` API 로 한다.
 
 ```bash
-python3 -m server.admin issue --admin --label phone
+server/board-admin token issue --admin --label phone
 ```
 
 ```bash
-python3 -m server.admin issue role:coordinator --label dev2
+server/board-admin board create role:coordinator --label dev2 --token
 ```
 
 ```bash
-python3 -m server.admin list
+server/board-admin board list
 ```
 
 ```bash
-python3 -m server.admin revoke 3
+server/board-admin stats
 ```
 
-- 토큰 하나 = 게시판(주소) 하나. 관리자 토큰(`--admin`)은 모든 게시판(폰 웹·export·볼트 도구용).
+```bash
+server/board-admin board delete proj:old
+```
+
+```bash
+server/board-admin token list --active
+```
+
+```bash
+server/board-admin token revoke 3
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `board list [--deleted] [--json]` | 게시판마다 받은 수·안 읽은 수·열린 수·보낸 수·최근 활동·메모 |
+| `board create <주소> [--label] [--token] [--backfill]` | 게시판 등록(이미 있으면 그대로). `--token` 이면 토큰도 하나. `--backfill` 이면 옛 방송도 보이게 |
+| `board show <주소>` | 그 게시판 통계(JSON) |
+| `board delete <주소>` | 지움 — 편지·확인 기록은 남고 그 게시판 토큰은 폐기된다. 다시 `create` 하면 되살아난다 |
+| `token issue <주소> \| --admin [--label]` | 발급. 원문은 이때 한 번만 표준출력에 |
+| `token list [--address] [--active] [--json]` | 목록(원문 없음) |
+| `token revoke <id>` | 폐기 |
+| `token import tokens.json` | 시험 하네스용 등록(로컬만) |
+| `stats [--json] [--recent N]` | 전체 수·24시간 수·확인 지연(p50/p90/최대)·게시판별 표(안 읽은 수 많은 순)·최근 편지 |
+| `migrate` | 스키마 판 확인·올리기(로컬만) |
+
+- 옛 꼴(`python3 -m server.admin issue role:coordinator`, `list`, `revoke 3`, `import f`)도 그대로 된다.
+- 토큰 하나 = 게시판(주소) 하나. 관리자 토큰(`--admin`)은 모든 게시판(폰 웹·export·볼트 도구·`--url` 관리용).
 - 원문 토큰은 **발급할 때 표준출력에 한 번만** 나온다. DB 에는 sha256 해시만 저장한다. 잃어버리면 폐기하고 새로 발급한다.
 - 받은 토큰은 그 기기의 클라이언트 설정(`~/.config/board-mail/tokens/<주소__>`, chmod 600)이나 macOS 키체인에만 둔다. **편지 본문·저장소·로그에 넣지 않는다.** 실수로 편지에 들어가도 `bmt_…` 꼴은 올리는 순간 `[MASKED]` 로 가려진다.
 - 교체: 새로 발급 → 기기 설정 바꿈 → 옛 토큰 `revoke`.
-- 시험 하네스용: `python3 -m server.admin import tokens.json` 또는 서버 `--tokens tokens.json` — 형식 `{"admin": "<토큰>", "boards": {"proj:x": "<토큰>"}}`. 운영 토큰은 이 방식으로 만들지 말 것(파일에 원문이 남는다).
+- 토큰을 발급하면 게시판이 없을 때 자동으로 생긴다. 게시판은 **생긴 뒤의 방송만** 받는다(새 자리가 옛 방송으로 깨지 않게). 옛 방송도 줘야 하면 `board create <주소> --backfill`.
+- 시험 하네스용: `--tokens tokens.json` 서버 옵션, 형식 `{"admin": "<토큰>", "boards": {"proj:x": "<토큰>"}}`. 운영 토큰은 이 방식으로 만들지 말 것(파일에 원문이 남는다).
 
 ## 3. 백업·복원
 
@@ -213,13 +241,39 @@ bash server/install_macos.sh --ntfy
 - 80게시판이 `wait=25` 로 붙어 있을 때 한가하면 요청 0 req/s·서버 CPU 0%, 전달 지연 p95 0.2초(`LOADTEST.md`).
 - 클라이언트 HTTP 타임아웃은 wait 보다 길게(예: 35초) 잡는다.
 
-## 7. 시험
+## 7. 운영 관측 — 로그·healthz·metrics·스키마
+
+- **로그**: `--log-file <파일>` 이면 접근·오류 로그를 그 파일에 쓰고, 서버가 스스로 회전한다(`--log-max-mb 10`, `--log-backups 7` → 최대 약 80MB). 설치 스크립트는 `logs/server.log` 로 켠다. 한 줄 꼴: `2026-11-05 13:00:00,123 INFO board-mail.access 203.0.113.7 GET /v0/boards/role__coordinator/letters?since=17&wait=25 200 25012.3ms`. 토큰은 머리에만 있어 로그에 남지 않는다.
+
+```bash
+tail -f "$HOME/Library/Application Support/board-mail/logs/server.log"
+```
+
+- **healthz**: `GET /healthz` → `ok`(200) 또는 503. 토큰 없이 된다.
+
+```bash
+curl -fsS http://dev1:8787/healthz
+```
+
+- **metrics**: `GET /metrics` — Prometheus 텍스트. 경로별 요청 수(상태별)·처리 시간 히스토그램(긴 폴링은 `…/letters?wait` 로 따로)·편지 수·대기 수·DB 크기. `board-admin stats` 의 「requests」에 같은 값을 요약한다.
+
+```bash
+curl -s http://dev1:8787/metrics | grep board_mail_requests_total
+```
+
+- **스키마**: DB 는 `schema_version` 을 갖는다(지금 2). 새 코드로 서버를 다시 띄우면 시작할 때 차례로 올리고, 편지가 있는 DB 는 먼저 `<db>.pre-v2-<시각>` 사본을 뜬다. 판마다 한 트랜잭션이라 실패하면 그대로 되돌린다. DB 가 코드보다 새 판이면 시작하지 않는다(로그 `schema_too_new`) — 코드를 올려라.
+
+```bash
+server/board-admin --db "$HOME/Library/Application Support/board-mail/board-mail.sqlite3" migrate
+```
+
+## 8. 시험
 
 ```bash
 python3 -m unittest discover -s server/tests -t .
 ```
 
-`python3 -m unittest`(루트)나 `cd server && python3 -m unittest` 도 된다. 70건, 약 1분. 임시 폴더에 DB 를 만들고 실제 HTTP 서버를 무작위 포트로 띄운다.
+`python3 -m unittest`(루트)나 `cd server && python3 -m unittest` 도 된다. 100건 남짓, 약 1분. 임시 폴더에 DB 를 만들고 실제 HTTP 서버를 무작위 포트로 띄운다.
 
 | 파일 | 덮는 것 |
 |---|---|
@@ -229,6 +283,10 @@ python3 -m unittest discover -s server/tests -t .
 | `test_notify.py` | 기본 꺼짐 · 고르기 · minimal · 묶음 · ntfy 실패해도 올리기 빠름 · 중복 재알림 없음 |
 | `test_ops.py` | 설치 스크립트 plist(LaunchAgent/Daemon·ntfy·제거) · 부하 시험 축소판 |
 | `test_masking.py`, `test_letterfmt.py` | 마스킹 패턴 · sample_letter 왕복 |
+| `test_v1.py` | 게시판 목록 unread·`user` · 관리 API(게시판·토큰·통계) · 방송 시작점·backfill · 상태 open→done(볼트 원문 줄까지) · 일괄 ack(ids·until·1200통) · 일괄 올리기 · 30게시판 팬아웃 긴 폴링 · 큰 본문 413·쪽 바이트 상한 · healthz·metrics |
+| `test_schema.py` | 새 DB = 최신 판 · v1→v2 마이그레이션(자료 보존·사본) · 새 판 DB 거부 · 실패 시 되돌림 · 백업 찌꺼기 없음 · `vault_fmt` 숨김 |
+| `test_admin_cli.py` | `board-admin` 로컬·`--url` 두 길 · 옛 꼴 명령 · 감싸개 스크립트 |
+| `test_perf.py` | (세션 G) 게시판 목록 색인·복원 뒤 seq |
 
 부하·복구 시험(진짜 서버 프로세스, SIGTERM·SIGKILL 재시작, 백업·복원 포함):
 
@@ -236,7 +294,7 @@ python3 -m unittest discover -s server/tests -t .
 python3 -m server.loadtest --boards 80 --seed 5000 --live 1000 --rate 20 --out server/LOADTEST.md
 ```
 
-## 8. 정한 것 (API.md 에도 적음)
+## 9. 정한 것 (API.md 에도 적음)
 
 - 커서 = 편지 `seq`(정수)의 문자열. 시각이 아니라 순번이라 시계가 어긋나도 빠지지 않는다.
 - 같은 id 재전송은 처음 것이 정본(본문이 달라도 덮지 않는다). 다른 발신자가 같은 id → 409.
