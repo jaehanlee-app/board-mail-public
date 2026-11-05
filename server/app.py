@@ -709,6 +709,15 @@ class BoardServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 256           # 80세션이 한꺼번에 다시 붙어도 받는다
 
+    def server_bind(self):
+        # HTTPServer.server_bind 는 socket.getfqdn() 으로 역DNS 를 묻는다 — macOS 에서 DNS 가 늦으면
+        # 30초 넘게 멈춰 기동이 안 됐다(CI macOS 실측, faulthandler 스택). 이름은 안 쓰므로 묻지 않는다(통합 F).
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
     def __init__(self, addr, store, web_dir=None, quiet=False, push=None, access_log=None):
         super().__init__(addr, Handler)
         self.store = store
