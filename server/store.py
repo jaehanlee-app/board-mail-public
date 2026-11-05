@@ -862,12 +862,29 @@ class Store:
         }
 
     # --- 수신 확인 -----------------------------------------------------------
-    def ack(self, lid, board):
-        """(acked_at, 새로 기록했는가). 이미 확인했으면 처음 시각을 그대로 준다."""
-        r = self.conn.execute("SELECT seq FROM letters WHERE id = ?", (lid,)).fetchone()
+    def letter_brief(self, lid):
+        """수신 판정(why_mine)에 드는 것만: seq·from·to·cc·created_at. 없으면 None.
+
+        부하 시험 soak: ack 가 편지 전체(get_letter — 본문·acks·meta)를 읽기 관문 안에서 만들어
+        무거운 목록 읽기 뒤에 줄을 섰다(ack p50 134ms). 한두 줄짜리 질의라 관문 밖에서 읽는다."""
+        r = self.conn.execute("SELECT seq, from_addr, created_at FROM letters WHERE id = ?",
+                              (lid,)).fetchone()
         if r is None:
-            raise StoreError(404, "not_found", "편지가 없다")
-        seq = r["seq"]
+            return None
+        d = {"seq": r["seq"], "from": r["from_addr"], "created_at": r["created_at"],
+             "to": [], "cc": []}
+        for a in self.conn.execute("SELECT address, kind FROM recipients WHERE letter_seq = ?"
+                                   " ORDER BY kind, pos", (r["seq"],)):
+            d[a["kind"]].append(a["address"])
+        return d
+
+    def ack(self, lid, board, seq=None):
+        """(acked_at, 새로 기록했는가). 이미 확인했으면 처음 시각을 그대로 준다."""
+        if seq is None:
+            r = self.conn.execute("SELECT seq FROM letters WHERE id = ?", (lid,)).fetchone()
+            if r is None:
+                raise StoreError(404, "not_found", "편지가 없다")
+            seq = r["seq"]
         dt = now()
         with self._tx() as c:
             cur = c.execute("INSERT OR IGNORE INTO acks(letter_seq, address, acked_at, acked_ms)"
