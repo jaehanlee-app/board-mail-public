@@ -48,6 +48,37 @@ class BackupTest(unittest.TestCase):
         self.assertGreater(post(st2, 5)["seq"], 3)
         st2.close()
 
+    def test_restore_keeps_cursor_moving_forward(self):
+        """복원 뒤 새 편지 seq 는 복원 **전** DB 가 내준 가장 큰 seq 뒤로 — 앞서 간 커서가 놓치지 않게."""
+        st = Store(self.db)
+        for i in range(3):
+            post(st, i)
+        dst, _ = backup.backup(self.db, self.d / "bk")
+        for i in range(10, 15):
+            post(st, i)                                           # seq 4..8 — 감시가 커서 8 까지 감
+        st.close()
+        backup.restore(dst, self.db)
+        st2 = Store(self.db)
+        new = post(st2, 50)
+        self.assertGreater(new["seq"], 8)
+        self.assertEqual([l["id"] for l in st2.board_letters("role:b", since=8)], [new["id"]])
+        st2.close()
+
+    def test_restore_seq_floor_option(self):
+        st = Store(self.db)
+        post(st, 1)
+        dst, _ = backup.backup(self.db, self.d / "bk")
+        st.close()
+        pathlib.Path(self.db).unlink()                            # 옛 DB 를 잃었다
+        for suffix in ("-wal", "-shm"):
+            p = pathlib.Path(str(self.db) + suffix)
+            if p.exists():
+                p.unlink()
+        backup.restore(dst, self.db, seq_floor=1000)
+        st2 = Store(self.db)
+        self.assertEqual(post(st2, 2)["seq"], 1001)
+        st2.close()
+
     def test_restore_into_running_server(self):
         """서버 재시작 + 복원 시나리오: 멈춤 → 복원 → 다시 띄움 → 회수."""
         s = LiveServer(str(self.db))
