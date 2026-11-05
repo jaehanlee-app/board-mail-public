@@ -88,7 +88,25 @@ def save_json(path, data):
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 동시에 써도 임시 파일이 안 겹친다
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    replace_retry(tmp, path)
+
+
+def replace_retry(src, dst, tries=20):
+    """Windows 는 다른 프로세스가 dst 를 잠깐 열고 있으면 os.replace 가 PermissionError — 잠깐 쉬고 다시."""
+    import time
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05)
+
+
+def vault_name(lid):
+    """볼트 사본 파일 이름 — 서버 export 의 filename 과 같다(`:` → `__`, Windows)."""
+    return str(lid).replace(":", "__") + ".md"
 
 
 def utf8_stdio():
@@ -138,7 +156,7 @@ class Client:
             headers["Content-Type"] = "application/json; charset=utf-8"
         if self.token:
             if not self.token.isascii():
-                # HTTP 헤더에 못 싣는다(잘못 붙여 넣은 토큰) — 죽지 말고 401 과 같이 다룬다(폴백 아님)
+                # HTTP 헤더에 못 싣는다(잘못 붙여 넣은 토큰) — 죽지 말고 401 과 같이 다룬다(폴백 아님, 통합 F)
                 raise ApiError(401, '{"error": "unauthorized", "message": "토큰에 ASCII 아닌 문자가 있다"}')
             headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -227,43 +245,10 @@ def bell_dir(addr):
     return os.path.join(config_dir(), "bell", url_addr(addr))
 
 
-BELL_STALE = 24 * 3600     # 감시가 이만큼 안 돈 초인종 폴더는 누르지 않는다(떠난 주소에 .ring 이 쌓이지 않게)
-_alive_at = {}
-
-
-def touch_alive(addr, every=0):
-    """감시가 살아 있다는 표시 `bell/<주소>/.alive` 의 시각을 갱신한다(every 초에 한 번만)."""
-    import time
-    now = time.time()
-    if every and now - _alive_at.get(addr, 0) < every:
-        return
-    _alive_at[addr] = now
-    p = os.path.join(bell_dir(addr), ".alive")
-    try:
-        with open(p, "a", encoding="utf-8"):
-            pass
-        os.utime(p, None)
-    except OSError:
-        pass
-
-
-def bell_alive(addr):
-    """그 주소 감시가 이 기기에서 최근(24시간) 돈 적이 있나. `.alive` 가 없는 옛 폴더는 폴더 시각으로 본다."""
-    import time
-    d = bell_dir(addr)
-    for p in (os.path.join(d, ".alive"), d):
-        try:
-            return time.time() - os.path.getmtime(p) < BELL_STALE
-        except OSError:
-            continue
-    return False
-
-
 def bell_boards():
     root = os.path.join(config_dir(), "bell")
     try:
-        return [n.replace("__", ":", 1) for n in os.listdir(root)
-                if os.path.isdir(os.path.join(root, n)) and bell_alive(n.replace("__", ":", 1))]
+        return [n.replace("__", ":", 1) for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
     except OSError:
         return []
 
@@ -271,49 +256,69 @@ def bell_boards():
 def ring(addr, name, key=None):
     """addr 의 이 기기 초인종을 누른다. 감시 폴더가 없으면 False."""
     d = bell_dir(addr)
-    if not os.path.isdir(d) or not bell_alive(addr):
+    if not os.path.isdir(d):
         return False
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", key or name)
     tmp = os.path.join(d, "." + key + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(BELL_TEXT.format(name=name) + "\n")
-    os.replace(tmp, os.path.join(d, key + ".ring"))
+    replace_retry(tmp, os.path.join(d, key + ".ring"))
     return True
 
 
-def take_bells(addr):
-    """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
-    return [n for n, _ in take_bells_keyed(addr)]
+BELL_MAX_AGE = 24 * 3600     # 이보다 오래된 초인종은 버린다(감시가 사라진 주소에 쌓인 것)
 
 
-def take_bells_keyed(addr):
-    """→ [(파일명, 열쇠)]. 열쇠는 초인종을 누른 쪽이 준 key(보통 편지 id). 서버 불통 때는 파일명이
-    볼트 파일 이름이라 편지 id 와 다르다 — 감시가 열쇠도 「알린 것」으로 적어야 나중에 같은 id 가
-    게시판으로 와도 다시 안 깬다(통합 F 검토)."""
+def peek_bells(addr, max_age=BELL_MAX_AGE):
+    """초인종을 **지우지 않고** 읽는다 → [(경로, 파일명)]. 깨움을 저장한 뒤 drop_bells 로 지운다
+    (읽자마자 지우면 그 사이 죽을 때 초인종을 잃는다). 너무 오래된 것은 여기서 지운다."""
+    import time
     d = bell_dir(addr)
     out = []
     try:
         names = sorted(n for n in os.listdir(d) if n.endswith(".ring"))
     except OSError:
         return out
+    now = time.time()
     for n in names:
         p = os.path.join(d, n)
-        text = _read(p)
+        try:
+            old = now - os.path.getmtime(p) > max_age
+        except OSError:
+            continue
+        if old:
+            drop_bells([p])
+            continue
+        found = BELL_LINE.findall(_read(p))
+        for name in (found or [n[:-5]]):
+            out.append((p, name))
+    return out
+
+
+def drop_bells(paths):
+    for p in set(paths):
         try:
             os.remove(p)
         except OSError:
-            continue                         # 다른 감시가 먼저 가져갔다
-        found = BELL_LINE.findall(text)
-        out.extend((f, n[:-5]) for f in (found or [n[:-5]]))
-    return out
+            pass
+
+
+def take_bells(addr):
+    """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
+    got = peek_bells(addr)
+    drop_bells(p for p, _ in got)
+    return [n for _, n in got]
 
 
 # ── 지연 계측 ─────────────────────────────────────────────────────────────────
 def parse_time(s):
     if not s:
         return None
+    s = str(s).strip().replace("Z", "+00:00")
+    # Python 3.8~3.10 fromisoformat 은 소수 초가 3·6자리만 된다 → 6자리로 맞춘다
+    s = re.sub(r"(T\d{2}:\d{2}:\d{2})\.(\d+)", lambda m: m.group(1) + "." + (m.group(2) + "000000")[:6], s)
     try:
-        t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        t = datetime.datetime.fromisoformat(s)
     except ValueError:
         return None
     return t if t.tzinfo else t.replace(tzinfo=KST)

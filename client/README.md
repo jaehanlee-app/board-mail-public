@@ -1,7 +1,7 @@
 # client/ — WP2 감시·재장전·편지함 (세션 B)
 
-API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리만. macOS·Windows 공용.
-실제 서버(`wp1-server`)로 시험 완료 — 아래 「시험」, 통합 계약 시험 `tests/contract/`.
+API 계약 `API.md` v0(+ 세션 A 상세) 기준. Python 3.8+ 표준 라이브러리만 — **설치할 것 없음**. macOS·Linux·Windows(WSL) 공용.
+실제 서버(`wp1-server`, PR #3)로 시험 완료 — 아래 「시험」. **Claude Code 세션용 사용법은 [`CLAUDE_CODE.md`](CLAUDE_CODE.md).**
 
 | 파일 | 하는 일 | 현행 대응 |
 |---|---|---|
@@ -9,6 +9,9 @@ API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리
 | `board_inbox.py <주소>` | 열린 편지 목록(**inbox.py 와 같은 꼴**)·본문·수신 확인(ack) | `inbox.py` |
 | `board_send.py <편지.md>` | frontmatter 마크다운 → `POST /v0/letters` (+ 같은 기기 초인종) | 볼트에 파일 쓰기 + 초인종 |
 | `board_common.py` | 설정·토큰·HTTP·frontmatter·초인종·지연 공통 | — |
+| `board_watch_loop.sh <주소>` | 깨움마다 자동 재장전(Monitor·터미널·알림 훅용) | — |
+| `board_bell.py <주소> <파일>` | 같은 기기 초인종 `확인하라 — <파일명>` 누르기 | 같은 기기 초인종 |
+| `latency_report.py` | 지연 기록(latency.jsonl) 요약표 | — |
 | `load_probe.py` | 감시 N개 폴링 부하 실측(시험 서버 전용) | — |
 
 ## 설정
@@ -43,14 +46,17 @@ API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리
 4. 출력에 적힌 재장전 명령을 다시 백그라운드로 건다.
 
 ### 폴링
-- 기본 **긴 폴링** `wait=25`(서버 최대 30): 서버가 새 편지가 생길 때까지 붙잡고 있다가 바로 답한다. 실측 지연 중앙값 수 ms.
-- `--wait 0 --interval 5`면 짧은 폴링. 서버가 wait 를 무시하고 바로 빈 답을 주면 자동으로 interval 만큼 쉰다.
+- 기본 **긴 폴링** `wait=25`(서버 최대 30): 서버가 새 편지가 생길 때까지 붙잡고 있다가 바로 답한다. 실측 지연 중앙값 수십 ms.
+- **서버가 긴 폴링을 못 하면 짧은 폴링으로 자동 폴백**: wait 를 무시하고 바로 빈 답을 주면 `--interval`(5초)만큼 쉬고, wait 를 400 으로 거절하면 그 감시 동안 짧은 폴링으로 바꾼다(재장전 안내에는 안 남긴다 — 서버가 고쳐지면 다시 긴 폴링).
+- `--wait 0 --interval 5`면 처음부터 짧은 폴링.
 - 부하 실측은 아래 「80명 부하」.
 
 ### 중복 깨움 방지
 - 깨우기 **전에** 알린 편지 id와 `next_cursor`를 상태 파일에 원자적으로 저장한다. 재장전해도 같은 편지로 다시 깨지 않는다(ack 전이라도).
-- 커서를 잃어도 알린 id 목록(최근 1000개)으로 한 번 더 막는다.
-- **같은 주소 감시는 하나만**: OS 파일 잠금(`<상태>.lock`). 둘째는 `이미 돌고 있다 — 재장전하지 마라`를 찍고 코드 3으로 끝난다. 프로세스가 죽으면 OS가 잠금을 푼다.
+- 커서를 잃어도 알린 id 목록(최근 1000개)으로 한 번 더 막는다. 상태 파일을 통째로 잃으면 **안 읽은 편지로만** 한 번 깬다(ack 한 것은 안 깸). 상태 파일이 깨졌으면 처음 실행처럼 동작한다.
+- **서버 복원 감지**: 시작할 때와 불통에서 돌아올 때 `/health` 의 cursor 가 내 커서보다 작으면(백업 복원) 커서를 버리고 처음부터 본다 — 안 그러면 새 편지를 영영 못 본다. 중복은 id 목록이 막는다.
+- **깨움 유실 방지**: 저장할 때 `pending`에 적고 → 출력 → 비운다. 출력 도중 죽으면 다음 감시가 `(지난 깨움 다시)`로 그 편지를 다시 알린다.
+- **같은 주소 감시는 하나만**: OS 파일 잠금(`state/<주소__>.json.lock`, `--state` 를 달리해도 주소 기준). 둘째는 `이미 돌고 있다 — 재장전하지 마라`를 찍고 코드 3으로 끝난다. 프로세스가 죽으면 OS가 잠금을 푼다.
 - 내가 보낸 편지는 나를 to·cc 로 넣었을 때만 깬다(inbox.py 규칙). 방송은 서버가 이미 뺀다.
 - 첫 실행(상태 파일 없음)은 서버에 남은 안 읽은 편지로 바로 깬다 — 세션이 꺼진 동안 온 편지 회수. 지금 것을 무시하려면 `--baseline`.
 - 깨움 요약은 20통까지 찍고 `… 외 N통`(1000통이 밀려 있어도 출력 폭주 없음).
@@ -59,6 +65,8 @@ API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리
 - 감시가 뜨면 `bell/<주소__>/` 폴더가 생긴다 = 「이 기기에서 이 주소를 감시 중」.
 - `board_send.py`는 받는 주소(방송이면 이 기기 감시 전원, 보낸 이 제외)의 bell 폴더에 `확인하라 — <이름>`을 넣는다.
   - 서버에 올렸으면 이름은 `<id>.md`, 서버 불통이면 **보낸 볼트 파일 이름**(현행 초인종과 같다).
+- 볼트에 손으로 쓴 편지는 `board_bell.py <주소> <파일명>`으로 누른다(`all`이면 이 기기 감시 전원).
+- 초인종 파일은 읽기만 하고 **깨움을 저장한 뒤** 지운다(그 사이 죽어도 안 잃음). 이미 알린 편지의 초인종은 깨우지 않고 지우고, 하루 넘은 것은 버린다.
 - 감시는 초인종을 0.1초마다 본다. 울리면 서버를 기다려(`--bell-grace` 2초) 같은 편지가 오면 **한 통으로** 깨우고, 서버에 없거나 불통이면 초인종 문구로 깨운다(`(초인종 — 서버 불통)`).
 - 깨움 출력에는 편지마다 `확인하라 — <id>.md` 줄이 있다 — 현행 초인종을 아는 세션이 그대로 알아듣는다. `<id>.md`는 서버 export 의 볼트 사본 이름과 같다.
 - 감시가 꺼져 있을 때 눌린 초인종은 다음 감시가 뜰 때 바로 깨운다.
@@ -69,7 +77,15 @@ API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리
   {"id": "…", "addr": "role:lead", "from": "role:coordinator", "source": "게시판", "created_at": "…", "woke_at": "…", "latency_ms": 3, "mode": "wait=25"}
   ```
 - 기기 간에는 두 기기 시계 차이가 섞인다. 서버 시계만으로 재는 공식 지연은 ack 응답(`acked_at − created_at`).
-- `--latency-log <경로>`로 위치 변경, `-`면 끔.
+- `--latency-log <경로>`로 위치 변경, `-`면 끔. 초인종·볼트 폴백 깨움도 한 줄 남는다(`latency_ms: null`).
+- 요약: `python3 client/latency_report.py [파일 …] [--by source|addr|mode|day|hour|from] [--since 2026-11-05] [--limit-ms 5000] [--json]`
+  ```
+  | source | 통 | 중앙값 ms | p90 | p95 | 최대 | 최소 |
+  |---|---:|---:|---:|---:|---:|---:|
+  | 게시판 | 5 | 30 | 1,000 | 1,000 | 1,000 | 10 |
+  | 초인종 | 1 | — | — | — | — | — |
+  ```
+  `--limit-ms`를 넘은 편지가 있으면 종료 코드 1(합격 판정용). 여러 기기 파일을 모아 줄 수 있다.
 
 ### 폴백 (서버 불통)
 - 연속 `--fail-limit`(기본 3)번 못 닿으면 현행 `inbox_watch.py` 방식: `inbox.py <주소> --direct` 결과를 기준으로 잡고, 없던 볼트 편지가 생기면 `(볼트 폴백 — 서버 불통)`으로 깨운다.
@@ -99,8 +115,8 @@ API 계약 `API.md` v1 기준(경로 `/v0/`). Python 3.8+ 표준 라이브러리
 python3 client/board_send.py 261105_meta-to-infra_x.md          # 올림
 python3 client/board_send.py 편지.md --dry-run                   # 보낼 JSON만
 ```
-- frontmatter의 `from·to·cc·impact·for_program·subject`(없으면 본문 첫 `# 제목`), 나머지 키는 `meta`로 보낸다 → 서버 export 가 **볼트 원문 + `id:` 한 줄**과 바이트까지 같다(실서버 시험). `--no-meta`로 끔.
-- `id:`가 없으면 `YYMMDD-HHMMSS_<from>_<6자리>`(Asia/Seoul, from 은 `role__coordinator` 꼴 — id 에 `:` 금지)를 만들어 **보내기 전에** 파일 frontmatter 끝에 적는다 → 재전송 멱등, WP4 볼트 사본과 같은 id. `--no-write-id`로 끔.
+- frontmatter의 `from·to·cc·impact·for_program·subject`(없으면 본문 첫 `# 제목`), 나머지 키는 `meta`로, 원문 모양(frontmatter 원문·빈 줄·끝 줄바꿈·CRLF)은 `meta._fm`으로 보낸다 → 서버 export 가 **볼트 원문 + `id:` 한 줄**과 바이트까지 같다 — 키 순서·주석·`cc: []`·CRLF 가 어떻든(실서버 시험). `--no-meta`로 끔.
+- `id:`가 없으면 `YYMMDD-HHMMSS_<from>_<6자리>`(Asia/Seoul, from 은 `role__coordinator` 꼴)를 만들어 **보내기 전에** 파일 frontmatter 끝에 적는다 → 재전송 멱등, WP4 볼트 사본과 같은 id. `--no-write-id`로 끔.
 - 같은 id 재전송은 `200 duplicate` → 「중복 무시」 성공. **409는 다른 from 이 같은 id 를 쓴 충돌 → 오류.**
 - 서버 불통이면 코드 1 + 같은 id 안내 + 같은 기기 초인종. 볼트 편지로 보내고, 복구 뒤 다시 올려도 id가 같아 중복되지 않는다.
 
@@ -110,37 +126,75 @@ python3 client/board_send.py 편지.md --dry-run                   # 보낼 JSON
 | board_watch | 새 편지(깨움)·`--once` 끝 | — | 토큰 없음·인증 거절 | 같은 주소 감시가 이미 있음 |
 | board_inbox | 묵은 high 없음 | `--days` 넘은 high 있음 | 설정·거절 | 서버 불통 |
 | board_send | 올림·중복 | 서버 불통 | 편지·설정 오류·409 | — |
+| board_bell | 누름 | 그 주소 감시 없음 | 사용법 | — |
+| latency_report | 정상 | `--limit-ms` 넘음 | 기록 없음 | — |
+| board_watch_loop.sh | `BOARD_LOOP_MAX` 채움 | — | board_watch 가 2 | board_watch 가 3 |
 
 ## 시험
 
 ```bash
-python3 -m unittest discover -s client/tests -v
+python3 -m unittest discover -s client/tests -t . -v
 ```
-- `test_client.py`·`test_edges.py`: 가짜 서버(`tests/fake_server.py`, 실제 서버 응답 모양). 깨움·재장전 중복 없음·첫 실행 회수·baseline·인증 거절·일시 500·볼트 폴백·서버 복구 복귀·**서버 재시작·토큰 폐기·느린 응답·1000통·동시 감시 2개·잠금·초인종·지연 기록·inbox.py 바이트 대조**.
-- `test_real_server.py`: 실제 서버(`server/app.py`)를 띄워 돌린다. 서버 코드가 없으면 건너뛴다.
-  ```bash
-  git worktree add ../wp1 origin/wp1-server
-  BOARD_WP1_DIR=../wp1 python3 -m unittest discover -s client/tests -v
-  ```
-  볼트 편지 왕복 바이트 일치·긴 폴링 깨움(<1s)·SIGKILL 재시작 복구·1000통 쪽 넘김·403/409·내 방송 제외·동시 감시.
+```bash
+git worktree add ../wp1 origin/wp1-server
+BOARD_WP1_DIR=../wp1 python3 -m unittest discover -s client/tests -t . -v
+```
 
-## 서버와의 계약 (API.md v1 — `tests/contract/` 가 실제 서버로 확인)
-- 목록 응답 `{"letters": [...], "next_cursor": "...", "has_more": bool}` — `has_more:false` 면 쪽 넘김을 멈춘다(`items`·맨 배열도 받아 준다).
-- `since=<cursor>`는 그 커서 **이후** 편지, 빈 쪽이면 `next_cursor` = `since`.
-- 같은 id 재전송은 200 + `duplicate:true` (409 = 같은 id·다른 from → **충돌 오류**, 코드 2).
-- id 의 `<from>` 은 `:`→`__` (`261105-121500_role__coordinator_123456`). 옛 `:` id 는 **그대로** 보낸다(바꿔 올리면 두 통이 된다 — 서버가 `:` id 를 받는다).
-- 401(토큰 틀림)·403(남의 게시판) = 코드 2, 폴백 안 함. 5xx·접속 실패 = 불통(폴백).
-- **장기 폴링**: `board_watch` 는 `wait=25`(`--wait`, 0=끔)로 묻는다. 서버가 붙들고 있다가 새 편지가 오면 바로 답하므로 깨움 지연이 거의 0 이다. 서버가 `wait` 를 무시하면 `--interval` 간격 폴링으로 돌아간다. `--baseline` 의 첫 폴링은 장기 폴링하지 않는다.
-- 기본 서버 `http://127.0.0.1:8787`.
+| 파일 | 수 | 무엇 |
+|---|---:|---|
+| `test_client.py` | 28 | 공통·보내기·편지함·감시 기본, 폴백, 실제 프로세스 종료 |
+| `test_edges.py` | 23 | 서버 재시작·토큰 폐기·느린 응답·**1000통**·**동시 감시 2개**·잠금·초인종·지연 기록·**inbox.py 바이트 대조** |
+| `test_review.py` | 20 | 검토 라운드 1·2 결함 회귀(아래 표) |
+| `test_tools.py` | 16 | latency_report·loop 래퍼·board_bell·플랫폼(3.8 문법·표준 라이브러리만·비 UTF-8 콘솔) |
+| `live/test_live.py` | 14 | **실제 서버**: 볼트 왕복 바이트 일치(이상한 모양 포함)·긴 폴링 깨움 <1s·health.waiting·SIGKILL 재시작·**DB 복원 커서 역행**·1000통·403/409·내 방송 제외·동시 감시·초인종 단일 깨움·실서버 위 inbox.py 대조 |
+| **합계** | **101** | Python 3.8.20 · 3.11 · 3.13 에서 전부 통과(Linux, 실서버 포함) |
+
+가짜 서버(`tests/fake_server.py`)는 실제 서버 응답 모양(has_more·limit·wait·why·403·409·KST)을 따르고, 시험용 손잡이(쪽 크기·지연·500·wait 거절·토큰 폐기)가 있다.
+
+### 자체 검토 라운드 (재시작·중복 깨움·커서 유실)
+
+| # | 결함 | 고침 | 시험 |
+|---|---|---|---|
+| R1-1 | 서버를 백업에서 복원하면 서버 seq < 내 커서 → `since` 로 새 편지를 영영 못 봄 | 시작·불통 복구 때 `/health` cursor 대조, 뒤면 커서 버림 | `test_cursor_*`, live `test_backup_restore_cursor_regression` |
+| R1-2 | 상태 저장 뒤 출력 전에 죽으면 「알린 셈」인데 세션은 못 깸 → 유실 | `pending` → 출력 → 비움, 다음 감시가 다시 알림 | `test_pending_*` |
+| R1-3 | 초인종을 읽자마자 지움 → 그 사이 죽으면 유실 | peek 후 깨움 저장 뒤 삭제 | `test_bell_file_kept_until_wake_saved` |
+| R1-4 | 감시 없는 주소에 쌓인 낡은 초인종이 한참 뒤 헛깨움 | 하루 넘은 초인종 버림, 알린 편지 초인종은 깨우지 않고 삭제 | `test_stale_bell_dropped` 외 |
+| R1-6 | id 의 `:` ↔ 파일명 `__` 불일치로 같은 편지를 두 통으로 셈 | `key()`로 맞춤, 깨움 줄 이름은 서버 filename 규칙 | `test_colon_id_bell_and_board_wake_once` |
+| R1-7 | `--state` 를 달리하면 같은 주소 감시 둘 → 이중 깨움 | 잠금을 주소 기준으로 | `test_lock_is_per_address_not_per_state_file` |
+| R1-8 | wait 를 400 으로 거절하는 서버면 400 무한 반복 | 짧은 폴링으로 내려감 | `test_server_rejecting_wait_*` |
+| R1-9 | iCloud 경로(`Mobile Documents`) 빈칸 → 재장전 명령이 깨짐 | 경로 따옴표 | `test_rearm_hint_quotes_paths_with_spaces` |
+| R2-* | 깨움→재장전 반복·상태 파일 삭제/깨짐·쪽 넘김 중 도착·나에게 쓴 편지·저장→출력 순서·실패 후 재전송·초인종 지연 기록 | (결함 없음 확인 또는 소소한 보정) | `Round2Test` 8개 |
+| P-1 | Python 3.8~3.10 `fromisoformat` 이 소수 초 1·2자리를 못 읽어 지연이 틀림 | 6자리로 맞춤 | `test_latency_ms_parsing` (3.8 실행에서 발견) |
+| P-2 | Windows: 잠긴 lock 파일 읽기 실패, `os.replace` PermissionError, live 시험의 `signal.SIGKILL` | 예외 처리·재시도·`Popen.kill()` | 정적 점검 |
+
+## 플랫폼 — 설치 없이 도는가
+
+| 항목 | macOS (dev1·dev2·dev3) | Linux | Windows (기본) | WSL |
+|---|---|---|---|---|
+| 파이썬 | `/usr/bin/python3` 3.9(Xcode CLT) — 3.8+ 이면 됨 | 배포판 python3 | **python.org 3.8+ 필요**(`python`/`py`). Store 별칭 `python3` 은 설치 화면만 띄움 | 배포판 python3 |
+| 추가 설치 | 없음 | 없음 | 없음(파이썬 외) | 없음 |
+| 실행 확인 | 정적 점검(같은 코드 경로 = Linux POSIX) | **실행: 3.8·3.11·3.13 시험 101개 통과** | 정적 점검 | Linux 와 같은 경로(실행 확인 = Linux) |
+| 잠금 | `fcntl.flock` | `fcntl.flock` | `msvcrt.locking` | `fcntl.flock`(Linux 파일시스템). `/mnt/c` 위는 **미확인** |
+| 원자적 저장 | `os.replace` | `os.replace` | `os.replace` + PermissionError 재시도 | 같음 |
+| 출력 인코딩 | UTF-8 | UTF-8(C 로캘이면 UTF-8 로 바꿈 — 시험함) | 콘솔·파이프가 cp949 여도 UTF-8 로 바꿈 | UTF-8 |
+| 설정 폴더 | `~/.config/board-mail` | 같음(`$XDG_CONFIG_HOME` 존중) | `%USERPROFILE%\.config\board-mail` | **WSL 홈**(Windows 쪽과 따로) |
+| 재장전 안내 | `python3 '경로'` (shlex 따옴표) | 같음 | `python "경로"` | 같음(Linux) |
+| `board_watch_loop.sh` | `sh` | `sh` | Git Bash 에서. 기본 셸이면 board_watch.py 직접 | `sh` |
+| 볼트 폴백(inbox.py) | iCloud 볼트 경로에 빈칸 → `--inbox-py '…'` | 해당 시 | 볼트 경로 | `/mnt/c/...` 볼트면 iCloud 동기화는 Windows 쪽 |
+| 서버 연결 | Tailscale | Tailscale | Tailscale | WSL2 NAT 뒤 — Windows 의 Tailscale 경유는 **미확인**, 안 되면 WSL 안에 Tailscale |
+
+정리: 코드는 표준 라이브러리만 쓰고 OS 별 차이는 잠금(`fcntl`/`msvcrt`)·경로 따옴표·출력 인코딩 세 곳뿐이다. **Linux 는 실행으로, macOS·Windows 는 코드 점검으로 확인**했다 — WP6 설치 때 각 기기에서 `python3 -m unittest discover -s client/tests -t .` 한 번이면 확인된다(서버 없이 87개, 실서버 14개는 `BOARD_WP1_DIR`).
+Windows 와 WSL 을 섞어 쓰면(감시는 WSL, 보내기는 Windows) 설정 폴더가 갈려 초인종이 안 닿는다 — 같은 쪽에서 쓰거나 `BOARD_MAIL_HOME` 을 한 곳으로.
 
 ## 80명 부하 (실측, `load_probe.py`, 4코어 Linux · 실서버 · 80개 감시 · 60초 · 편지 0.5통/초)
 
-| 방식 | 요청/초 | 서버 CPU | 지연 중앙값 | 지연 최대 |
-|---|---|---|---|---|
-| 짧은 폴링 5초 | 16.0 | 3.6% | 2,556ms | 5,003ms |
-| 긴 폴링 wait=25 | 2.97 | 4.3% | 18ms | 31ms |
+| 방식 | 요청/초 | 서버 CPU | 지연 중앙값 | p95 | 최대 |
+|---|---|---|---|---|---|
+| 짧은 폴링 5초 | 16.0 | 3.4% | 2,546ms | 4,893ms | 5,004ms |
+| **긴 폴링 wait=25 (기본)** | **2.97** | **1.3%** | **8ms** | **13ms** | **22ms** |
+| (참고) 긴 폴링, 서버 개선 전 `795823d` | 2.97 | 4.3% | 18ms | 25ms | 31ms |
 
-계산: 짧은 폴링은 80 ÷ 5초 = **16회/초 = 하루 138만 회**, 편지가 없어도 같다. 긴 폴링은 편지가 없으면 80 ÷ 25초 = **3.2회/초**(+ 편지 한 통마다 받은 게시판만 한 번 더 — 실측 2.97회/초, 오류 0). 긴 폴링의 CPU 가 조금 높은 까닭은 서버의 대기 루프가 감시마다 1초에 한 번 `max_seq()`를 DB 에 묻기 때문(80개 = 초당 80번) — 세션 A에 개선 제안. 서버는 긴 폴링 하나당 스레드 하나를 붙잡는다(80개 = 스레드 80개, `ThreadingHTTPServer`로 충분).
+계산: 짧은 폴링은 80 ÷ 5초 = **16회/초 = 하루 138만 회**, 편지가 없어도 같다. 긴 폴링은 편지가 없으면 80 ÷ 25초 = **3.2회/초**(+ 편지 한 통마다 받은 게시판만 한 번 더). 세션 A가 대기 중 DB 를 읽지 않게 고친 뒤(`c108894`) 긴 폴링이 요청·CPU·지연 모두 짧은 폴링보다 낫다. 서버는 긴 폴링 하나당 스레드 하나(80개 = 스레드 80개)를 붙잡는다 — `ThreadingHTTPServer`로 충분, 오류 0.
 
 ## 아직 안 한 것
 - `for_program`·`assignee`만으로 온 편지의 게시판 노출(서버 갈래 확장 필요 — PR 댓글로 세션 A에 제안).

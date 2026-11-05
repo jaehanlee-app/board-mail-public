@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""실제 서버(server/, 세션 A wp1) 로 클라이언트를 돌린다. 서버 코드가 없으면 건너뛴다.
+"""실제 서버(server/, 세션 A wp1 · PR #3)로 board_watch/send/inbox 를 돌린다. 서버 코드가 없으면 건너뛴다.
 
 서버 위치: $BOARD_WP1_DIR (wp1-server 체크아웃) > 이 저장소 루트(server/app.py 가 있으면).
     git worktree add ../wp1 origin/wp1-server
-    BOARD_WP1_DIR=../wp1 python3 -m unittest discover -s client/tests -p 'test_real*' -v
+    BOARD_WP1_DIR=../wp1 python3 -m unittest discover -s client/tests -t . -v
+    BOARD_WP1_DIR=../wp1 python3 -m unittest client.tests.live.test_live -v
+
+서버를 시험이 직접 띄우고(임시 DB·토큰 JSON) 죽인다. 운영 DB 는 건드리지 않는다.
 """
 import json
 import os
@@ -15,8 +18,9 @@ import unittest
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CLIENT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
+TESTS = os.path.dirname(HERE)
+CLIENT = os.path.dirname(TESTS)
+sys.path.insert(0, TESTS)
 sys.path.insert(0, CLIENT)
 
 import board_common as bc  # noqa: E402
@@ -62,9 +66,13 @@ class RealServer:
                 time.sleep(0.05)
         raise RuntimeError("서버가 안 떴다")
 
-    def kill(self, sig=signal.SIGKILL):
+    def kill(self, sig=None):
+        """기본은 강제 종료(SIGKILL / Windows TerminateProcess)."""
         if self.p and self.p.poll() is None:
-            self.p.send_signal(sig)
+            if sig is None:
+                self.p.kill()
+            else:
+                self.p.send_signal(sig)
             self.p.wait(10)
         self.log.close()
 
@@ -197,8 +205,7 @@ class RealServerTest(Base):
         code, out, _ = call(board_watch.main, [OTHER])
         self.assertIn("새 편지 1000통", out)
         self.assertLess(time.monotonic() - t0, 15)
-        # 커서는 단조 증가일 뿐 연속은 아니다 — 같은 초에 서버가 만든 id 가 겹치면 재시도하며 seq 하나를 건너뛴다
-        # (SQLite AUTOINCREMENT). 그래서 「1000」이 아니라 서버가 아는 마지막 커서와 같아야 한다(통합 F).
+        # 커서는 단조 증가일 뿐 연속은 아니다(API.md v1 변경점 13, 통합 F) — 서버가 아는 마지막 커서와 같아야 한다
         self.assertEqual(bc.load_json(bc.state_path(OTHER), {})["cursor"], self.srv.admin("GET", "/health")["cursor"])
         code, out, _ = call(board_inbox.main, [OTHER])
         self.assertIn("열린 핸드오프 1000통", out)
@@ -219,6 +226,103 @@ class RealServerTest(Base):
             out, err = p.communicate(timeout=10)
             self.assertEqual(p.returncode, 0, err)
             self.assertIn("전원", out.decode("utf-8"))
+
+
+    # ── 추가: 원문 모양·긴 폴링 상태·편지함 대조 ─────────────────────────────
+    def test_odd_shaped_vault_letter_roundtrip(self):
+        """키 순서 뒤섞임·주석·cc: []·CRLF·빈 줄 둘·끝 줄바꿈 없음 — meta._fm 으로 export == 원문 + id."""
+        raw = ("---\r\nimpact: low\r\n# 주석 줄\r\nto: [role:lead]\r\ncc: []\r\nfrom: role:coordinator\r\n"
+               "status: open\r\n---\r\n\r\n\r\n# 이상한 모양\r\n\r\n본문 끝 줄바꿈 없음")
+        p = os.path.join(self.tmp, "odd.md")
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(raw)
+        code, out, err = self.send_as(TOKENS["boards"][ME], p)
+        self.assertEqual(code, 0, err)
+        with open(p, encoding="utf-8", newline="") as fh:
+            sent = fh.read()
+        lid = [l for l in sent.split("\r\n") if l.startswith("id: ")][0][4:]
+        req = urllib.request.Request(f"{self.srv.url}/v0/letters/{lid}/md",
+                                     headers={"Authorization": "Bearer " + TOKENS["admin"]})
+        md = urllib.request.urlopen(req).read().decode("utf-8")
+        self.assertEqual(md, sent)
+
+    def test_health_shows_waiting_long_poll(self):
+        tok = TOKENS["boards"][OTHER]
+        os.environ["BOARD_TOKEN"] = tok
+        call(board_watch.main, [OTHER, "--once"])
+        w = watch_proc(OTHER, self.srv.url, tok)
+        try:
+            for _ in range(40):
+                h = self.srv.admin("GET", "/health")
+                if h.get("waiting"):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(h.get("waiting"), 1)                   # 감시가 긴 폴링으로 붙어 있다
+        finally:
+            w.kill()
+            w.communicate()
+
+    def test_inbox_matches_inbox_py_on_real_server(self):
+        ref = os.path.join(os.path.dirname(CLIENT), "reference", "inbox.py")
+        if not os.path.exists(ref):
+            self.skipTest("reference/inbox.py 없음")
+        vault = os.path.join(self.tmp, "vault")
+        os.makedirs(os.path.join(vault, "_meta", "handoffs"))
+        os.makedirs(os.path.join(vault, "_meta", "tools"))
+        import shutil
+        shutil.copy(ref, os.path.join(vault, "_meta", "tools", "inbox.py"))
+        for i, (to, cc, imp, created) in enumerate([(OTHER, "", "high", "261101"), ("all", "", "low", "261105"),
+                                                     ("role:z", OTHER, "medium", "261104")]):
+            text = (f"---\ntype: handoff\nfrom: {ME}\nto: {to}\n" + (f"cc: [{cc}]\n" if cc else "")
+                    + f"created: {created}\nstatus: open\nimpact: {imp}\n---\n\n# 대조 {i}\n")
+            p = self.write(f"c{i}.md", text)
+            self.send_as(TOKENS["boards"][ME], p)
+            lid = [l for l in read(p).splitlines() if l.startswith("id: ")][0][4:]
+            shutil.copy(p, os.path.join(vault, "_meta", "handoffs", bc.vault_name(lid)))
+        os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
+        for extra in ([], ["--direct"]):
+            want = subprocess.run([sys.executable, os.path.join(vault, "_meta", "tools", "inbox.py"), OTHER] + extra,
+                                  capture_output=True, text=True, encoding="utf-8")
+            code, out, _ = call(board_inbox.main, [OTHER] + extra)
+            with self.subTest(extra=extra):
+                self.assertEqual(out, want.stdout)
+                self.assertEqual(code, want.returncode)
+
+    def test_bell_and_board_same_device_single_wake(self):
+        tok = TOKENS["boards"][OTHER]
+        os.environ["BOARD_TOKEN"] = tok
+        call(board_watch.main, [OTHER, "--once"])
+        w = watch_proc(OTHER, self.srv.url, tok)
+        time.sleep(1.0)
+        code, _, err = self.send_as(TOKENS["boards"][ME], self.letter(subject="초인종 실서버"))
+        self.assertIn("초인종", err)
+        out, err = w.communicate(timeout=10)
+        out = out.decode("utf-8")
+        self.assertIn("새 편지 1통 (게시판", out)
+        self.assertEqual(out.count("확인하라"), 1)
+
+    def test_backup_restore_cursor_regression(self):
+        """서버 DB 를 옛 사본으로 바꿔 끼워도(복원) 감시가 새 편지를 본다 — 커서 역행 감지."""
+        import shutil
+        os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
+        self.srv.kill(getattr(signal, "SIGTERM", None))
+        shutil.copy(self.srv.db, self.srv.db + ".bak")              # 빈 DB 사본(복원본)
+        self.srv = RealServer(self.tmp, port=self.srv.port).start()
+        for i in range(3):
+            self.send_as(TOKENS["boards"][ME], self.letter(f"b{i}.md", subject=f"복원 전 {i}"))
+        os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
+        call(board_watch.main, [OTHER])                              # 커서 3
+        self.srv.kill(getattr(signal, "SIGTERM", None))
+        shutil.copy(self.srv.db + ".bak", self.srv.db)               # 복원
+        for ext in ("-wal", "-shm"):
+            if os.path.exists(self.srv.db + ext):
+                os.remove(self.srv.db + ext)
+        self.srv = RealServer(self.tmp, port=self.srv.port).start()
+        self.send_as(TOKENS["boards"][ME], self.letter("after.md", subject="복원 뒤 실서버"))
+        os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
+        code, out, err = call(board_watch.main, [OTHER, "--once"])
+        self.assertIn("복원 뒤 실서버", out)
+        self.assertIn("복원된 듯", err)
 
 
 if __name__ == "__main__":

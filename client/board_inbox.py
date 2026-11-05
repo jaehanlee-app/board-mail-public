@@ -115,7 +115,7 @@ def print_rows(a, rows, hidden):
         age = age_days(l)
         imp = l.get("impact") or "?"
         hot = is_stale(l, a.days)
-        out.append((hot, age if age != "" else 999, imp, "+".join(why), f"{l.get('id')}.md", l))
+        out.append((hot, age if age != "" else 999, imp, "+".join(why), bc.vault_name(l.get("id")), l))
     out.sort(key=lambda r: (not r[0], -r[1]))
     stale = sum(r[0] for r in out)
     print(f"📬 {a.addr} 앞 열린 핸드오프 {len(out)}통"
