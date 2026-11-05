@@ -52,6 +52,8 @@ def _scalar(v):
 
 
 FM_HINT = "_fm"     # meta 안의 왕복 보조 정보 — frontmatter 로는 안 나간다
+# 다른 도구의 보조 정보도 frontmatter 로 내보내지 않는다(tools/vaultfmt.py 의 vault_fmt — 세션 H)
+INTERNAL_META = {FM_HINT, "vault_fmt"}
 
 
 def _canonical_list(lst):
@@ -60,7 +62,7 @@ def _canonical_list(lst):
 
 def frontmatter_fields(letter):
     """(키, 값문자열) 목록을 frontmatter 순서대로."""
-    meta = {k: v for k, v in (letter.get("meta") or {}).items() if k != FM_HINT}
+    meta = {k: v for k, v in (letter.get("meta") or {}).items() if k not in INTERNAL_META}
     created = letter.get("created_at", "")
     yymmdd = created[2:4] + created[5:7] + created[8:10] if len(created) >= 10 else ""
     cols = {
@@ -130,6 +132,14 @@ def to_markdown(letter):
     out = "---\n%s---\n%s%s" % (fm, sep, body)
     if hint.get("crlf"):
         out = out.replace("\n", "\r\n")
+    elif isinstance(hint.get("crlf_lines"), list):
+        lines = out.split("\n")
+        for i in hint["crlf_lines"]:
+            if isinstance(i, int) and 0 <= i < len(lines) - 1:
+                lines[i] += "\r"
+        out = "\n".join(lines)
+    if hint.get("bom"):
+        out = "\ufeff" + out
     return out
 
 
@@ -169,7 +179,11 @@ def parse_markdown(text):
 
     표준형으로 되살릴 수 없는 모양(키 순서·`cc: []`·`to: [x]`·주석 줄·빈 줄 수·CRLF·끝 줄바꿈
     없음 등)이면 `meta._fm` 에 원래 모양을 적어 둔다 → export 가 원문과 바이트 단위로 같다."""
+    bom = text.startswith("\ufeff")            # 메모장 등이 붙이는 BOM(검토 1)
+    if bom:
+        text = text[1:]
     crlf = "\r\n" in text
+    mixed = crlf and text.count("\r\n") != text.count("\n")
     t = text.replace("\r\n", "\n")
     m = re.match(r"---\n(.*?\n)?---(\n|$)", t, re.S)
     if not m:
@@ -219,8 +233,22 @@ def parse_markdown(text):
         hint["sep"] = sep
     if body and not body.endswith("\n"):
         hint["eof_nl"] = False
-    if crlf:
+    if mixed:
+        # 줄 끝이 섞인 파일: CRLF 였던 줄 번호를 내보낼 꼴(id 줄이 끼면 그 뒤로 한 칸 밀림) 기준으로 적는다
+        lines = text.split("\n")
+        idx = [i for i, ln in enumerate(lines[:-1]) if ln.endswith("\r")]
+        if "id" not in data:
+            close = 1 + fm_text.count("\n")        # 닫는 `---` 줄 번호 — id 줄이 그 자리에 들어간다
+            new_id_crlf = close in idx
+            idx = [i + 1 if i >= close else i for i in idx]
+            if new_id_crlf:
+                idx.append(close)
+                idx.sort()
+        hint["crlf_lines"] = idx
+    elif crlf:
         hint["crlf"] = True
+    if bom:
+        hint["bom"] = True
     if hint:
         meta[FM_HINT] = hint
     return data

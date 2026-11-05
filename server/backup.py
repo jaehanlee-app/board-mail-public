@@ -41,12 +41,15 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
-        # 사본은 WAL 이 아닌 파일 하나로 — 원본의 WAL 모드가 따라오면 읽기 전용 검증이 -wal·-shm 을
-        # 남겨 백업 폴더에 쌓이고(--keep 정리에도 안 걸림) 파일 하나만 옮기면 안 되는 사본이 된다(통합 F)
-        dst.execute("PRAGMA journal_mode=DELETE")
+        # 사본은 WAL 머리를 물려받는다 → 닫을 때 `-wal`·`-shm` 이 남는다(세션 H 보고). 사본은 DELETE 모드로.
+        dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()
         src.close()
+    for suffix in ("-wal", "-shm"):
+        p = pathlib.Path(str(dst_path) + suffix)
+        if p.exists():
+            p.unlink()
 
 
 def verify(path):
@@ -125,11 +128,15 @@ def server_running(db):
 
 
 def _in_use(db):
-    """서버가 떠 있거나 다른 프로세스가 쓰기 잠금을 쥐고 있으면 True.
+    """서버가 떠 있으면 True.
 
-    SQLite 잠금만 보면, 서버가 요청 사이에 연결을 닫고 쉬는 순간 검사가 통과해 서버를 켠 채 복원이
-    진행되고, 그사이 201 을 받은 편지가 새 DB·before-restore 사본 어디에도 안 남았다(통합 F 검토)."""
-    if server_running(db):
+    1) 서버가 쥔 `<db>.server.lock` flock 이 있으면 그것만 믿는다(쉬는 순간에도 정확, 죽은 뒤 남은 -shm 에 안 속음 — 통합 F).
+    2) 잠금 파일이 없는 옛 서버면: WAL 모드에서는 BEGIN EXCLUSIVE 가 읽는 쪽을 막지 않아 잠금만으로는 돌고 있는
+       서버를 못 알아본다(검토 1). 서버는 시작 스레드의 연결을 늘 열어 두므로 `<db>-shm` 이 있으면 쓰는 중으로 본다.
+       (서버가 죽은 뒤 남은 `-shm` 이면 --force 로 넘어간다.)"""
+    if server_lock_path(db).exists():
+        return server_running(db)
+    if pathlib.Path(str(db) + "-shm").exists():
         return True
     try:
         c = sqlite3.connect(str(db), timeout=0.2)
