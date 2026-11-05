@@ -34,6 +34,7 @@ class Store:
         self.fail_next = 0                  # >0 이면 그만큼 500
         self.delay = 0.0                    # 응답 전 쉬는 초
         self.page_max = 100
+        self.reject_wait = False            # True 면 wait 파라미터에 400 (옛 서버 흉내)
 
     def add(self, **kw):
         with self.cond:
@@ -119,7 +120,7 @@ def make_handler(store):
                 store.fail_next -= 1
                 return self._err(500, "boom")
             if parts == ["v0", "health"]:
-                return self._send(200, {"ok": True, "api": "v0"})
+                return self._send(200, {"ok": True, "api": "v0", "cursor": str(len(store.letters))})
             who = self._who()
             if not who:
                 return self._err(401, "unauthorized")
@@ -149,6 +150,8 @@ def make_handler(store):
                     limit = min(int(q.get("limit") or 100), 500, store.page_max)
                     wait = min(int(q.get("wait") or 0), MAX_WAIT)
                 except ValueError:
+                    return self._err(400, "bad_request")
+                if store.reject_wait and "wait" in q:
                     return self._err(400, "bad_request")
                 unread = q.get("state") == "unread"
                 deadline = time.monotonic() + wait

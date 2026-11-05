@@ -88,7 +88,25 @@ def save_json(path, data):
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 동시에 써도 임시 파일이 안 겹친다
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    replace_retry(tmp, path)
+
+
+def replace_retry(src, dst, tries=20):
+    """Windows 는 다른 프로세스가 dst 를 잠깐 열고 있으면 os.replace 가 PermissionError — 잠깐 쉬고 다시."""
+    import time
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05)
+
+
+def vault_name(lid):
+    """볼트 사본 파일 이름 — 서버 export 의 filename 과 같다(`:` → `__`, Windows)."""
+    return str(lid).replace(":", "__") + ".md"
 
 
 def utf8_stdio():
@@ -241,28 +259,52 @@ def ring(addr, name, key=None):
     tmp = os.path.join(d, "." + key + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(BELL_TEXT.format(name=name) + "\n")
-    os.replace(tmp, os.path.join(d, key + ".ring"))
+    replace_retry(tmp, os.path.join(d, key + ".ring"))
     return True
 
 
-def take_bells(addr):
-    """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
+BELL_MAX_AGE = 24 * 3600     # 이보다 오래된 초인종은 버린다(감시가 사라진 주소에 쌓인 것)
+
+
+def peek_bells(addr, max_age=BELL_MAX_AGE):
+    """초인종을 **지우지 않고** 읽는다 → [(경로, 파일명)]. 깨움을 저장한 뒤 drop_bells 로 지운다
+    (읽자마자 지우면 그 사이 죽을 때 초인종을 잃는다). 너무 오래된 것은 여기서 지운다."""
+    import time
     d = bell_dir(addr)
     out = []
     try:
         names = sorted(n for n in os.listdir(d) if n.endswith(".ring"))
     except OSError:
         return out
+    now = time.time()
     for n in names:
         p = os.path.join(d, n)
-        text = _read(p)
+        try:
+            old = now - os.path.getmtime(p) > max_age
+        except OSError:
+            continue
+        if old:
+            drop_bells([p])
+            continue
+        found = BELL_LINE.findall(_read(p))
+        for name in (found or [n[:-5]]):
+            out.append((p, name))
+    return out
+
+
+def drop_bells(paths):
+    for p in set(paths):
         try:
             os.remove(p)
         except OSError:
-            continue                         # 다른 감시가 먼저 가져갔다
-        found = BELL_LINE.findall(text)
-        out.extend(found or [n[:-5]])
-    return out
+            pass
+
+
+def take_bells(addr):
+    """초인종 파일을 읽고 지운다 → 파일명 목록(`<id>.md` 등)."""
+    got = peek_bells(addr)
+    drop_bells(p for p, _ in got)
+    return [n for _, n in got]
 
 
 # ── 지연 계측 ─────────────────────────────────────────────────────────────────
