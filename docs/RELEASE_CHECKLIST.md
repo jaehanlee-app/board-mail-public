@@ -13,7 +13,7 @@
 | 같은 시험 Python 3.9 | `make test PY=python3.9` (macOS 기본 python3 판) | ✅ 로컬 py3.9 · CI 는 PR 확인 |
 | 계약 시험 | `tests/contract/` — 실서버 × board_send·board_inbox·board_watch × 폰 웹(Chromium) | ✅ 1·2라운드 회귀 포함 |
 | 공통 측정 | `make e2e` (S1~S8 짧게: 지연·누락 0·중복 0·재시작·폴백·80게시판 부하·백업) | ✅ 🟢 합격 — §6 |
-| CI | `.github/workflows/ci.yml`(ubuntu py3.9/3.12 + macOS) · `e2e.yml` | PR 에 표시 |
+| CI | `.github/workflows/ci.yml`(ubuntu py3.9/3.12 + **macOS**) · `e2e.yml` | ✅ 52ff63b 에서 세 잡 모두 통과(macOS 결함 2건 고친 뒤) |
 
 ## 1. 서버 상시 구동
 
@@ -102,6 +102,7 @@
 | 1 | 80명 규모 | 폰 게시판 목록 요청 260개·760MB → 1개, 긴 폴링 대기 중 fd 3개 → 1개, 열린 파일 상한, 오래된 초인종 |
 | 2 | 세션 하루 흐름 | ack 한 편지로 헛깸·옛 `:` id 초인종 두 번 깸·`--once` 설치 확인이 회수분을 먹음(→ `--check`)·폰 답장이 「안 읽음」·없는 파일 = 코드 1 |
 | 2 | 장애 훈련 | 폴백 깨움 뒤 같은 편지 게시판으로 또 깸·복구 순간 볼트 편지 누락·옛 DB 없이 복원 뒤 조용한 누락·ntfy 다리 409 무한 반복·깨진 상태 파일 |
+| CI | macOS 실행 대상 | 서버가 기동 때 역DNS(`getfqdn`)에서 30초+ 멈춤(faulthandler 로 찾음 → 묻지 않음), 기기 install.sh 의 `"$n개"` 를 macOS sh 가 깨뜨림(→ `${n}`) |
 | 2 | 80명 이전 첫날 | 묵은 열린 방송으로 80명이 100여 통씩 깸·첫 회수분이 지연 통계 오염·게시판 목록 80 → 160·접두어 없는 from 이 엉뚱한 게시판 |
 
 ## 8. 남은 것 (v0.1 범위 밖, 사용자 결정 대기)
