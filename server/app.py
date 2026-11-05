@@ -26,6 +26,7 @@ MAX_BODY = 1024 * 1024
 MAX_LIMIT = 500
 DEFAULT_LIMIT = 100
 MAX_WAIT = 30.0
+IDLE_TIMEOUT = 75          # 초 — 요청 사이 유휴·느린 요청 읽기 상한. MAX_WAIT 보다 커야 한다
 STARTED = time.time()
 
 
@@ -44,6 +45,11 @@ def _int(v, default, name):
 class Handler(BaseHTTPRequestHandler):
     server_version = "board-mail/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
+    # 부하 시험: 응답 머리와 본문을 send() 두 번으로 보내서, keep-alive 연결의 두 번째 요청부터
+    # Nagle + 지연 ACK 로 **매번 ~40ms** 가 붙었다(ack p50 44ms). 폰 웹(브라우저)은 keep-alive 다.
+    disable_nagle_algorithm = True
+    # 머리를 반쯤 보내고 멈춘 연결·끊긴 유휴 연결이 스레드를 영영 붙잡지 않게(긴 폴링 30초보다 길게)
+    timeout = IDLE_TIMEOUT
 
     # --- 응답 도우미 ---------------------------------------------------------
     @property
