@@ -295,7 +295,8 @@ class Handler(BaseHTTPRequestHandler):
             raise StoreError(403, "forbidden", "이 편지의 수신 게시판이 아니다")
         acked_at, created = self.store.ack(lid, board)
         self.send_json(200, {"id": lid, "board": board, "acked_at": acked_at,
-                             "created_at": letter["created_at"], "already": not created})
+                             "created_at": letter["created_at"], "acked": True,
+                             "already": not created})
 
     def h_export(self, q):
         p = self.principal()
@@ -337,9 +338,14 @@ def main(argv=None):
     ap.add_argument("--web-dir", default=os.environ.get("BOARD_MAIL_WEB_DIR")
                     or (str(default_web) if default_web.is_dir() else None),
                     help="폰 웹 정적 파일 폴더 (기본: 저장소 web/ 가 있으면 그것)")
+    ap.add_argument("--tokens", default=None,
+                    help='시작 때 등록할 토큰 JSON {"admin": "...", "boards": {"주소": "..."}} (시험용)')
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
     srv = make_server(a.host, a.port, a.db, a.web_dir, a.quiet)
+    if a.tokens:
+        n = srv.store.import_tokens_file(a.tokens)
+        print("토큰 파일에서 %d 개 새로 등록" % n, flush=True)
     print("board-mail %s 서버 — http://%s:%d  DB=%s  web=%s"
           % (SERVER_VERSION, a.host, srv.server_address[1], srv.store.path, srv.web_dir),
           flush=True)

@@ -225,6 +225,33 @@ class Store:
         return {"id": tid, "token": token, "address": address, "admin": bool(admin),
                 "label": label}
 
+    def import_token(self, token, address=None, admin=False, label="imported"):
+        """밖에서 정한 토큰(시험 하네스의 tokens.json 등)을 등록한다. 이미 있으면 그대로."""
+        if not admin:
+            _check_addr(address or "", "address", allow_stem=False)
+        if not isinstance(token, str) or len(token) < 8:
+            raise StoreError(400, "bad_request", "토큰이 너무 짧다")
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO tokens(token_hash, address, is_admin, label, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (hash_token(token), None if admin else address, 1 if admin else 0, label,
+                 iso(now())))
+            return cur.rowcount > 0
+
+    def import_tokens_file(self, path):
+        """{"admin": "<토큰>" | [..], "boards": {"<주소>": "<토큰>" | [..]}} 형식."""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        n = 0
+        admins = data.get("admin") or []
+        for t in [admins] if isinstance(admins, str) else admins:
+            n += self.import_token(t, admin=True)
+        for addr, toks in (data.get("boards") or {}).items():
+            for t in [toks] if isinstance(toks, str) else toks:
+                n += self.import_token(t, address=addr)
+        return n
+
     def list_tokens(self):
         rows = self.conn.execute(
             "SELECT id, address, is_admin, label, created_at, revoked_at FROM tokens"
@@ -382,6 +409,7 @@ class Store:
             d = {
                 "id": r["id"],
                 "seq": r["seq"],
+                "cursor": str(r["seq"]),
                 "from": r["from_addr"],
                 "to": rc[r["seq"]]["to"],
                 "cc": rc[r["seq"]]["cc"],

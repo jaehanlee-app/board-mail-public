@@ -6,6 +6,7 @@
     python3 -m server.admin issue --admin --label phone   # 관리자 토큰 발급
     python3 -m server.admin list                          # 발급 목록(토큰 원문은 없음)
     python3 -m server.admin revoke <id>                   # 폐기
+    python3 -m server.admin import tokens.json            # 밖에서 정한 토큰 등록(시험용)
 
 공통: --db PATH (기본 BOARD_MAIL_DB 또는 server/data/board-mail.sqlite3)
 토큰 원문은 발급 때 한 번만 표준출력에 나온다. DB 에는 sha256 해시만 남는다.
@@ -34,6 +35,8 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="JSON 으로 출력")
     p = sub.add_parser("list", help="토큰 목록")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("import", help='토큰 JSON 등록 {"admin": "...", "boards": {"주소": "..."}}')
+    p.add_argument("file")
     p = sub.add_parser("revoke", help="토큰 폐기")
     p.add_argument("id", type=int)
     a = ap.parse_args(argv)
@@ -66,6 +69,9 @@ def main(argv=None):
                     who = "관리자" if r["admin"] else r["address"]
                     print("%4d  %-28s %-12s %s  %s" % (r["id"], who, r["label"],
                                                        r["created_at"], state))
+            return 0
+        if a.cmd == "import":
+            print("새로 등록 %d 개" % st.import_tokens_file(a.file))
             return 0
         if a.cmd == "revoke":
             ok = st.revoke_token(a.id)

@@ -143,6 +143,19 @@ class AdminCliTest(unittest.TestCase):
         self.assertIsNone(st.auth(token))
         st.close()
 
+    def test_import_tokens_file(self):
+        f = pathlib.Path(self.tmp.name) / "tokens.json"
+        f.write_text('{"admin": "admin-tok-123", "boards": {"proj:x": "x-tok-1234", '
+                     '"proj:y": ["y-tok-1234", "y-tok-5678"]}}', encoding="utf-8")
+        rc, out, _ = self.run_cli("import", str(f))
+        self.assertIn("4", out)
+        rc, out, _ = self.run_cli("import", str(f))
+        self.assertIn("0", out)                       # 두 번 해도 그대로
+        st = Store(self.db)
+        self.assertTrue(st.auth("admin-tok-123")["admin"])
+        self.assertEqual(st.auth("y-tok-5678")["address"], "proj:y")
+        st.close()
+
     def test_bad_address(self):
         rc, _, err = self.run_cli("issue", "no-colon")
         self.assertEqual(rc, 2)
