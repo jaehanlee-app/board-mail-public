@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if __package__ in (None, ""):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from server import API_VERSION, SERVER_VERSION, letterfmt, store as store_mod  # noqa: E402
+from server import API_VERSION, SERVER_VERSION, letterfmt, notify, store as store_mod  # noqa: E402
 from server.store import Store, StoreError  # noqa: E402
 
 MAX_BODY = 1024 * 1024
@@ -209,6 +209,7 @@ class Handler(BaseHTTPRequestHandler):
             "uptime_s": int(time.time() - STARTED),
             "letters": c["letters"], "acks": c["acks"],
             "waiting": self.store.notifier.waiting,
+            "push": self.server.push.status() if self.server.push else {"enabled": False},
             "cursor": str(self.store.max_seq()),
         })
 
@@ -334,15 +335,20 @@ class BoardServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 256           # 80세션이 한꺼번에 다시 붙어도 받는다
 
-    def __init__(self, addr, store, web_dir=None, quiet=False):
+    def __init__(self, addr, store, web_dir=None, quiet=False, push=None):
         super().__init__(addr, Handler)
         self.store = store
+        self.push = push
+        if push is not None:
+            store.listeners.append(push)
         self.quiet = quiet
         self.web_dir = pathlib.Path(web_dir).resolve() if web_dir else None
 
 
-def make_server(host="127.0.0.1", port=8787, db=None, web_dir=None, quiet=False):
-    return BoardServer((host, port), Store(db), web_dir=web_dir, quiet=quiet)
+def make_server(host="127.0.0.1", port=8787, db=None, web_dir=None, quiet=False,
+                ntfy_config=None):
+    push = notify.NtfyNotifier(notify.load_config(ntfy_config)) if ntfy_config else None
+    return BoardServer((host, port), Store(db), web_dir=web_dir, quiet=quiet, push=push)
 
 
 def main(argv=None):
@@ -357,15 +363,21 @@ def main(argv=None):
                     help="폰 웹 정적 파일 폴더 (기본: 저장소 web/ 가 있으면 그것)")
     ap.add_argument("--tokens", default=None,
                     help='시작 때 등록할 토큰 JSON {"admin": "...", "boards": {"주소": "..."}} (시험용)')
+    ap.add_argument("--ntfy-config", default=os.environ.get("BOARD_MAIL_NTFY_CONFIG"),
+                    help="ntfy 푸시 설정 JSON (없으면 푸시 꺼짐) — server/notify.py 참고")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
-    srv = make_server(a.host, a.port, a.db, a.web_dir, a.quiet)
+    try:
+        srv = make_server(a.host, a.port, a.db, a.web_dir, a.quiet, a.ntfy_config)
+    except (OSError, ValueError) as e:
+        print("시작 실패: %s" % e, file=sys.stderr)
+        return 2
     if a.tokens:
         n = srv.store.import_tokens_file(a.tokens)
         print("토큰 파일에서 %d 개 새로 등록" % n, flush=True)
-    print("board-mail %s 서버 — http://%s:%d  DB=%s  web=%s"
-          % (SERVER_VERSION, a.host, srv.server_address[1], srv.store.path, srv.web_dir),
-          flush=True)
+    print("board-mail %s 서버 — http://%s:%d  DB=%s  web=%s  push=%s"
+          % (SERVER_VERSION, a.host, srv.server_address[1], srv.store.path, srv.web_dir,
+             srv.push.cfg["server"] if srv.push else "꺼짐"), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -72,7 +72,8 @@
 - 권한: 게시판 토큰은 **자기 주소로만** `from` 을 쓴다(아니면 403). 관리자 토큰은 아무 `from`. `from` 을 빼면 토큰 주소.
 - `impact`: `low|medium|high` 또는 빈 문자열.
 - ⊕ `meta`: 그 밖의 frontmatter 키(순서 보존). 볼트 편지를 손실 없이 옮기고 export 에서 되살리는 데 쓴다. 키는 `[A-Za-z_][A-Za-z0-9_-]*`.
-- `id`: 영숫자·`_`·`.`·`:`·`@`·`-` 만, 200자 이하. `:` 는 옛 클라이언트 id 호환용 — 새 id 는 `__` 를 쓴다(URL 에서는 `%3A`). 없으면 서버가 `YYMMDD-HHMMSS_<from>_<6자리>` 로 만든다. `<from>` 은 `:` → `__` (예: `261105-122210_role__coordinator_119658`).
+  - `meta._fm` 은 예약: 표준형으로 못 되살리는 원문 모양(`text` = frontmatter 원문, `sep` = 닫는 `---` 뒤 빈 줄, `eof_nl`, `crlf`). `server/letterfmt.parse_markdown` 이 채운다. 손으로 넣지 않아도 된다. frontmatter 로는 안 나간다.
+- `id`: 영숫자·`_`·`.`·`:`·`@`·`-` 만, 200자 이하. `:` 는 옛 클라이언트 id 호환용 — 새 id 는 `__` 를 쓴다(URL 에서는 그대로 또는 `%3A`). 없으면 서버가 `YYMMDD-HHMMSS_<from>_<6자리>` 로 만든다. `<from>` 은 `:` → `__` (예: `261105-122210_role__coordinator_119658`).
 - 멱등: 같은 `id` 가 이미 있으면 **저장하지 않고** 처음 것의 `id`·`created_at` 을 준다(본문이 달라도 처음 것이 정본). 같은 id 를 다른 `from` 이 보내면 409.
 - 마스킹: `subject`·`body_md`·`meta` 의 문자열에서 키·토큰 패턴을 `[MASKED]` 로 바꾸고 개수를 센다.
 - 응답: 새로 저장 `201`, 중복 `200`.
@@ -120,13 +121,19 @@
   - `to` 는 하나면 스칼라(`to: role:x`), 여럿이면 `[a, b]`. `cc` 는 늘 목록, 비었으면 줄을 뺀다.
   - `created`/`updated` 가 `meta` 에 없으면 `created_at` 의 `YYMMDD`.
   - `body_md` 첫 줄이 `# ` 제목이 아니면 `# <subject>` 를 앞에 붙인다.
-  - 볼트 편지를 frontmatter 를 `meta` 로, 제목 줄 포함 본문을 `body_md` 로 올리면 export 는 **원문 + `id:` 한 줄**과 똑같다(시험 `server/tests/test_letterfmt.py`).
+  - 볼트 편지를 frontmatter 를 `meta` 로, 제목 줄 포함 본문을 `body_md` 로 올리면 export 는 **원문 + `id:` 한 줄**과 똑같다. 표준형이 아닌 모양(키 순서·`cc: []`·CRLF 등)은 `meta._fm` 으로 지킨다(시험 `server/tests/test_vault.py`, 도구 `server/vault.py`).
+  - `filename` 은 id 의 `:` 를 `__` 로 바꾼 것(Windows).
 - ⊕ GET `/v0/letters/<id>/md`: 한 통을 같은 마크다운으로(`text/markdown`). 권한은 편지 읽기와 같다.
 
 ### GET /v0/health
 ```json
-{"ok": true, "api": "v0", "version": "0.1.0", "time": "...", "uptime_s": 12, "letters": 3, "acks": 1, "waiting": 80, "cursor": "3"}
+{"ok": true, "api": "v0", "version": "0.1.0", "time": "...", "uptime_s": 12, "letters": 3, "acks": 1,
+ "waiting": 80, "push": {"enabled": false}, "cursor": "3"}
 ```
+`waiting` = 긴 폴링으로 기다리는 요청 수. `push` = 푸시 훅 상태(켜졌으면 `sent`·`failed`·`dropped`·`queued`).
+
+### ⊕ 푸시 (ntfy, 기본 꺼짐)
+서버를 `--ntfy-config <파일>` 로 띄우면, 새 편지(중복 재전송 제외)가 설정한 주소 앞일 때 ntfy 로 JSON 발행 `{topic, title, message, priority, tags, click}` 을 한다. 제목은 마스킹된 것, 본문은 안 보낸다. `click` 은 `<설정 click>#/l/<id>`(폰 웹 편지 화면). 꼴은 폰 웹 다리 `web/tools/ntfy_bridge.py` 와 같다: title `[impact] 제목`, message `보낸이 → 받는이`. 설정 형식은 `server/notify.py`·`server/README.md` §5.
 
 ### ⊕ GET /v0/boards
 알려진 게시판 목록(토큰이 있거나 편지를 주고받은 주소). 관리자는 전부, 게시판 토큰은 자기 것만.
