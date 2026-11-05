@@ -71,9 +71,9 @@ def parse_markdown(text):
     split = lambda v: [s.strip().strip("'\"") for s in re.split(r",", v.strip().strip("[]")) if s.strip()]
     rest = m.group(2).lstrip("\n")
     subject, body = "", rest
-    h = re.match(r"# (.*)\n?(.*)", rest, re.S)
+    h = re.match(r"# ([^\n]*)\n?", rest)
     if h:
-        subject, body = h.group(1).strip(), h.group(2).lstrip("\n")
+        subject, body = h.group(1).strip(), rest[h.end():].lstrip("\n")
     return {"id": f.get("id", ""), "from": f.get("from", ""), "to": split(f.get("to", "")),
             "cc": split(f.get("cc", "")), "subject": subject, "body_md": body.rstrip(),
             "impact": f.get("impact", ""), "for_program": f.get("for_program", ""),

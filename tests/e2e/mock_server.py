@@ -8,6 +8,12 @@ API.md v0 를 문자 그대로 구현하고, 모호한 곳은 아래처럼 정�
   - 방송 `to:[all]` 은 모든 게시판에 보인다(보낸 게시판 제외).
   - POST 는 from 게시판 토큰이나 관리자 토큰만. 같은 id 재전송 → 200 + duplicate:true.
 
+일부러 고장 내기(하네스가 정말 잡는지 보는 용도) — `--fault` 쉼표 구분:
+  nonidem   같은 id 재전송을 새 id 의 편지로 또 저장(멱등 깨짐 → 내용 중복)
+  pagedup   다음 쪽 커서를 한 칸 덜 줘서 쪽 경계 편지가 두 번 나옴(→ 중복)
+  nomask    마스킹 안 함(→ 비밀 노출)
+  volatile  DB 를 메모리에 둠(→ 재시작 후 유실)
+
 쓰는 법: python3 tests/e2e/mock_server.py --port 8787 --db /tmp/x.db --tokens tokens.json
 tokens.json: {"admin": "<관리자 토큰>", "boards": {"proj:x": "<토큰>", ...}}
 """
@@ -63,6 +69,7 @@ class H(BaseHTTPRequestHandler):
     db: DB = None
     tokens = {}
     admin = None
+    faults = set()
 
     def log_message(self, *a):
         pass
@@ -110,7 +117,10 @@ class H(BaseHTTPRequestHandler):
             with self.db.lock:
                 rs = self.db.c.execute(sql + " ORDER BY l.seq LIMIT ?", args + [limit]).fetchall()
             ls = [row(r) for r in rs]
-            return self.send(200, {"letters": ls, "next_cursor": ls[-1]["cursor"] if ls else str(since)})
+            nxt = ls[-1]["cursor"] if ls else str(since)
+            if "pagedup" in self.faults and len(ls) > 1:
+                nxt = ls[-2]["cursor"]
+            return self.send(200, {"letters": ls, "next_cursor": nxt})
         if p == "/v0/export":
             if me != "*":
                 return self.send(403, {"error": "admin only"})
@@ -152,9 +162,13 @@ class H(BaseHTTPRequestHandler):
             lid = b.get("id") or f"{now:%y%m%d-%H%M%S}_{frm.replace(':', '__')}_{random.randint(0, 999999):06d}"
             subj, n1 = mask(b.get("subject", ""))
             body, n2 = mask(b.get("body_md", ""))
+            if "nomask" in self.faults:
+                subj, body, n1, n2 = b.get("subject", ""), b.get("body_md", ""), 0, 0
             with self.db.lock:
                 r = self.db.c.execute("SELECT created_at FROM letters WHERE id=?", (lid,)).fetchone()
-                if r:
+                if r and "nonidem" in self.faults:
+                    lid = lid + f"~{random.randint(0, 999999)}"     # 고장: 재전송을 새 편지로
+                elif r:
                     return self.send(200, {"id": lid, "created_at": r[0], "duplicate": True})
                 self.db.c.execute("BEGIN IMMEDIATE")
                 cur = self.db.c.execute(
@@ -189,7 +203,11 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--db", required=True)
     ap.add_argument("--tokens", required=True)
+    ap.add_argument("--fault", default="")
     a = ap.parse_args()
+    H.faults = set(x for x in a.fault.split(",") if x)
+    if "volatile" in H.faults:
+        a.db = ":memory:"
     t = json.load(open(a.tokens, encoding="utf-8"))
     H.db = DB(a.db)
     H.admin = t["admin"]
