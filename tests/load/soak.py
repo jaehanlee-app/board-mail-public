@@ -217,7 +217,7 @@ def main():
     t0 = time.time()
     n = bm.direct_seed(srv.db, boards, {b: rnd.randint(a.seed_min, a.seed_max) for b in boards})
     print("시드 %d통 %.0fs" % (n, time.time() - t0), flush=True)
-    srv.start()
+    srv.start()                 # 예외로 빠져도 bm의 atexit stop_all()이 서버를 멈춘다
     _, h = bm.request(srv.base, "GET", "/v0/health")
     head = h["cursor"]
     dur = a.minutes * 60
@@ -245,7 +245,8 @@ def main():
             st = srv.status()
             wal = os.path.getsize(srv.db + "-wal") if os.path.exists(srv.db + "-wal") else 0
             samples.append({"t": t - start, "cpu": 100 * (c - last_c) / (t - last_t),
-                            "rss_mb": st["VmRSS"] / 1024, "threads": st["Threads"],
+                            "rss_mb": st["VmRSS"] / 1024 if "VmRSS" in st else None,
+                            "threads": st.get("Threads"),
                             "wal_mb": wal / 1e6, "db_mb": os.path.getsize(srv.db) / 1e6})
             last_c, last_t = c, t
         except (OSError, KeyError, ValueError):
@@ -297,8 +298,8 @@ def main():
             row[k] = bm.summ(xs)
         ss = [s for s in samples if m * 60 <= s["t"] < (m + 1) * 60]
         row["cpu"] = sum(s["cpu"] for s in ss) / len(ss) if ss else float("nan")
-        row["rss_mb"] = max((s["rss_mb"] for s in ss), default=float("nan"))
-        row["threads"] = max((s["threads"] for s in ss), default=0)
+        row["rss_mb"] = max((s["rss_mb"] for s in ss if s["rss_mb"] is not None), default=float("nan"))
+        row["threads"] = max((s["threads"] for s in ss if s["threads"] is not None), default=0)
         row["wal_mb"] = max((s["wal_mb"] for s in ss), default=float("nan"))
         rows.append(row)
     total = {k: bm.summ([v for t, kk, v in ev if kk == k]) for k in kinds}
@@ -307,9 +308,9 @@ def main():
                "watch_errs": sum(w["errs"] for w in watch), "admin_errs": adm["errs"],
                "backups": backups, "kills": kills, "total": total,
                "cpu_avg": sum(s["cpu"] for s in samples) / max(1, len(samples)),
-               "rss_first": samples[0]["rss_mb"] if samples else 0,
-               "rss_last": samples[-1]["rss_mb"] if samples else 0,
-               "threads_max": max((s["threads"] for s in samples), default=0),
+               "rss_first": samples[0]["rss_mb"] if samples and samples[0]["rss_mb"] is not None else float("nan"),
+               "rss_last": samples[-1]["rss_mb"] if samples and samples[-1]["rss_mb"] is not None else float("nan"),
+               "threads_max": max((s["threads"] for s in samples if s["threads"] is not None), default=0),
                "wal_max_mb": max((s["wal_mb"] for s in samples), default=0),
                "db_mb": samples[-1]["db_mb"] if samples else 0}
     (out_dir / "soak.json").write_text(json.dumps({"summary": summary, "rows": rows,

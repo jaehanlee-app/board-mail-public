@@ -288,12 +288,13 @@ def md_table(rows, meta):
         else:
             deliv = "%s / %s / %s" % (f(r["deliv"]["p50"]), f(r["deliv"]["p95"]), f(r["deliv"]["max"]))
             got = "%d/%d" % (r["deliveries_got"], r["deliveries_expected"])
-        L.append("| %s | %d | %d (%.0f/s) | %s / %s / %s | %s / %s / %s | %s | %s | %d | %d | %.0f / %.0f | %.0f | %d |" % (
+        L.append("| %s | %d | %d (%.0f/s) | %s / %s / %s | %s / %s / %s | %s | %s | %d | %d | %.0f / %.0f | %s | %s |" % (
             r["scenario"], r["watchers"], r["polls"], r["rps"],
             f(r["poll"]["p50"]), f(r["poll"]["p95"]), f(r["poll"]["max"]),
             f(r["ack"]["p50"]), f(r["ack"]["p95"]), f(r["ack"]["max"]),
-            deliv, got, r["dups"], r["errors"], r["cpu_avg"], r["cpu_peak"], r["rss_mb"],
-            r["threads_max"]))
+            deliv, got, r["dups"], r["errors"], r["cpu_avg"], r["cpu_peak"],
+            "n/a" if r["rss_mb"] is None else "%.0f" % r["rss_mb"],
+            "n/a" if r["threads_max"] is None else "%d" % r["threads_max"]))
     for r in rows:
         if r.get("phone_sweep"):
             L.append("")
@@ -350,8 +351,12 @@ def main():
     else:
         n = bm.direct_seed(srv.db, boards, per, size=a.size)
     print("시드 %d통 %.1fs" % (n, time.time() - t0), flush=True)
-    srv.start()
-    st, h = bm.request(srv.base, "GET", "/v0/health")
+    try:
+        srv.start()
+        st, h = bm.request(srv.base, "GET", "/v0/health")
+    except BaseException:
+        srv.stop()
+        raise
     meta = {"boards": len(boards), "letters": h["letters"], "min": a.min, "max": a.max,
             "size": a.size, "ncpu": os.cpu_count(), "py": sys.version.split()[0],
             "db_mb": os.path.getsize(srv.db) / 1e6}

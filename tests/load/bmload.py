@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import atexit
+import weakref
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -80,6 +82,21 @@ def fmt_ms(v):
 
 
 # ── 서버 프로세스 ─────────────────────────────────────────────────────────────
+_LIVE = weakref.WeakSet()
+
+
+def stop_all():
+    """아직 살아 있는 서버를 전부 멈춘다 — 하네스가 예외로 빠져도 고아(PPID 1)를 안 남긴다."""
+    for s in list(_LIVE):
+        try:
+            s.stop()
+        except Exception:
+            pass
+
+
+atexit.register(stop_all)
+
+
 class ServerProc:
     """`python3 -m server.app` 을 실제 프로세스로 띄운다. kill() 은 SIGKILL."""
 
@@ -97,6 +114,7 @@ class ServerProc:
         self.env = env or {}
         self.proc = None
         self.log = open(self.workdir / "server.log", "ab")
+        _LIVE.add(self)
 
     @property
     def base(self):
@@ -149,14 +167,42 @@ class ServerProc:
         if self.tmp:
             self.tmp.cleanup()
 
-    # /proc 측정 -------------------------------------------------------------
+    # /proc 측정 (없으면 ps 대체 — macOS) ------------------------------------
+    def _ps(self):
+        """ps로 (rss_kb, cpu_s, threads). /proc 없는 macOS용."""
+        r = subprocess.run(["ps", "-o", "rss=,time=", "-p", str(self.pid)],
+                           capture_output=True, text=True)
+        f = r.stdout.split()
+        if r.returncode != 0 or len(f) < 2:
+            raise OSError("ps: pid %s 없음" % self.pid)
+        sec = 0.0
+        for x in f[1].split(":"):            # [[dd-]hh:]mm:ss.ss
+            if "-" in x:
+                d, x = x.split("-")
+                sec = sec * 24 + int(d) * 24
+            sec = sec * 60 + float(x)
+        th = None
+        m = subprocess.run(["ps", "-M", "-p", str(self.pid)], capture_output=True, text=True)
+        if m.returncode == 0:
+            th = max(len(m.stdout.strip().splitlines()) - 1, 0)
+        return int(f[0]), sec, th
+
     def cpu_seconds(self):
+        if not os.path.exists("/proc/%d/stat" % self.pid):
+            return self._ps()[1]
         with open("/proc/%d/stat" % self.pid) as f:
             parts = f.read().rsplit(")", 1)[1].split()
         return (int(parts[11]) + int(parts[12])) / CLK      # utime + stime
 
     def status(self):
+        """VmRSS(kB)·Threads. 측정 못 한 항목은 키가 없다."""
         out = {}
+        if not os.path.exists("/proc/%d/status" % self.pid):
+            rss, _, th = self._ps()
+            out["VmRSS"] = rss
+            if th is not None:
+                out["Threads"] = th
+            return out
         with open("/proc/%d/status" % self.pid) as f:
             for line in f:
                 k, _, v = line.partition(":")
@@ -185,8 +231,10 @@ class CpuMeter:
             except (OSError, ValueError):
                 return
             self.samples.append(100.0 * (c - last_c) / (t - last_t))
-            self.rss.append(st.get("VmRSS", 0) / 1024.0)
-            self.threads.append(st.get("Threads", 0))
+            if "VmRSS" in st:
+                self.rss.append(st["VmRSS"] / 1024.0)
+            if "Threads" in st:
+                self.threads.append(st["Threads"])
             last_c, last_t = c, t
 
     def __enter__(self):
@@ -202,8 +250,8 @@ class CpuMeter:
     def result(self):
         return {"cpu_avg": 100.0 * (self.c1 - self.c0) / (self.t1 - self.t0),
                 "cpu_peak": max(self.samples) if self.samples else 0.0,
-                "rss_mb": max(self.rss) if self.rss else 0.0,
-                "threads_max": max(self.threads) if self.threads else 0}
+                "rss_mb": max(self.rss) if self.rss else None,
+                "threads_max": max(self.threads) if self.threads else None}
 
 
 # ── HTTP ────────────────────────────────────────────────────────────────────

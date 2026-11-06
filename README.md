@@ -55,6 +55,7 @@ python3 client/board_send.py 편지.md           # 볼트 편지 형식 그대�
 - `tools/` — 볼트 편지 일괄 가져오기·내보내기(바이트 왕복)·주소별 토큰 배정·판정 측정 (세션 H)
 - `deploy/` — dev1 launchd 상시 구동·재시작·백업·로그 회전, Tailscale 바인딩, NAS 도커 대안 (세션 H)
 - `docs/MIGRATION.md` — P0~P4 이전 절차·점검표·롤백·80명 주소 배정 / `docs/USER_GUIDE.md` — 폰·직원 세션 사용법 (세션 H)
+- `docs/LOAD_RESULTS.md` — 부하·장애 시험 결과(`tests/load/`·`tests/drills/`) · 운영 권고 (세션 G)
 - `tests/roundtrip/`·`tests/deploy/` — 왕복 240통·배포 시험 (세션 H)
 - `API.md` — 계약 **v1**(경로는 `/v0/`). 맨 위 v0→v1 변경점 표. 바꾸면 이 파일과 표를 고친다
 

@@ -631,6 +631,8 @@ def drill_slow_net(wd):
     reaped_after = None
     while time.time() - t_hold < 90:
         st1 = srv.status()
+        if st0.get("Threads") is None or st1.get("Threads") is None:
+            break                                   # 스레드 수 측정 불가 — 회수 판정 생략
         if st1["Threads"] <= st0["Threads"] - 150:
             reaped_after = round(time.time() - t_hold, 1)
             break
@@ -640,20 +642,21 @@ def drill_slow_net(wd):
         s.close()
     srv.stop()
     sl = bm.summ(lat)
-    out["loris"] = {"held": len(hold), "threads_held": st0["Threads"], "threads_after": st1["Threads"],
+    out["loris"] = {"held": len(hold), "threads_held": st0.get("Threads"),
+                    "threads_after": st1.get("Threads"),
                     "reaped_after_s": reaped_after, "post": sl,
                     "post_fail": sum(1 for x in lat if x >= 99999)}
     s, l = out["slow"], out["loris"]
     ok = s["missing"] == 0 and s["dup"] == 0 and l["post_fail"] == 0 and sl["max"] < 1000
     return {"drill": "slow_net", "ok": ok,
             "summary": "느린 망(편도 150ms·40KB/s·응답 30%% 끊김 %d회): 발신 %d통·재시도 %d·중복응답 %d → 누락 %d · 중복 %d (%.0fs) | "
-                       "slowloris 연결 %d개 붙잡힘(서버 스레드 %d): 그동안 정상 쓰기 50건 p50 %s / 최대 %s ms · 실패 %d · "
+                       "slowloris 연결 %d개 붙잡힘(서버 스레드 %s): 그동안 정상 쓰기 50건 p50 %s / 최대 %s ms · 실패 %d · "
                        "붙잡힌 연결 회수 %s"
                        % (s["cuts"], s["sent"], s["retries"], s["dup_replies"], s["missing"], s["dup"],
                           s["elapsed_s"], l["held"], l["threads_held"], bm.fmt_ms(sl["p50"]),
                           bm.fmt_ms(sl["max"]), l["post_fail"],
                           ("%ss 뒤" % l["reaped_after_s"]) if l["reaped_after_s"] is not None
-                          else "안 함(90s 동안 스레드 %d 유지)" % l["threads_after"]),
+                          else "안 함(90s 동안 스레드 %s 유지)" % l["threads_after"]),
             "detail": out}
 
 
@@ -689,6 +692,8 @@ def main():
             import traceback
             traceback.print_exc()
             r = {"drill": n, "ok": False, "summary": "하네스 오류: %r" % e, "detail": {}}
+        finally:
+            bm.stop_all()                   # 예외로 빠진 훈련의 서버도 남기지 않는다
         r["elapsed_s"] = round(time.time() - t0, 1)
         rows.append(r)
         print("  %s %s" % ("합격" if r["ok"] else "불합격", r["summary"]), flush=True)

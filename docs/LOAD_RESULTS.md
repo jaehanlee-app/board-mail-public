@@ -1,7 +1,7 @@
 # 부하·장애 시험 결과 (세션 G)
 
-대상: `wp1-server` 서버(`server/`)를 **실제 프로세스**로 띄워 잰다. 고친 서버 코드는 `perf-fixes` 브랜치에 있다
-([PR #7](https://github.com/example-org/board-mail/pull/7) → `wp1-server`).
+대상: `wp1-server` 서버(`server/`)를 **실제 프로세스**로 띄워 잰다. 고친 서버 코드(`perf-fixes`,
+[PR #7](https://github.com/example-org/board-mail/pull/7))는 이제 `main` 에 합쳐졌다.
 환경: Linux 컨테이너 4코어 · Python 3.13.18 · SQLite WAL. **dev1(맥 미니)에서는 같은 명령으로 다시 재야 한다.** 수치는 이 컨테이너 기준이다.
 
 ```bash
@@ -250,7 +250,7 @@ Python `sqlite3` 는 행을 하나 읽을 때마다 GIL 을 놓고 다시 잡는
 
 ## 5. 남은 일 · 운영 권고
 
-- **세션 A(서버)**: ① 통계(`/v0/boards` 의 수, `/v0/admin/stats`)는 DB 가 커질수록 비싸진다(한 번에 0.4~0.8초, 4-5). 폰이 자주 부르면 CPU 20%p 를 쓴다. 쓰기·ack 때 게시판별 수를 늘려 가는 방식(증분 카운터)으로 바꾸거나, `/v0/admin/stats` 의 24시간 지연 백분위(ack 전체를 3번 정렬)를 캐시하는 것을 제안한다. 동작·신선도 정책이 걸려 있어서 G 는 고치지 않았다. ② launchd plist 에 `MALLOC_ARENA_MAX=2` 를 넣는 것을 검토(RSS 증가 −30%). ③ 옛 DB 까지 잃은 상태에서 복원하면 `restore --seq-floor <감시들이 본 가장 큰 커서 + 여유>` 를 쓴다. `server/README.md` §3 에 한 줄 넣어 달라.
+- **세션 A(서버)**: ① 통계(`/v0/boards` 의 수, `/v0/admin/stats`)는 DB 가 커질수록 비싸진다(한 번에 0.4~0.8초, 4-5). 폰이 자주 부르면 CPU 20%p 를 쓴다. 쓰기·ack 때 게시판별 수를 늘려 가는 방식(증분 카운터)으로 바꾸거나, `/v0/admin/stats` 의 24시간 지연 백분위(ack 전체를 3번 정렬)를 캐시하는 것을 제안한다. 동작·신선도 정책이 걸려 있어서 G 는 고치지 않았다. ② launchd plist 에 `MALLOC_ARENA_MAX=2` 를 넣는 것을 검토(RSS 증가 −30%). 단 이 변수는 glibc(Linux) 전용이라 macOS launchd 에서는 효과가 없다. ③ 옛 DB 까지 잃은 상태에서 복원하면 `restore --seq-floor <감시들이 본 가장 큰 커서 + 여유>` 를 쓴다. `server/README.md` §3 에 한 줄 넣어 달라.
 - **클라이언트(WP2, 세션 B)**: 같은 id 재전송과 `seen` 거르기가 훈련에서 누락 0·중복 0 의 전제다. `wp2-client` 를 확인했다: `board_send.py` 는 보내기 **전에** id 를 frontmatter 에 적으므로 재전송해도 id 가 같다. `board_watch.py` 는 `seen` 목록으로 거른다. 다만 응답을 못 받았을 때 자동으로 다시 보내지는 않는다(볼트 폴백 안내만 한다). 훈련의 발신기는 자동으로 재시도했다(SIGKILL 10분 soak 에서 480회, 모두 duplicate 로 처리돼 중복 0).
 - **복원 뒤 다시 보이는 편지**: 백업 뒤에 온 편지를 같은 id 로 다시 올리면 새 seq 를 받는다. 그래서 그 편지를 이미 본 감시에게 한 번 더 목록에 뜬다. 클라이언트 `seen` 이 걸러 주지만 `seen` 은 최근 `SEEN_MAX`(1000)개뿐이다. 복원 범위가 그보다 크면 같은 편지로 다시 깰 수 있다.
 - **dev1 실측**: 여기 수치는 이 컨테이너(4코어 Linux) 기준이다. dev1 에 설치한 뒤 `run_load.py`·`run_drills.py`·`soak.py --minutes 120` 을 그대로 다시 돌린다.
