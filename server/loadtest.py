@@ -87,11 +87,13 @@ class ServerProc:
 
     def start(self):
         logf = open(self.log, "ab")
-        self.p = subprocess.Popen([sys.executable, "-m", "server.app", "--port", str(self.port),
+        self.p = subprocess.Popen([sys.executable, "-X", "faulthandler", "-m", "server.app", "--port", str(self.port),
                                    "--db", str(self.db), "--quiet", "--web-dir", ""],
                                   cwd=str(REPO), stdout=logf, stderr=subprocess.STDOUT)
         t0 = time.monotonic()
-        while time.monotonic() - t0 < 15:
+        while time.monotonic() - t0 < 30:          # CI(macOS) 첫 기동은 느리다
+            if self.p.poll() is not None:
+                break
             try:
                 c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
                 c.request("GET", "/v0/health")
@@ -100,7 +102,19 @@ class ServerProc:
                     return time.monotonic() - t0
             except OSError:
                 time.sleep(0.05)
-        raise RuntimeError("서버가 안 뜬다 — %s" % self.log)
+        if self.p.poll() is None:
+            # 떠 있는데 답이 없다(macOS CI) — 스택을 로그에 떨구게 하고 끝낸다(-X faulthandler + SIGABRT)
+            try:
+                self.p.send_signal(signal.SIGABRT)
+                self.p.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                self.p.kill()
+        logf.flush()
+        try:
+            tail = pathlib.Path(self.log).read_text(errors="replace")[-3000:]
+        except OSError:
+            tail = ""
+        raise RuntimeError("서버가 안 뜬다(종료코드 %s) — %s\n%s" % (self.p.poll(), self.log, tail))
 
     def stop(self, sig=signal.SIGTERM):
         if self.p and self.p.poll() is None:

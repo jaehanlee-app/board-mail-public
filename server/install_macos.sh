@@ -121,6 +121,7 @@ $ntfy_args
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
   <key>ProcessType</key><string>Interactive</string>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
   <key>StandardOutPath</key><string>$(xml_escape "$LOGS/launchd.log")</string>
   <key>StandardErrorPath</key><string>$(xml_escape "$LOGS/launchd.log")</string>
 </dict>

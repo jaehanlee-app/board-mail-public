@@ -42,7 +42,8 @@ class BoardQueryTest(unittest.TestCase):
                 if why_mine(l, b):
                     st.ack(l["id"], b)
                     acked.add((l["seq"], b))
-        everything = st.all_letters(0, 500) + st.all_letters(500, 500)
+        first = st.all_letters(0, 500)          # seq 는 연속이 아니다(id 충돌 재시도) — 마지막 seq 로 이어 받는다
+        everything = first + st.all_letters(first[-1]["seq"], 500)
         for b in names:
             for unread in (False, True):
                 want = [l["seq"] for l in everything if why_mine(l, b)

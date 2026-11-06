@@ -41,7 +41,8 @@ def _copy(src_path, dst_path):
     try:
         src.backup(dst)
         dst.commit()
-        # 사본은 WAL 머리를 물려받는다 → 닫을 때 `-wal`·`-shm` 이 남는다(세션 H 보고). 사본은 DELETE 모드로.
+        # 사본은 원본의 WAL 모드를 물려받는다 → 열 때마다 <사본>-wal/-shm 이 생겨 백업 폴더에 남는다.
+        # 사본은 롤백 저널(DELETE)로 바꿔 한 파일로 닫는다. 서버는 열 때 다시 WAL 로 바꾼다(store._open).
         dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()
@@ -104,6 +105,32 @@ def backup(db=None, out_dir=None, keep=None):
     return dst, info
 
 
+SEQ_JUMP = 1000000      # 옛 DB 없이 복원할 때 seq 를 띄우는 폭
+
+
+def server_lock_path(db):
+    """서버(`python3 -m server.app`)가 떠 있는 동안 쥐는 잠금 파일."""
+    return pathlib.Path(str(db) + ".server.lock")
+
+
+def server_running(db):
+    """그 DB 로 서버가 떠 있나 — 서버가 쥔 flock 으로 본다(쉬는 순간에도 정확하다)."""
+    p = server_lock_path(db)
+    if not p.exists():
+        return False
+    try:
+        import fcntl
+    except ImportError:            # Windows — 서버는 macOS 에서 돈다. 잠금 확인 없이 SQLite 검사만
+        return False
+    with open(p, "a+") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return False
+
+
 def _shm_held(shm):
     """다른 프로세스의 SQLite 연결이 `-shm` 을 쥐고 있나. 연결은 열려 있는 동안 shm 128번째 바이트(DMS)에
     읽기 잠금을 둔다 — 배타 잠금이 안 잡히면 누가 연 것이다. True/False, 알 수 없으면(Windows) None.
@@ -128,11 +155,13 @@ def _shm_held(shm):
 
 
 def _in_use(db):
-    """다른 프로세스가 DB 를 열고 있으면 True.
+    """서버가 떠 있으면 True.
 
-    WAL 모드에서는 BEGIN EXCLUSIVE 가 읽는 쪽을 막지 않아 잠금만으로는 돌고 있는 서버를 못 알아본다
-    (검토 1). 서버는 시작 스레드의 연결을 늘 열어 두므로 `<db>-shm` 이 있으면 쓰는 중으로 본다.
-    (서버가 죽은 뒤 남은 `-shm` 이면 --force 로 넘어간다.)"""
+    1) 서버가 쥔 `<db>.server.lock` flock 이 있으면 그것을 믿는다(쉬는 순간에도 정확 — 통합 F).
+    2) 아니면 `-shm` 을 누가 쥐고 있나(세션 A): WAL 에서는 BEGIN EXCLUSIVE 가 읽는 쪽을 못 막는다. SIGKILL 로 죽은
+       서버가 남긴 `-shm` 은 아무도 안 쥐므로 막지 않는다."""
+    if server_lock_path(db).exists() and server_running(db):
+        return True
     shm = pathlib.Path(str(db) + "-shm")
     if shm.exists():
         held = _shm_held(shm)
@@ -196,6 +225,11 @@ def restore(src, db=None, force=False, seq_floor=None):
     # **감시들이 이미 지나간 seq** 를 다시 받는다 → since=<커서> 로는 영영 안 보인다(누락).
     # 지금 DB 가 내준 가장 큰 seq(또는 --seq-floor) 뒤에서 이어 매긴다.
     floor = max(_seq_high(saved) if saved else 0, seq_floor or 0)
+    if not saved and seq_floor is None:
+        # 옛 DB 를 잃었다 — 감시들이 어디까지 갔는지 모른다. 백업의 seq 에서 이어 매기면 그 사이 번호가
+        # 감시 커서 이하라 새 편지를 조용히 놓친다(통합 F 2라운드 장애 훈련). 크게 띄운다(커서 건너뜀은 무해).
+        floor = _seq_high(src) + SEQ_JUMP
+        print("ℹ️ 이전 DB 가 없어 다음 편지 번호를 %d 뒤로 띄운다(--seq-floor 로 정할 수 있다)" % floor)
     tmp = target.with_name(target.name + ".restore-tmp")
     if tmp.exists():
         tmp.unlink()

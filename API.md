@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | 1 | 편지 목록 응답 | 「`next_cursor` 포함」만 | `{board, letters:[…], next_cursor:"<문자열>", has_more}`. 오래된 순, 빈 쪽이면 `next_cursor` = 받은 `since` | 클라이언트: `has_more:false` 면 쪽 넘김 멈춤 |
 | 2 | 같은 id 재전송 | 「중복으로 무시」 | 새로 저장 **201** `duplicate:false`, 같은 id 재전송 **200** `duplicate:true` + 처음 것의 `id`·`created_at`(본문이 달라도 처음 것이 정본). 같은 id·다른 `from` 은 **409** `id_conflict` = 성공 아님 | 클라이언트: 200 `duplicate` = 「중복 무시」 성공(코드 0), 409 = 충돌 오류(코드 2). 웹: 같은 화면 재전송은 같은 id |
-| 3 | 게시판 목록 | 없음 | **`GET /v0/boards`** → `{boards:[{address, url}]}`. 관리자 = 전부, 게시판 토큰 = 자기 것 | 웹: 로그인 때 토큰 확인을 `/v0/boards` 로(이전: 설정의 첫 게시판 목록) |
+| 3 | 게시판 목록 | 없음 | **`GET /v0/boards`** → `{boards:[{address, url}]}`. 관리자 = 전부, 게시판 토큰 = 자기 것 | 웹: 로그인 때 토큰 확인은 `GET /v0/boards/user/letters?limit=1`(관리자만 200) |
 | 4 | 편지 id 안 `:` | `YYMMDD-HHMMSS_<from>_<6자리>` (`<from>` 표기 미정) | **새 id** 의 `<from>` 은 `:`→`__` (`261105-122210_role__coordinator_119658`) — 서버·클라이언트·웹 모두. 서버는 `:` 가 든 **옛 id 도 받는다**(`[A-Za-z0-9_.:@-]`). 같은 id 는 바꾸지 않고 그대로 보낸다(바꿔 다시 올리면 두 통이 된다). URL 에서는 `%3A`. export `filename` 은 `:`→`__`(Windows 안전), frontmatter `id:` 는 원래 값 | 클라이언트·웹: 새 id 를 `role__coordinator` 꼴로. 서버: `:` id 수용·파일명 변환(세션 A 68adbee) |
 | 5 | 토큰 오류 | 없음 | 토큰 없음·틀림·폐기 **401** `unauthorized`, 남의 게시판·남의 `from` **403** `forbidden`. `/v0/health` 만 토큰 없이 | 클라이언트: 401/403 을 구분해 알리고 코드 2(폴백 안 함). ASCII 아닌 토큰은 죽지 않고 401 과 같이. 웹: 403 문구 |
 | 6 | 장기 폴링 | 없음(몇 초 폴링) | 목록에 **`wait=<초>`**(최대 30): 줄 편지가 없으면 그 게시판 앞 새 편지가 생길 때까지 붙들었다 답한다. 시간이 다 되면 빈 목록 | 클라이언트 `board_watch --wait`(기본 25, 0=끔). 장기 폴링 중엔 `--interval` 만큼 쉬지 않음. 서버가 `wait` 를 무시하면 간격 폴링으로. `--baseline` 첫 폴링은 장기 폴링 안 함(기다리는 사이 온 편지가 기준에 묻히던 결함) |
@@ -34,6 +34,19 @@
 | 23 | 크기 상한 | 「1MB」 | 요청 본문 8MB(한글 `\uXXXX` 이스케이프 여유), `body_md` 는 UTF-8 **1MB**, 넘으면 413(16MB 까지는 읽어 버리고 답한다). 목록·export **한 쪽은 8MB** 를 넘지 않게 앞에서 자르고 `has_more: true` | 클라이언트: `has_more` 를 끝까지 따라간다(이미 그렇게 함) |
 | 24 | 상태·지표 | `/v0/health` | ⊕ `GET /healthz` → `ok`(DB 를 읽을 수 있으면 200, 아니면 503), ⊕ `GET /metrics`(=`/v0/metrics`) Prometheus 텍스트(경로별 요청 수·지연 히스토그램·편지 수·대기 수). health 에 `schema_version`·`contract` | 운영(H): launchd·감시에 healthz |
 | 25 | 스키마 | 판 없음 | DB `meta.schema_version` = **2**. 서버가 시작할 때 차례로 올린다(편지가 있으면 먼저 `<db>.pre-v2-<시각>` 사본). DB 가 코드보다 새 판이면 시작하지 않는다 | 운영: `board-admin migrate` |
+| 26 | 목록 `has_more` | `len ≥ limit` (마지막 쪽이 꽉 차면 true) | limit+1 로 읽어 **정확히**: 마지막 쪽이면 false(바이트 상한으로 잘렸으면 true) | 서버(통합 F 검토) |
+| 27 | `wait` | 정수 초만(소수면 400) | **수**(소수 허용), 최대 30 | 서버(통합 F) |
+| 28 | 커서가 서버보다 앞 | 빈 목록·`next_cursor`=since (감시가 영영 조용히 놓침) | **409 `cursor_ahead`** `{cursor:"<서버 마지막>"}` — 새 DB·seq-floor 없는 복원 뒤. 받으면 커서를 버리고 처음부터(알린 id 로 중복 거름) | 서버·`board_watch`(통합 F) |
+| 29 | `user` 의 접두어 없는 이름 매칭 | `to:["user"]` 가 `role:user` 게시판에도 뜸 | `user` 는 stem 매칭에서 뺀다 | 서버(통합 F) |
+| 30 | 5xx | 웹: 오류로 보고 보낼 편지함 항목을 버림 | **5xx·408·429 = 다시 시도**(파이썬 클라이언트와 같다). 웹 보낼 편지함은 남겼다가 다시 보냄, flush 중 새 항목 보존 | 웹(통합 F) |
+| 31 | 운영 | — | 서버는 떠 있는 동안 `<DB>.server.lock` flock — `restore` 는 그것으로 판단(죽은 뒤 남은 `-shm` 에 안 속음). 긴 폴링은 기다리는 동안 DB 연결을 놓는다(대기 1건 = fd 1). 서버는 시작 때 열린 파일 상한을 4096 으로 | 서버·`server/install_macos.sh`(통합 F) |
+| 32 | 폰 게시판 목록 | 게시판마다 목록을 끝까지 받아 셈(80게시판 요청 260·760MB) | `GET /v0/boards?reader=user&user=1` 한 번(14번의 `unread`) | 웹(통합 F) |
+| 33 | 대신 읽는 이의 안 읽음 | `reader=user` 면 폰이 보낸 답장도 「안 읽음」 | `reader` 가 그 게시판이 아니면 **reader 가 보낸 편지는 안 읽음에서 뺀다**(목록 `state=unread`·통계 `unread` 둘 다) | 서버·웹(통합 F 2라운드) |
+| 34 | 게시판 목록의 접두어 없는 이름 | `to: staff-29` 가 게시판 `staff-29` 로 따로 나옴(80명 → 목록 160개) | 받는 이 중 `<종류>:<이름>` 과 `user` 만 게시판으로 센다(접두어 없는 이름은 `role:`·`proj:` 게시판이 받는다) | 서버(통합 F 2라운드) |
+| 35 | 커서가 서버보다 앞(전체·내보내기) | `/v0/letters`·`/v0/export` 는 검사 없음 | 28번과 같은 **409 `cursor_ahead`** — `vault_export --state` 는 처음부터 다시, ntfy 다리는 서버 커서로 맞춤 | 서버·tools·web/tools(통합 F 2라운드) |
+| 36 | 옛 DB 없이 복원 | `--seq-floor` 를 안 주면 백업의 seq 에서 이어 매김 → 감시 커서 이하 번호라 새 편지를 조용히 놓침 | 옛 DB 가 없고 `--seq-floor` 도 없으면 다음 번호를 **백업 최대 + 1,000,000** 으로 띄운다 | `server.backup restore`(통합 F 2라운드) |
+| 37 | 클라이언트 운영 | — | `board_watch --check`(설치 확인: 알린 것으로 안 적음), 첫 실행 회수분은 지연 기록에서 뺌(`backlog: true`), 깨진 상태 파일 경고·꼴 검사·fsync, 폴백 깨움은 볼트 편지 frontmatter id 도 알린 것으로, 복구 직전 볼트 한 번 더, `board_inbox --ack` 는 그 편지 초인종을 지움, 초인종 열쇠 `:`→`__`, 없는 파일 보내기 = 코드 2 | 클라이언트(통합 F 2라운드) |
+| 38 | 볼트 가져오기 | `--ack closed` 만 | ⊕ `--ack closed+broadcast` — 열린 방송도 읽음(P3 첫날 80명이 묵은 방송으로 깨지 않게). 접두어 없는 `from` 은 서버 게시판 중 이름이 같은 것이 하나면 그 주소 | tools(통합 F 2라운드) |
 
 ## 끝점 요약
 
@@ -96,6 +109,7 @@
 - `impact`: `low|medium|high` 또는 빈 문자열.
 - ⊕ `meta`: 그 밖의 frontmatter 키(순서 보존). 볼트 편지를 손실 없이 옮기고 export 에서 되살리는 데 쓴다. 키는 `[A-Za-z_][A-Za-z0-9_-]*`.
   - `meta._fm` 은 예약: 표준형으로 못 되살리는 원문 모양(`text` = frontmatter 원문, `sep` = 닫는 `---` 뒤 빈 줄, `eof_nl`, `crlf`). `server/letterfmt.parse_markdown` 이 채운다. 손으로 넣지 않아도 된다. frontmatter 로는 안 나간다.
+- ⊕ `ack_for`: 주소 목록(관리자만, 아니면 403). 저장과 **같은 트랜잭션**에서 그 게시판들의 ack 를 편지 생성 시각으로 기록한 뒤 감시를 깨운다 → 이미 닫힌 볼트 편지를 가져올 때 긴 폴링 감시가 깨지 않는다. 같은 id 가 이미 있으면(중복) 무시한다. 이렇게 들어온 편지는 푸시 훅을 부르지 않는다. 응답에 `acked_for`. (세션 H, `tools/vault_import.py --ack`)
 - `id`: 영숫자·`_`·`.`·`:`·`@`·`-` 만, 200자 이하. `:` 는 옛 클라이언트 id 호환용 — 새 id 는 `__` 를 쓴다(URL 에서는 그대로 또는 `%3A`). 없으면 서버가 `YYMMDD-HHMMSS_<from>_<6자리>` 로 만든다. `<from>` 은 `:` → `__` (예: `261105-122210_role__coordinator_119658`).
 - 멱등: 같은 `id` 가 이미 있으면 **저장하지 않고** 처음 것의 `id`·`created_at` 을 준다(본문이 달라도 처음 것이 정본). 같은 id 를 다른 `from` 이 보내면 409.
 - 마스킹: `subject`·`body_md`·`meta` 의 문자열에서 키·토큰 패턴을 `[MASKED]` 로 바꾸고 개수를 센다.

@@ -183,6 +183,13 @@ def addr_stem(addr):
     return addr.split(":", 1)[-1]
 
 
+def match_stem(board):
+    """접두어 없는 이름 매칭용 stem. 특수 주소 `user`(폰)는 stem 매칭에서 뺀다 —
+    안 그러면 `to: ["user"]` 편지가 `role:user`·`proj:user` 게시판에도 뜬다(통합 F 검토)."""
+    stem = addr_stem(board)
+    return board if stem == USER else stem
+
+
 def addr_to_url(addr):
     return addr.replace(":", "__")
 
@@ -547,12 +554,13 @@ class Store:
         direct = {}
         for a, n, mx, unread, open_n in c.execute(
                 "SELECT r.address, COUNT(*), MAX(r.letter_seq),"
-                " SUM(CASE WHEN a.letter_seq IS NULL THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN a.letter_seq IS NULL"
+                "  AND (? IS NULL OR r.address = ? OR l.from_addr != ?) THEN 1 ELSE 0 END),"   # 읽는 이가 보낸 편지 빼기(통합 F)
                 " SUM(CASE WHEN l.status = 'open' THEN 1 ELSE 0 END)"
                 " FROM recipients r JOIN letters l ON l.seq = r.letter_seq"
                 " LEFT JOIN acks a ON a.letter_seq = r.letter_seq"
                 "  AND a.address = COALESCE(?, r.address)"
-                " WHERE r.address != 'all' GROUP BY r.address", (reader,)):
+                " WHERE r.address != 'all' GROUP BY r.address", (reader, reader, reader, reader)):
             direct[a] = (n, mx, unread or 0, open_n or 0)
         # 방송 — 몇 안 되니 파이썬에서 게시판마다 bisect 로 센다
         bseqs, bopen, own, own_open = [], [], {}, {}
@@ -602,6 +610,8 @@ class Store:
             else:
                 acked_vis = after(racked, f) - sum(1 for x in mine_own if x > f and x in racked_set)
                 bun = vis - acked_vis
+                if b != reader:              # 읽는 이(폰)가 보낸 방송은 그에게 안 읽음이 아니다(통합 F 2라운드)
+                    bun -= sum(1 for x in own.get(reader, []) if x > f and x not in racked_set)
             bmax = None
             if vis:
                 i = len(bseqs) - 1
@@ -640,7 +650,7 @@ class Store:
     def _board_stats(self, board, reader=None):
         with self._read_gate:
             reader = reader or board
-            stem = addr_stem(board)
+            stem = match_stem(board)
             first = self._first_seq(board)
             mine = """
                 SELECT letter_seq AS seq FROM recipients WHERE address IN (?, ?)
@@ -652,11 +662,11 @@ class Store:
             c = self.conn
             row = c.execute(
                 "SELECT COUNT(*), MAX(m.seq),"
-                " SUM(CASE WHEN a.letter_seq IS NULL THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN a.letter_seq IS NULL AND l.from_addr != ? THEN 1 ELSE 0 END),"
                 " SUM(CASE WHEN l.status = 'open' THEN 1 ELSE 0 END)"
                 " FROM (%s) m JOIN letters l ON l.seq = m.seq"
                 " LEFT JOIN acks a ON a.letter_seq = m.seq AND a.address = ?" % mine,
-                args + [reader]).fetchone()
+                [reader if reader != board else ""] + args + [reader]).fetchone()   # 읽는 이가 보낸 편지는 「안 읽음」이 아니다(폰 답장, 통합 F 2라운드)
             n, last_seq, unread, open_n = row[0], row[1], row[2] or 0, row[3] or 0
             last_in = c.execute("SELECT created_at FROM letters WHERE seq = ?",
                                 (last_seq,)).fetchone() if last_seq else None
@@ -751,6 +761,14 @@ class Store:
                              % principal["address"])
         to = _as_list(data.get("to"), "to")
         cc = _as_list(data.get("cc"), "cc")
+        # ⊕ ack_for (관리자만): 저장과 같은 트랜잭션에서 이 게시판들의 읽음을 기록한다.
+        #   볼트에서 이미 닫힌 편지를 가져올 때, 긴 폴링 감시가 ack 보다 먼저 깨는 것을 막는다.
+        ack_for = _as_list(data.get("ack_for"), "ack_for")
+        if ack_for and not principal["admin"]:
+            raise StoreError(403, "forbidden", "ack_for 는 관리자 토큰만 쓴다")
+        for a in ack_for:
+            if a != USER:
+                _check_addr(a, "ack_for", allow_stem=False)
         if not to:
             raise StoreError(400, "bad_request", "to 가 비었다")
         for a in to:
@@ -822,6 +840,9 @@ class Store:
                     for pos, a in enumerate(lst):
                         c.execute("INSERT INTO recipients(letter_seq, address, kind, pos)"
                                   " VALUES (?,?,?,?)", (seq, a, kind, pos))
+                for a in ack_for:
+                    c.execute("INSERT OR IGNORE INTO acks(letter_seq, address, acked_at, acked_ms)"
+                              " VALUES (?,?,?,?)", (seq, a, iso(dt), epoch_ms(dt)))
         if seq is not None:
             self.notifier.publish(seq, from_addr, to, cc)   # 커밋 뒤 — 깬 쪽이 바로 읽는다
         if seq is None:
@@ -831,7 +852,11 @@ class Store:
             return existing, False
         summary = {"id": use_id, "created_at": iso(dt), "masked_count": masked,
                    "from": from_addr, "seq": seq}
-        if self.listeners:
+        if ack_for:
+            summary["acked_for"] = ack_for
+        # 받는 쪽이 모두 이미 읽음으로 들어온 가져오기 편지(방송 포함)는 푸시하지 않는다. 일부만 덮으면 푸시한다.
+        silent = bool(ack_for) and (to == [BROADCAST] or set(to + cc) <= set(ack_for))
+        if self.listeners and not silent:
             info = dict(summary, to=to, cc=cc, subject=subject, impact=impact,
                         for_program=for_program)
             for fn in list(self.listeners):
@@ -925,7 +950,7 @@ class Store:
 
         reader: 읽음 판정을 누구 ack 로 할지(기본 board 자신). 폰(관리자)은 `user`."""
         reader = reader or board
-        stem = addr_stem(board)
+        stem = match_stem(board)
         # 부하 시험(tests/load cold): 옛 판은 letters 를 seq 순으로 **전부** 훑으며 편지마다 recipients 를
         # 찾아봤다 — 편지 10만 통이면 since=0 한 쪽에 수백 ms. 이제 recipients(address, letter_seq)
         # 색인에서 내 앞 seq 만 뽑아 쪽 크기만큼 자른 뒤 그 편지만 읽는다.
@@ -946,6 +971,10 @@ class Store:
             where.append("NOT EXISTS (SELECT 1 FROM acks a WHERE a.letter_seq = c.seq"
                          " AND a.address = ?)")
             args.append(reader)
+            if reader != board:
+                # 남의 게시판을 대신 읽는 이(폰 user)가 보낸 편지는 그에게 「안 읽음」이 아니다(통합 F 2라운드)
+                where.append("NOT EXISTS (SELECT 1 FROM letters o WHERE o.seq = c.seq AND o.from_addr = ?)")
+                args.append(reader)
         if status:
             where.append("EXISTS (SELECT 1 FROM letters s WHERE s.seq = c.seq AND s.status = ?)")
             args.append(status)
@@ -1026,10 +1055,12 @@ class Store:
         return r["m"]
 
     def boards(self):
-        """알려진 게시판 주소: 토큰이 있거나 편지를 받았거나 보낸 주소."""
+        """알려진 게시판 주소: 토큰이 있거나 편지를 받았거나 보낸 주소.
+        접두어 없는 받는 이(`staff-29`)는 게시판이 아니다 — `role:staff-29` 등이 받는다(80명 이전 때 목록이 2배가 되던 것)."""
         rows = self.conn.execute("""
             SELECT address FROM tokens WHERE address IS NOT NULL AND revoked_at IS NULL
             UNION SELECT address FROM recipients WHERE address != 'all'
+                                               AND (address LIKE '%:%' OR address = 'user')
             UNION SELECT from_addr FROM letters
             ORDER BY 1""").fetchall()
         return [r[0] for r in rows]
@@ -1209,7 +1240,7 @@ class Notifier:
             return True
         if len(self.recent) == self.KEEP and after_seq < self.recent[0][0]:
             return True
-        stem = addr_stem(board)
+        stem = match_stem(board)
         for seq, frm, rcpt, bc in reversed(self.recent):
             if seq <= after_seq - 256:     # 뒤바뀜은 동시 올리기 몇 통 폭 — 넉넉히 끊는다
                 break
@@ -1235,7 +1266,7 @@ class Notifier:
 
 def why_mine(letter, board):
     """이 편지가 board 앞인 갈래: to / cc / 방송(all)."""
-    stem = addr_stem(board)
+    stem = match_stem(board)
     why = []
     if board in letter["to"] or stem in letter["to"]:
         why.append("to")
