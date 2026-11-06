@@ -166,7 +166,7 @@ class SendTest(Base):
             self.assertEqual(code, 0, err)
             text = read(p)
             lid = re.search(r"^id: (\S+)$", text, re.M).group(1)
-            self.assertRegex(lid, r"^\d{6}-\d{6}_role__lead_\d{6}$")
+            self.assertEqual(lid, "letter")   # id 없음 → 파일 이름
             self.assertTrue(text.startswith("---\ntype: handoff\n"))
             self.assertTrue(text.endswith(SAMPLE.split("---\n", 2)[2]))   # 본문은 그대로
             code, out, _ = call(board_send.main, [p])                      # 재전송

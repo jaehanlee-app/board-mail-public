@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 from server import letterfmt, masking  # noqa: E402
 from server.store import ID_RE, IMPACTS, _as_list  # noqa: E402
+from client import board_common as _bc  # noqa: E402
 
 HINT_KEY = "vault_fmt"
 META_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]*$")
@@ -61,20 +62,7 @@ def parse_fm(fm_body):
     return d
 
 
-def derive_id(rel_path):
-    """frontmatter 에 id 가 없을 때 — 파일 이름(확장자 뺀 것)을 id 로. 못 쓰는 글자면 바꾸고 해시를 붙인다.
-
-    폴더 경로는 넣지 않는다: 볼트에서 파일을 `archive/…` 로 옮겨도 id 가 그대로라, 내보내기가 「다른 이름으로
-    있음」을 알아보고 다시 가져와도 중복이 된다. 하위 폴더에 이름이 같은 다른 편지가 있으면 가져오기가
-    그 실행 안에서만 `unique_id` 로 푼다(vault_import.plan)."""
-    stem = pathlib.PurePosixPath(rel_path).name
-    if stem.endswith(".md"):
-        stem = stem[:-3]
-    if ID_RE.match(stem):
-        return stem
-    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "-", stem).strip("-._")[:150]
-    h = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:10]
-    return ("%s-%s" % (safe, h)) if safe else ("v-" + h)
+derive_id = _bc.derive_id   # 정본은 client/board_common (클라이언트 단독 동작 위해 표준 라이브러리만)
 
 
 def unique_id(rel_path):

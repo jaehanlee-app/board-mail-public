@@ -7,7 +7,8 @@ frontmatter 에서 읽는 것: from · to · cc · subject · impact · for_prog
     나머지 필드(type·status·needs_review 등)는 `meta` 로 보낸다 → 서버 export 가 볼트 원문 + `id:` 로 되살린다.
     (--no-meta 면 뺀다.)
 
-멱등: frontmatter 에 `id:` 가 없으면 `YYMMDD-HHMMSS_<from>_<6자리>` 를 만들어 **보내기 전에**
+멱등: frontmatter 에 `id:` 가 없으면 **파일 이름에서** id 를 만든다(볼트 가져오기와 같은 규칙 `board_common.derive_id`)
+    — 그래서 가져오기와 board_send 로 같은 파일을 올려도 한 통이다. 표준입력이면 `YYMMDD-HHMMSS_<from>_<6자리>`. 만든 id 는 **보내기 전에**
     파일 frontmatter 에 적어 둔다. 그래서 재전송해도 같은 id → 서버가 중복으로 무시한다.
     볼트 사본(WP4)과도 같은 id 로 대조된다. 파일을 고치기 싫으면 --no-write-id.
 
@@ -134,7 +135,7 @@ def main(argv=None):
         return 2
 
     if "id" not in letter:
-        letter["id"] = bc.new_letter_id(letter["from"])
+        letter["id"] = bc.derive_id(a.file) if a.file != "-" else bc.new_letter_id(letter["from"])
         if a.file != "-" and not a.no_write_id and not a.dry_run:
             write_id(a.file, text, letter["id"])
 

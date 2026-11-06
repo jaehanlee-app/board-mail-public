@@ -12,6 +12,7 @@ import time
 import unittest
 import urllib.parse
 
+from client import board_common  # noqa: E402
 from tests.contract.harness import TOKENS, LiveServer, run_client, spawn_client, tok
 
 ADMIN = TOKENS["admin"]
@@ -120,7 +121,7 @@ class Idempotent(Base):
         m = re.search(r"(?m)^id: (\S+)$", p.read_text(encoding="utf-8"))
         self.assertTrue(m, "보내기 전에 id 를 파일에 적어야 한다")
         lid = m.group(1)
-        self.assertRegex(lid, r"^\d{6}-\d{6}_role__lead_\d{6}$")
+        self.assertEqual(lid, board_common.derive_id("편지.md"))   # id 없음 → 파일 이름(가져오기와 같음)
         r2 = self.client("board_send", str(p), token=tok("role:lead"))
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("중복 무시", r2.stdout)

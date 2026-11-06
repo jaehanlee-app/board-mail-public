@@ -113,7 +113,7 @@ class RealServerTest(Base):
         code, out, err = self.send_as(TOKENS["boards"]["role:coordinator"], p)
         self.assertEqual(code, 0, err)
         lid = [l.split(": ", 1)[1] for l in read(p).splitlines() if l.startswith("id: ")][0]
-        self.assertRegex(lid, r"^\d{6}-\d{6}_role__coordinator_\d{6}$")
+        self.assertEqual(lid, "sample")   # id 없음 → 파일 이름
         req = urllib.request.Request(f"{self.srv.url}/v0/letters/{lid}/md",
                                      headers={"Authorization": "Bearer " + TOKENS["admin"]})
         md = urllib.request.urlopen(req).read().decode("utf-8")

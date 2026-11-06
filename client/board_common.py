@@ -14,6 +14,7 @@
 주소별 파일을 두고, 한 세션뿐이면 `token` 하나로 충분하다. 토큰은 편지 본문·로그에 찍지 않는다.
 """
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -482,3 +483,24 @@ def first_heading(body):
         if line.startswith("# "):
             return line[2:].strip()
     return ""
+
+
+# 서버(server/store.ID_RE)와 같은 규칙 — 같음은 tests/roundtrip/test_with_client 가 확인한다.
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,199}$")
+
+
+def derive_id(rel_path):
+    """frontmatter 에 id 가 없을 때 — 파일 이름(확장자 뺀 것)을 id 로. 못 쓰는 글자면 바꾸고 해시를 붙인다.
+    볼트 가져오기(tools/vaultfmt)와 board_send 가 함께 쓴다 → 같은 파일은 어느 길로 올려도 같은 id.
+
+    폴더 경로는 넣지 않는다: 볼트에서 파일을 `archive/…` 로 옮겨도 id 가 그대로라, 내보내기가 「다른 이름으로
+    있음」을 알아보고 다시 가져와도 중복이 된다. 하위 폴더에 이름이 같은 다른 편지가 있으면 가져오기가
+    그 실행 안에서만 `unique_id` 로 푼다(vault_import.plan)."""
+    stem = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
+    if stem.endswith(".md"):
+        stem = stem[:-3]
+    if ID_RE.match(stem):
+        return stem
+    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "-", stem).strip("-._")[:150]
+    h = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:10]
+    return ("%s-%s" % (safe, h)) if safe else ("v-" + h)

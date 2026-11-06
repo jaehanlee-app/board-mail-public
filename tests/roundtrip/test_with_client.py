@@ -61,13 +61,55 @@ class WithClient(unittest.TestCase):
             r = run(ROOT / "tools" / "vault_export.py", vault, "--report", rep)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             c = json.loads(rep.read_text(encoding="utf-8"))["counts"]
-            self.assertEqual((c["new"], c["same"], c["in_vault"]), (0, 1, 1), r.stdout)
+            self.assertEqual((c["new"], c["same"], c["in_vault"]), (0, 2, 0), r.stdout)  # id = 파일 이름 → <id>.md 와 같다
             self.assertEqual(sorted(p.name for p in vault.iterdir()),
                              ["261104_meta-to-infra_approve.md", "261105_infra-to-meta_reply.md"])
             rep = d / "imp.json"
             r = run(ROOT / "tools" / "vault_import.py", vault, "--report", rep)
             c = json.loads(rep.read_text(encoding="utf-8"))["counts"]
             self.assertEqual((c["new"], c["duplicate"]), (0, 2), r.stdout)
+        finally:
+            srv.close()
+            tmp.cleanup()
+
+    def test_no_id_import_send_import_one_copy(self):
+        """id 없는 파일: 가져오기 → board_send → 가져오기 해도 게시판엔 한 통 (id 를 파일 이름으로 맞춘다)."""
+        from server.tests.helpers import LiveServer
+        srv = LiveServer()
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            d = pathlib.Path(tmp.name)
+            cfg, vault = d / "cfg", d / "vault"
+            (cfg / "tokens").mkdir(parents=True)
+            vault.mkdir()
+            (cfg / "server").write_text(srv.base + "\n")
+            for a in ("role:coordinator", "role:lead"):
+                (cfg / "tokens" / a.replace(":", "__")).write_text(srv.store.issue_token(a)["token"] + "\n")
+            env = dict(os.environ, BOARD_MAIL_HOME=str(cfg), BOARD_MAIL_URL=srv.base,
+                       BOARD_MAIL_ADMIN_TOKEN=srv.store.issue_token(admin=True)["token"],
+                       PYTHONIOENCODING="utf-8")
+            for k in ("BOARD_URL", "BOARD_TOKEN", "BOARD_MAIL_TOKEN"):
+                env.pop(k, None)
+
+            def run(*args):
+                return subprocess.run([sys.executable] + [str(x) for x in args], env=env, cwd=str(ROOT),
+                                      capture_output=True, text=True, timeout=40)
+
+            letter = vault / "261106_infra-to-meta_dedupe.md"
+            letter.write_text("---\ntype: reply\nfrom: role:lead\nto: role:coordinator\ncreated: 261106\n"
+                              "updated: 261106\nstatus: open\nimpact: low\n---\n\n# 한 통만\n\n확인.\n",
+                              encoding="utf-8")
+            r = run(ROOT / "tools" / "vault_import.py", vault, "--quiet")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run(CLIENT / "board_send.py", letter, "--no-ring")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run(ROOT / "tools" / "vault_import.py", vault, "--quiet")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            ids = [row[0] for row in srv.store.conn.execute("SELECT id FROM letters").fetchall()]
+            self.assertEqual(ids, ["261106_infra-to-meta_dedupe"])
+            from client import board_common
+            from server.store import ID_RE
+            self.assertEqual(board_common.ID_RE.pattern, ID_RE.pattern)
         finally:
             srv.close()
             tmp.cleanup()
