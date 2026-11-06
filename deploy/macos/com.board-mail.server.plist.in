@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 틀 파일: deploy/macos/install.sh 가 @…@ 를 채워 ~/Library/LaunchAgents/ 에 깐다. 손으로 고치지 말고 install.sh 를 다시 돌려라. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>@LABEL_PREFIX@.server</string>
+@USERNAME_KEY@
+  <key>WorkingDirectory</key><string>@REPO@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@REPO@/deploy/macos/run_server.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>@UHOME@</string>
+    <key>BOARD_MAIL_REPO</key><string>@REPO@</string>
+    <key>BOARD_MAIL_PYTHON</key><string>@PYTHON@</string>
+    <key>BOARD_MAIL_DB</key><string>@DB@</string>
+    <key>BOARD_MAIL_PORT</key><string>@PORT@</string>
+    <key>BOARD_MAIL_BIND</key><string>@BIND@</string>
+    <key>BOARD_MAIL_LOG_DIR</key><string>@LOGDIR@</string>
+    <key>BOARD_MAIL_LOG</key><string>@LOGDIR@/server.log</string>
+    <key>BOARD_MAIL_BACKUP_DIR</key><string>@BACKUPDIR@</string>
+    <key>BOARD_MAIL_BACKUP_KEEP</key><string>@BACKUPKEEP@</string>
+    <key>BOARD_MAIL_EXPORT_DIR</key><string>@EXPORTDIR@</string>
+    <key>BOARD_MAIL_IMPORT_DIR</key><string>@IMPORTDIR@</string>
+    <key>BOARD_MAIL_URL</key><string>@LOCALURL@</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LANG</key><string>ko_KR.UTF-8</string>
+    <key>PYTHONIOENCODING</key><string>utf-8</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <!-- 부팅·로그인 때 켜고, 어떤 이유로 끝나도(충돌·Tailscale 늦음) 다시 띄운다 -->
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- 다시 띄우기 전 최소 간격(초). 계속 죽을 때 CPU 를 태우지 않는다 -->
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
+  <!-- run_server.sh 가 server.log 로 옮기기 전의 오류만 여기에 남는다 -->
+  <key>StandardOutPath</key><string>@LOGDIR@/launchd-server.out</string>
+  <key>StandardErrorPath</key><string>@LOGDIR@/launchd-server.out</string>
+</dict>
+</plist>

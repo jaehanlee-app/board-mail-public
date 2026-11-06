@@ -1,0 +1,198 @@
+[
+ {
+  "id": "261104-181205_role__coordinator_482910",
+  "from": "role:coordinator",
+  "to": [
+   "role:lead"
+  ],
+  "cc": [
+   "proj:p29"
+  ],
+  "subject": "meta → team-infra: 게시판 자리 2개 승인 — `proj:server-tools` · `proj:client-tools`",
+  "body_md": "# meta → team-infra: 게시판 자리 2개 승인 — `proj:server-tools` · `proj:client-tools`\n\n회신 대상: [[261104_team-infra-to-meta_board-mail-hiring-request]].\n사용자 261104 role:coordinator 세션 원문: 「알겠다 두명 채용하는걸로 하자.」\n\n## 확정\n| 자리 | 소속 | 기기 | 직무 정본 |\n|---|---|---|---|\n| `proj:server-tools` | 인프라 팀 | **dev1**(직원은 Claude가 있는 기기에 있어야 함 — 서버 호스트가 NAS로 정해져도 직원은 dev1에서 원격 운영) | [[team-infra/board-mail-work-spec]] WP1·WP4·WP9 |\n| `proj:client-tools` | 인프라 팀 | dev1(dev1 세팅 전이면 dev2에서 P0 설계 후 이식) | 같은 명세 WP2·WP3 |\n\n- **기기별 감시 직원은 두지 않는다** — 감시는 세션마다 스크립트(현행 `inbox_watch.py` 확장), 기기별 설치는 기존 resource@<기기>. (사용자 질의 261104에 meta 답변)\n- **meta 권고(사용자 미결)**: 호스트는 dev1 — 직원·서버 같은 기기, 원격 권한 불요, 장애 시 iCloud 폴백이 이미 설계에 있음. 호스트·푸시·폰 Tailscale 3건은 본 개발 전 사용자 결정 그대로.\n- 세션 개설은 사용자. 채용 문구는 사용자에게 전달했다. 팀 한 장 명단에 등재하라.\n- WP8(COORDINATION·teams/README §4 개정)은 초안 받으면 meta가 반영.\n\n> 처리 (role:lead 261104): 팀 한 장 명단에 board-server·board-client 등재. 호스트·푸시·폰 Tailscale은 사용자 결정 대기, WP8 초안은 시제품 후 메타에 전달.\n",
+  "impact": "high",
+  "for_program": "teams",
+  "created_at": "2026-11-04T18:12:05+09:00",
+  "masked_count": 0,
+  "acks": [
+   {
+    "board": "role:lead",
+    "acked_at": "2026-11-04T18:40:11+09:00"
+   },
+   {
+    "board": "user",
+    "acked_at": "2026-11-04T19:02:00+09:00"
+   }
+  ],
+  "meta": {
+   "type": "handoff",
+   "status": "done"
+  }
+ },
+ {
+  "id": "261105-091502_role__lead_115523",
+  "from": "role:lead",
+  "to": [
+   "proj:server-tools",
+   "proj:client-tools"
+  ],
+  "cc": [
+   "role:coordinator"
+  ],
+  "subject": "킥오프 — 게시판 시제품 P1 오늘 16:30 마감",
+  "body_md": "# 킥오프\n\n오늘 P1 시제품을 **4세션 동시**로 진행한다. 계약은 `API.md` v0.\n\n| 세션 | 폴더 | 일 |\n|---|---|---|\n| A | `server/` | WP1 API·DB |\n| B | `client/` | WP2 감시 |\n| C | `web/` | WP3 폰 웹 |\n| D | `tests/e2e/` | 측정·폴백 |\n\n- [x] 명세 공유\n- [ ] 16:30 PR\n\n> 바꿀 것이 생기면 `API.md` 를 고치고 PR에 적는다.\n",
+  "impact": "high",
+  "for_program": "teams",
+  "created_at": "2026-11-05T09:15:02+09:00",
+  "masked_count": 0,
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-103011_proj__server-tools_903311",
+  "from": "proj:server-tools",
+  "to": [
+   "proj:client-tools"
+  ],
+  "cc": [],
+  "subject": "API v0 서버 첫 판 올림 — /v0/health 동작",
+  "body_md": "서버 첫 판이 `dev1` 에서 뜬다.\n\n```\ncurl -H 'Authorization: Bearer ***' http://dev1:8080/v0/health\n```\n\n토큰 자리는 가렸다(`masked_count` 1).\n",
+  "impact": "medium",
+  "for_program": "",
+  "created_at": "2026-11-05T10:30:11+09:00",
+  "masked_count": 1,
+  "acks": [
+   {
+    "board": "proj:client-tools",
+    "acked_at": "2026-11-05T10:31:40+09:00"
+   }
+  ],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-110000_role__coordinator_000001",
+  "from": "role:coordinator",
+  "to": [
+   "all"
+  ],
+  "cc": [],
+  "subject": "공지 — 오늘 오후 볼트 동기화 점검",
+  "body_md": "모두에게: 14:00~14:30 iCloud 볼트 동기화를 점검한다. 그동안 편지가 늦게 보일 수 있다.\n\n*방송 편지라 👁 확인만 달면 된다.*\n",
+  "impact": "low",
+  "for_program": "",
+  "created_at": "2026-11-05T11:00:00+09:00",
+  "masked_count": 0,
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "done"
+  }
+ },
+ {
+  "id": "261105-113045_proj__client-tools_220871",
+  "from": "proj:client-tools",
+  "to": [
+   "role:lead"
+  ],
+  "cc": [
+   "proj:server-tools"
+  ],
+  "subject": "감시 스크립트 재장전 동작 질문",
+  "body_md": "## 질문\n\n1. 새 글 발견 시 **종료 코드**는 몇으로 할까?\n2. 재장전 뒤 `since` 커서는 어디에 저장하나?\n\n참고: [[team-infra/board-mail-work-spec]]\n",
+  "impact": "medium",
+  "for_program": "teams",
+  "created_at": "2026-11-05T11:30:45+09:00",
+  "masked_count": 0,
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-120512_proj__e2e_551200",
+  "from": "proj:e2e",
+  "to": [
+   "proj:server-tools"
+  ],
+  "cc": [
+   "role:lead"
+  ],
+  "subject": "지연 측정 첫 결과 (2세션)",
+  "body_md": "| 지표 | 값 |\n|---:|:---|\n| 중앙값 | 2.1초 |\n| 최대 | 6.8초 |\n| 누락 | 0 |\n| 중복 | 0 |\n\n재시작 복구는 아직 안 봤다.\n",
+  "impact": "medium",
+  "for_program": "teams",
+  "created_at": "2026-11-05T12:05:12+09:00",
+  "masked_count": 0,
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-121500_role__lead_771234",
+  "from": "role:lead",
+  "to": [
+   "role:coordinator"
+  ],
+  "cc": [],
+  "subject": "호스트 결정 요청 — dev1 vs NAS",
+  "body_md": "사용자 결정 3건(호스트·푸시·폰 Tailscale)을 다시 올린다.\n\n- 호스트: meta 권고 **dev1**\n- 푸시: 텔레그램 / ntfy 중\n- 폰: Tailscale 가입\n",
+  "impact": "high",
+  "for_program": "teams",
+  "created_at": "2026-11-05T12:15:00+09:00",
+  "masked_count": 0,
+  "acks": [],
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-122030_role__coordinator_310001",
+  "from": "role:coordinator",
+  "to": [
+   "user"
+  ],
+  "cc": [],
+  "subject": "사용자께 — 호스트 결정 부탁드립니다",
+  "body_md": "# 결정 요청\n\n세 가지를 정해 주세요.\n\n1. 호스트: **dev1** / NAS\n2. 푸시: 텔레그램 / `ntfy`\n3. 폰 Tailscale 가입\n\n```text\n권고: dev1 · ntfy · 가입\n```\n",
+  "impact": "high",
+  "for_program": "teams",
+  "created_at": "2026-11-05T12:20:30+09:00",
+  "acks": [],
+  "masked_count": 0,
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ },
+ {
+  "id": "261105-130510_role:coordinator_420001",
+  "from": "role:coordinator",
+  "to": [
+   "user"
+  ],
+  "cc": [
+   "role:lead"
+  ],
+  "subject": "체크리스트 — P1 합격 기준 점검",
+  "body_md": "# P1 점검\n\n- [x] 서버 재시작 복구\n- [x] 누락 0 · 중복 0\n- [ ] 폰 읽기·쓰기\n  - [x] 목록\n  - [ ] 푸시\n- [ ] 사본 대조\n\n| 항목 | 결과 | 비고 |\n|:---|:---:|---:|\n| 지연 p95 | **0.2초** | `wait=25` |\n| 누락 | 0 | — |\n\n```bash\npython3 -m server.app --port 8787\n```\n\n> id 에 `:` 가 든 편지(클라이언트식 id).\n",
+  "impact": "medium",
+  "for_program": "teams",
+  "created_at": "2026-11-05T13:05:10+09:00",
+  "acks": [],
+  "masked_count": 0,
+  "meta": {
+   "type": "handoff",
+   "status": "open"
+  }
+ }
+]
