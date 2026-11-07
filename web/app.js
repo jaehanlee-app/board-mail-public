@@ -67,7 +67,7 @@
   }
   function teamName(k) { for (var i = 0; i < TEAMS.length; i++) if (TEAMS[i].k === k) return TEAMS[i].n; return k || '팀 없음'; }
   function teamRank(k) { for (var i = 0; i < TEAMS.length; i++) if (TEAMS[i].k === k) return i; return k ? TEAMS.length : TEAMS.length + 1; }
-  function orgOf(b) { return { team: teamKey(b.team), is_lead: !!b.is_lead, display_name: b.display_name || '' }; }
+  function orgOf(b) { var d = b.display_name || ''; return { team: teamKey(b.team), is_lead: !!b.is_lead, display_name: d === b.address ? '' : d }; } // 이름을 모르면 서버가 주소를 그대로 준다 → 이름 없음으로
   // 게시판 배열 → {me, leads[], teams:[{k,n,lead[],members[],all[]}], none[]}. 팀 순서는 order('unread'|'fixed')
   function orgModel(bs, unreadOf, order) {
     var me = null, leads = [], by = {}, none = [];
@@ -241,7 +241,7 @@
           return typeof b === 'string' ? { address: b } : {
             address: b.address || b.addr || b.id || b.name, unread: trusted ? b.unread : undefined,
             last_activity: b.last_activity || null, letters: b.letters, open: b.open, label: b.label || '',
-            team: b.team || '', is_lead: !!b.is_lead, display_name: b.display_name || ''
+            team: b.team || '', is_lead: !!b.is_lead, display_name: b.display_name || '', registered: b.registered
           };
         });
       }).catch(function (e) {
@@ -841,6 +841,7 @@
       bs = list; finished = 0; byAddr = {}; bs.forEach(function (b) { byAddr[b.address] = b; });
       list.forEach(function (b) {
         var la = b.last_activity ? Date.parse(b.last_activity) || null : null;
+        if (b.registered === false && typeof b.unread !== 'number') b.unread = 0; // 게시판이 아직 없는 자리(조직 정보만) — 편지가 없다
         if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread, activity: la, letters: b.letters }; finished++; }
         else if (la) counts[b.address] = Object.assign({}, counts[b.address] || { address: b.address }, { activity: la });
       });
