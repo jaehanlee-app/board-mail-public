@@ -74,3 +74,26 @@ class TransientRead(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlowRead(unittest.TestCase):
+    def test_timeout_skips_file_and_continues(self):
+        import threading
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            for i in ("a", "b"):
+                (d / ("261108_%s.md" % i)).write_text(_letter("261108_" + i), encoding="utf-8")
+            gate = threading.Event()
+            orig = vault_import._read_once
+
+            def slow(p):
+                if str(p).endswith("261108_a.md"):
+                    gate.wait(30)           # iCloud 내려받기 멈춤 흉내
+                return orig(p)
+            real = vault_import.read_text
+            with mock.patch.object(vault_import, "_read_once", slow), \
+                    mock.patch.object(vault_import, "read_text", lambda p: real(p, timeout=0.3)):
+                items, skipped = vault_import.plan(d)
+            gate.set()
+            self.assertEqual([i["rel"] for i in items], ["261108_b.md"])
+            self.assertTrue(skipped and skipped[0].get("transient"))

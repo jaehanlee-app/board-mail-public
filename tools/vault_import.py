@@ -45,19 +45,45 @@ def scan(folder, recursive=False):
     return sorted((p for p in it if p.is_file()), key=lambda p: p.relative_to(folder).as_posix())
 
 
-def read_text(p, tries=3, wait=1.0):
+class ReadTimeout(OSError):
+    pass
+
+
+def _read_once(p):
+    with open(p, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def read_text(p, tries=3, wait=1.0, timeout=8.0):
     # newline="" — CRLF 도 그대로 읽어 바이트 왕복을 지킨다
-    # iCloud 가 내려받는 중이거나 다른 세션이 옮기는 중이면 OSError(EDEADLK·EAGAIN·ECANCELED·ENOENT…)가
-    # 잠깐 난다 — 짧게 재시도한다. 끝내 안 되면 OSError 를 그대로 올리고 부르는 쪽이 그 파일만 건너뛴다.
+    # iCloud 가 파일을 내려받는 중이면 읽기가 몇 초~몇 분 멈추거나 OSError(EDEADLK·EAGAIN·ECANCELED…)가 난다
+    # (2026-11-08: 옮겨진 gpu-alert 수백 통 때문에 2분 주기 import 가 멈췄다). 그래서
+    #  - 읽기를 별도 데몬 스레드에서 하고 timeout 초 안에 안 끝나면 ReadTimeout 으로 그 파일만 건너뛴다
+    #    (스레드는 계속 돌아 내려받기를 마치니 다음 틱엔 읽힌다),
+    #  - OSError 는 tries 번(wait 초 간격) 다시 읽는다. 끝내 안 되면 OSError 를 올리고 부르는 쪽이 그 파일만 건너뛴다.
+    import threading
     import time
     for i in range(tries):
-        try:
-            with open(p, encoding="utf-8", newline="") as f:
-                return f.read()
-        except OSError:
-            if i == tries - 1:
-                raise
-            time.sleep(wait)
+        box = {}
+
+        def work():
+            try:
+                box["text"] = _read_once(p)
+            except BaseException as e:  # noqa: BLE001
+                box["err"] = e
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            raise ReadTimeout("읽기가 %g초 안에 안 끝남(iCloud 내려받는 중?)" % timeout)
+        if "text" in box:
+            return box["text"]
+        e = box["err"]
+        if not isinstance(e, OSError):
+            raise e
+        if i == tries - 1:
+            raise e
+        time.sleep(wait)
 
 
 def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None,
@@ -66,6 +92,7 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
     unchanged: {rel: [mtime_ns, size]} — 같으면 읽지 않고 건너뛴다(--state)."""
     folder = pathlib.Path(folder)
     items, skipped = [], []
+    slow = 0
     for p in scan(folder, recursive):
         rel = p.relative_to(folder).as_posix()
         try:
@@ -87,6 +114,12 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             continue
         except OSError as e:   # 재시도 뒤에도 못 읽음 — 이 파일만 건너뛴다. state 에 안 적으니 다음 틱에 자연 재시도
             skipped.append({"rel": rel, "why": "일시 오류(읽지 못함): %s" % e, "transient": True})
+            if isinstance(e, ReadTimeout):
+                slow += 1
+                if slow >= 5:   # iCloud 가 한꺼번에 내려받는 중 — 이번 틱은 여기서 접고 읽은 것까지만 처리, 나머지는 다음 틱
+                    skipped.append({"rel": "(이후 파일)", "why": "일시 오류: 읽기 지연 %d건 — 이번 틱은 여기까지" % slow,
+                                    "transient": True})
+                    break
             continue
         if status and str(post["meta"].get("status", "")) not in status:
             skipped.append({"rel": rel, "why": "status=%s" % post["meta"].get("status", "")})
