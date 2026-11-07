@@ -53,6 +53,41 @@
     fontScale: 1, ntfy: { enabled: false, url: '' }
   }, store.get('settings', {}));
   if (!settings.ntfy) settings.ntfy = { enabled: false, url: '' };
+  // ───────── 조직(팀) — 서버가 게시판 목록에 team·is_lead·display_name 을 주면 쓴다(하위 호환: 없으면 평평한 목록) ─────────
+  // 팀 고정 순서(안 읽음이 같을 때의 순서이기도 하다)
+  var TEAMS = [
+    { k: 'infra', n: '인프라' }, { k: 'codec', n: '코덱' }, { k: 'policy', n: '정책' }, { k: 'desk', n: '데스크' },
+    { k: 'homepage', n: '홈페이지' }, { k: 'wallet', n: '월렛' }, { k: 'hobby', n: '취미' }, { k: 'sidebiz', n: '부업' }, { k: 'tfm', n: 'TFM' }
+  ];
+  function teamKey(t) {
+    if (t == null || t === '') return '';
+    var s = String(t).trim().toLowerCase().replace(/^team[-_:]/, '');
+    for (var i = 0; i < TEAMS.length; i++) if (s === TEAMS[i].k || s === TEAMS[i].n.toLowerCase()) return TEAMS[i].k;
+    return String(t).trim(); // 모르는 팀은 그 이름 그대로 한 팀으로 둔다
+  }
+  function teamName(k) { for (var i = 0; i < TEAMS.length; i++) if (TEAMS[i].k === k) return TEAMS[i].n; return k || '팀 없음'; }
+  function teamRank(k) { for (var i = 0; i < TEAMS.length; i++) if (TEAMS[i].k === k) return i; return k ? TEAMS.length : TEAMS.length + 1; }
+  function orgOf(b) { var d = b.display_name || ''; return { team: teamKey(b.team), is_lead: !!b.is_lead, display_name: d === b.address ? '' : d }; } // 이름을 모르면 서버가 주소를 그대로 준다 → 이름 없음으로
+  // 게시판 배열 → {me, leads[], teams:[{k,n,lead[],members[],all[]}], none[]}. 팀 순서는 order('unread'|'fixed')
+  function orgModel(bs, unreadOf, order) {
+    var me = null, leads = [], by = {}, none = [];
+    bs.forEach(function (b) {
+      if (b.address === ME) { me = b; return; }
+      var o = orgOf(b);
+      if (!o.team) { none.push(b); return; }
+      var t = by[o.team] || (by[o.team] = { k: o.team, n: teamName(o.team), lead: [], members: [], all: [], unread: 0 });
+      (o.is_lead ? t.lead : t.members).push(b); t.all.push(b);
+      if (o.is_lead) leads.push(b);
+      t.unread += unreadOf(b) || 0;
+    });
+    var teams = Object.keys(by).map(function (k) { return by[k]; });
+    teams.sort(function (x, y) {
+      if (order === 'unread' && y.unread !== x.unread) return y.unread - x.unread;
+      return teamRank(x.k) - teamRank(y.k) || (x.n < y.n ? -1 : 1);
+    });
+    leads = []; teams.forEach(function (t) { leads = leads.concat(t.lead); }); // 팀장 줄은 팀 순서를 따른다
+    return { me: me, leads: leads, teams: teams, none: none, grouped: teams.length > 0 };
+  }
   var mq = location.search.match(/[?&]mock=(1|big)\b/);
   if (mq) settings.mock = mq[1];
   // 데모(web/demo.html): 서버 없이 이 파일 하나로 돈다 — 가짜 데이터가 window.BOARD_MAIL_DEMO 에 들어 있다
@@ -205,7 +240,8 @@
         return list.map(function (b) {
           return typeof b === 'string' ? { address: b } : {
             address: b.address || b.addr || b.id || b.name, unread: trusted ? b.unread : undefined,
-            last_activity: b.last_activity || null, letters: b.letters, open: b.open, label: b.label || ''
+            last_activity: b.last_activity || null, letters: b.letters, open: b.open, label: b.label || '',
+            team: b.team || '', is_lead: !!b.is_lead, display_name: b.display_name || '', registered: b.registered
           };
         });
       }).catch(function (e) {
@@ -312,8 +348,11 @@
     boards: function () {
       // v1 흉내: 내 기준 unread·letters·open·last_activity
       return mock.all().then(function (ls) {
-        var addrs = [ME].concat(mock._data.boards.filter(function (a) { return a !== ME; }));
-        return mock.delay(addrs.map(function (a) {
+        var defs = mock._data.boards.map(function (b) { return typeof b === 'string' ? { address: b } : b; });
+        var meDef = defs.filter(function (b) { return b.address === ME; })[0] || { address: ME };
+        defs = [meDef].concat(defs.filter(function (b) { return b.address !== ME; }));
+        return mock.delay(defs.map(function (d) {
+          var a = d.address;
           var n = 0, u = 0, o = 0, last = 0;
           ls.forEach(function (l) {
             var mine = mock.inBoard(l, a), t = Date.parse(l.created_at) || 0;
@@ -323,7 +362,8 @@
             if (t > last) last = t;
             l.acks.forEach(function (x) { if (x.board === a) { var ta = Date.parse(x.acked_at) || 0; if (ta > last) last = ta; } });
           });
-          return { address: a, unread: u, letters: n, open: o, last_activity: last ? new Date(last).toISOString() : null };
+          return { address: a, unread: u + (d.demo_unread || 0), letters: n, open: o, last_activity: last ? new Date(last).toISOString() : null,
+                   team: d.team || '', is_lead: !!d.is_lead, display_name: d.display_name || '' };
         }));
       });
     },
@@ -647,7 +687,7 @@
   }
 
   // ───────── 화면: 게시판 목록 ─────────
-  var boardQuery = '', boardOnlyPending = false, boardSort = settings.boardSort || 'name'; // 찾기 · 「안 읽음 있는 것만」 · 정렬
+  var boardQuery = '', boardOnlyPending = false, boardSort = settings.boardSort || 'name', teamOrder = settings.teamOrder || 'unread'; // 찾기 · 「안 읽음 있는 것만」 · 정렬
   function vBoards() {
     setBar({ title: '게시판', refresh: true, settings: true, fab: true });
     var t0 = performance.now(), my = routeSeq, qn = quietNav;
@@ -655,7 +695,8 @@
     var counts = {}; (prev && prev.data || []).forEach(function (b) { counts[b.address] = b; });
     var bs = null, finished = 0;
 
-    var liMap = {};
+    var liMap = {}, byAddr = {};
+    function unreadOf(b) { var c = counts[b.address]; return c && c.unread || 0; }
     // 구조는 한 번 그리고, 찾기·거르기는 줄을 숨기기만 한다(80곳도 글자 칠 때마다 즉시), 수가 오면 그 줄만 고친다
     function sorted() {
       var l = bs.slice();
@@ -671,25 +712,66 @@
       });
       return l;
     }
+    var headT = null;
+    // 팀 머리글의 안 읽음 합계를 다시 센다(줄은 그 줄만 고쳐서 위치·접힘이 흔들리지 않게)
+    function refreshHeads() {
+      var m = orgModel(bs, unreadOf, teamOrder);
+      m.teams.forEach(function (t) {
+        var sec = $('#blist section.team[data-t="' + (window.CSS && CSS.escape ? CSS.escape(t.k) : t.k) + '"]'); if (!sec) return;
+        var c = $('.count', sec); c.textContent = t.unread; c.classList.toggle('zero', !t.unread); c.setAttribute('aria-label', '안 읽음 ' + t.unread + '통');
+      });
+    }
+    function organized() { return !!bs && bs.some(function (b) { return !!teamKey(b.team); }); }
+    function liHtml(b) { return '<li data-a="' + esc(b.address) + '">' + rowInner(b) + '</li>'; }
+    // 정렬은 팀 안·팀장 줄 안에서만 적용한다(팀 순서는 teamOrder)
+    function listHtml() {
+      var ss = sorted();
+      if (!organized()) return '<ul class="list" id="blist">' + ss.map(liHtml).join('') + '</ul>';
+      var pos = {}; ss.forEach(function (b, i) { pos[b.address] = i; });
+      function inOrder(a) { return a.slice().sort(function (x, y) { return pos[x.address] - pos[y.address]; }); }
+      var m = orgModel(bs, unreadOf, teamOrder), h = '<div id="blist">';
+      if (m.me) h += '<ul class="list">' + liHtml(m.me) + '</ul>';
+      if (m.leads.length) h += '<h2 class="gh plain" data-g="lead">팀장 <span class="small muted">' + m.leads.length + '명</span></h2><ul class="list" data-g="lead">' + m.leads.map(liHtml).join('') + '</ul>';
+      var col = settings.collapsed || {};
+      m.teams.forEach(function (t) {
+        var closed = col[t.k] != null ? !!col[t.k] : !t.unread, rest = inOrder(t.members);
+        h += '<section class="team' + (closed ? ' closed' : '') + '" data-t="' + esc(t.k) + '">' +
+          '<button type="button" class="gh tgl" data-t="' + esc(t.k) + '" aria-expanded="' + (closed ? 'false' : 'true') + '"><span class="car" aria-hidden="true"></span>' +
+          '<span class="tn">' + esc(t.n) + '</span><span class="small muted">' + t.all.length + '곳</span>' +
+          '<span class="count' + (t.unread ? '' : ' zero') + '" aria-label="안 읽음 ' + t.unread + '통">' + t.unread + '</span></button>' +
+          '<ul class="list">' + (rest.length ? rest.map(liHtml).join('') : '<li class="small muted nomem">팀원 게시판 없음(팀장만)</li>') + '</ul></section>';
+      });
+      if (m.none.length) h += '<h2 class="gh plain">팀 미지정 <span class="small muted">' + m.none.length + '곳</span></h2><ul class="list">' + inOrder(m.none).map(liHtml).join('') + '</ul>';
+      return h + '</div>';
+    }
     function draw() {
       if (current !== 'boards') return;
       var focus = document.activeElement && document.activeElement.id === 'bq', sel = focus ? $('#bq').selectionStart : 0;
       view.innerHTML =
         '<div class="toolbar"><input type="search" id="bq" placeholder="게시판 ' + bs.length + '곳에서 찾기" value="' + esc(boardQuery) + '" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="게시판 찾기">' +
         '<label class="chk"><input type="checkbox" id="bp"' + (boardOnlyPending ? ' checked' : '') + '> 안 읽음 있는 것만</label>' +
-        '<select id="bs" aria-label="정렬"><option value="name"' + (boardSort === 'name' ? ' selected' : '') + '>이름순</option><option value="unread"' + (boardSort === 'unread' ? ' selected' : '') + '>안 읽음 많은 순</option><option value="activity"' + (boardSort === 'activity' ? ' selected' : '') + '>최근 활동순</option></select></div>' +
+        '<select id="bs" aria-label="정렬"><option value="name"' + (boardSort === 'name' ? ' selected' : '') + '>이름순</option><option value="unread"' + (boardSort === 'unread' ? ' selected' : '') + '>안 읽음 많은 순</option><option value="activity"' + (boardSort === 'activity' ? ' selected' : '') + '>최근 활동순</option></select>' +
+        (organized() ? '<select id="bt" aria-label="팀 순서"><option value="unread"' + (teamOrder === 'unread' ? ' selected' : '') + '>팀: 안 읽음 많은 순</option><option value="fixed"' + (teamOrder === 'fixed' ? ' selected' : '') + '>팀: 고정 순서</option></select>' : '') + '</div>' +
         '<div class="section-h" id="bhead"></div>' +
-        '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>' +
-        '<div class="empty" id="bempty" hidden></div>' +
-        '<ul class="list" id="blist">' + sorted().map(function (b) { return '<li data-a="' + esc(b.address) + '">' + rowInner(b) + '</li>'; }).join('') + '</ul>';
+        (organized() ? '<div class="quick"><a href="#/org">조직도</a><a href="#/all">전체 편지 · 검색</a></div>' :
+          '<ul class="list"><li><a class="row" href="#/all"><div class="main"><div class="t">전체 편지 · 검색</div><div class="s">모든 게시판의 편지를 한곳에서</div></div><span class="chev">›</span></a></li></ul><div style="height:12px"></div>') +
+        '<div class="empty" id="bempty" hidden></div>' + listHtml();
       liMap = {};
-      $$('#blist > li').forEach(function (li) { liMap[li.getAttribute('data-a')] = li; });
+      $$('#blist li[data-a]').forEach(function (li) { liMap[li.getAttribute('data-a')] = li; });
+      $$('#blist .tgl').forEach(function (btn) {
+        btn.onclick = function () {
+          var k = btn.getAttribute('data-t'), sec = btn.parentNode, closed = !sec.classList.contains('closed');
+          settings.collapsed = Object.assign({}, settings.collapsed || {}); settings.collapsed[k] = closed; saveSettings();
+          sec.classList.toggle('closed', closed); btn.setAttribute('aria-expanded', closed ? 'false' : 'true');
+        };
+      });
       if (qn) window.scrollTo(0, qn.y);
       var inp = $('#bq');
       inp.oninput = function () { boardQuery = inp.value; applyFilter(); };
       if (focus) { inp.focus(); try { inp.setSelectionRange(sel, sel); } catch (e) {} }
       $('#bp').onchange = function () { boardOnlyPending = this.checked; applyFilter(); };
       $('#bs').onchange = function () { boardSort = this.value; settings.boardSort = boardSort; saveSettings(); draw(); };
+      if ($('#bt')) $('#bt').onchange = function () { teamOrder = this.value; settings.teamOrder = teamOrder; saveSettings(); draw(); };
       applyFilter();
     }
     function applyFilter() {
@@ -697,8 +779,19 @@
       bs.forEach(function (b) {
         var li = liMap[b.address]; if (!li) return;
         var c = counts[b.address];
-        var vis = (!q || b.address.toLowerCase().indexOf(q) !== -1) && (!boardOnlyPending || !!(c && c.unread));
+        var vis = (!q || b.address.toLowerCase().indexOf(q) !== -1 || (b.display_name || '').toLowerCase().indexOf(q) !== -1) && (!boardOnlyPending || !!(c && c.unread));
         li.hidden = !vis; if (vis) shown++;
+      });
+      // 묶음: 보이는 줄이 없으면 머리글째 숨기고, 찾기·거르기 중에는 접힌 팀도 펼쳐 보인다(저장된 접힘은 그대로)
+      var filtering = !!q || boardOnlyPending;
+      $$('#blist section.team').forEach(function (sec) {
+        var any = sec.querySelectorAll('li[data-a]:not([hidden])').length > 0;
+        sec.hidden = filtering && !any;
+        sec.classList.toggle('filtering', filtering);
+      });
+      $$('#blist ul.list[data-g="lead"]').forEach(function (ul) {
+        var any = ul.querySelectorAll('li[data-a]:not([hidden])').length > 0;
+        ul.hidden = !any; var hd = ul.previousElementSibling; if (hd && hd.classList.contains('gh')) hd.hidden = !any;
       });
       var em = $('#bempty');
       em.hidden = shown > 0; em.textContent = bs.length ? '맞는 게시판이 없습니다' : '게시판이 없습니다. 설정에서 주소를 넣으세요.';
@@ -709,27 +802,33 @@
       var h = $('#bhead'); if (!h) return;
       var total = 0; bs.forEach(function (b) { var c = counts[b.address]; total += c && c.unread || 0; });
       var ob = outbox.list().length;
-      if (shown == null) shown = $$('#blist > li:not([hidden])').length;
+      if (shown == null) shown = $$('#blist li[data-a]:not([hidden])').length;
       h.textContent = '게시판 ' + (shown === bs.length ? bs.length + '곳' : shown + '/' + bs.length + '곳') + ' · 안 읽음 모두 ' + total + '통' +
         (finished < bs.length ? ' (세는 중 ' + finished + '/' + bs.length + ')' : '') + (ob ? ' · 보낼 편지함 ' + ob + '건 대기' : '');
     }
     function updateRow(addr) {
       var li = liMap[addr]; if (!li || current !== 'boards') return;
       li.innerHTML = rowInner({ address: addr });
+      if (organized()) { clearTimeout(headT); headT = setTimeout(function () { if (current === 'boards') refreshHeads(); }, 60); }
       if (boardOnlyPending) applyFilter(); else header();
     }
     function rowInner(b) {
-      var c = counts[b.address] || {}, n = c.unread;
+      b = byAddr[b.address] || b;
+      var c = counts[b.address] || {}, n = c.unread, o = orgOf(b), compact = organized();
       var badge = c.error ? '<span class="small muted">오류</span>' : n == null ? '<span class="count zero">…</span>'
         : '<span class="count' + (n ? '' : ' zero') + '" aria-label="안 읽음 ' + n + '통">' + n + '</span>';
-      return '<a class="row" href="#/b/' + encodeURIComponent(b.address) + '">' +
-        '<div class="main"><div class="t">' + esc(b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') + '</div>' +
-        (c.error ? '<div class="s">' + esc(c.error) + '</div>' :
-          (c.activity || c.latest) ? '<div class="s">최근 활동 ' + esc(fmtTime(new Date(c.activity || c.latest))) + (c.letters != null ? ' · 편지 ' + c.letters + '통' : '') + '</div>' : '') +
+      // 묶음 화면(compact): 한 줄 이름 + 주소(팀원만). 「최근 활동」줄은 평평한 목록과 내 앞에만 둔다
+      var sub = compact ? (o.display_name && !o.is_lead && b.address !== ME ? '<div class="s">' + esc(b.address) + '</div>' : '')
+        : (o.display_name ? '<div class="s">' + esc(b.address) + '</div>' : '');
+      var act = compact ? '' : c.error ? '<div class="s">' + esc(c.error) + '</div>' :
+        (c.activity || c.latest) ? '<div class="s">최근 활동 ' + esc(fmtTime(new Date(c.activity || c.latest))) + (c.letters != null ? ' · 편지 ' + c.letters + '통' : '') + '</div>' : '';
+      return '<a class="row' + (compact ? ' compact' : '') + '" href="#/b/' + encodeURIComponent(b.address) + '">' +
+        '<div class="main"><div class="t">' + esc(o.display_name || b.address) + (b.address === ME ? ' <span class="small muted">(내 앞)</span>' : '') +
+        (o.is_lead && !compact ? ' <span class="tag lead">팀장</span>' : '') + '</div>' + sub + act +
         '</div>' + badge + '<span class="chev">›</span></a>';
     }
 
-    if (prev && prev.data) { bs = prev.data.map(function (b) { return { address: b.address }; }); draw(); }
+    if (prev && prev.data) { bs = prev.data.map(function (b) { return { address: b.address, team: b.team, is_lead: b.is_lead, display_name: b.display_name }; }); byAddr = {}; bs.forEach(function (b) { byAddr[b.address] = b; }); draw(); }
     else loading();
 
     // v1 서버인지 먼저 본다(그래야 /v0/boards 의 unread 를 내 기준으로 믿는다)
@@ -739,9 +838,10 @@
       var mine = list.filter(function (b) { return b.address === ME; })[0] || { address: ME }; // 서버가 준 user 의 수를 살린다(통합 F)
       list = [mine].concat(list.filter(function (b) { return b.address && b.address !== ME; }));
       list.sort(function (a, b) { return a.address === ME ? -1 : b.address === ME ? 1 : a.address < b.address ? -1 : 1; });
-      bs = list; finished = 0;
+      bs = list; finished = 0; byAddr = {}; bs.forEach(function (b) { byAddr[b.address] = b; });
       list.forEach(function (b) {
         var la = b.last_activity ? Date.parse(b.last_activity) || null : null;
+        if (b.registered === false && typeof b.unread !== 'number') b.unread = 0; // 게시판이 아직 없는 자리(조직 정보만) — 편지가 없다
         if (typeof b.unread === 'number') { counts[b.address] = { address: b.address, unread: b.unread, activity: la, letters: b.letters }; finished++; }
         else if (la) counts[b.address] = Object.assign({}, counts[b.address] || { address: b.address }, { activity: la });
       });
@@ -764,16 +864,74 @@
       }).then(function (res) {
         var net = res.filter(function (x) { return x && x.error; });
         if (net.length === need.length && need.length) throw net[0].error;
-        store.set(cacheKey('boards'), { at: Date.now(), data: bs.map(function (b) { return counts[b.address] || { address: b.address }; }) });
+        store.set(cacheKey('boards'), { at: Date.now(), data: bs.map(function (b) { return Object.assign({}, counts[b.address] || { address: b.address }, { team: b.team || '', is_lead: !!b.is_lead, display_name: b.display_name || '' }); }) });
         banner(null);
         perf('boards', t0);
-        if (boardSort !== 'name') draw(); else header();
+        if (boardSort !== 'name' || organized()) draw(); else header();
       });
     }).catch(function (e) {
       if (my !== routeSeq) return;
       if (isNetErr(e) && prev) { staleBanner({ stale: true, savedAt: prev.at }); finished = bs.length; header(); return; }
       showError(e);
     });
+  }
+
+  // ───────── 화면: 조직도 (팀장 → 팀원 트리, 팀별 접기·안 읽은 편지 수) ─────────
+  function vOrg() {
+    setBar({ title: '조직도', back: true, refresh: true });
+    var my = routeSeq, qn = quietNav, prev = store.get(cacheKey('boards')), cnt = {};
+    (prev && prev.data || []).forEach(function (b) { if (typeof b.unread === 'number') cnt[b.address] = b.unread; });
+    if (!qn) loading();
+    (settings.mock || readerOk[serverKey()] ? Promise.resolve() : api().health().catch(function () {})).then(function () { return api().boards(); }).then(function (list) {
+      if (my !== routeSeq) return;
+      list = list || [];
+      var trusted = !!settings.mock || !!readerOk[serverKey()];
+      list.forEach(function (b) { if (trusted && typeof b.unread === 'number') cnt[b.address] = b.unread; });
+      drawOrg(list);
+    }).catch(function (e) {
+      if (my !== routeSeq) return;
+      if (isNetErr(e) && prev && prev.data) { staleBanner({ stale: true, savedAt: prev.at }); drawOrg(prev.data); return; }
+      showError(e);
+    });
+    function drawOrg(list) {
+      if (current !== 'org') return;
+      var un = function (b) { return cnt[b.address]; }, m = orgModel(list, un, settings.teamOrder || 'unread');
+      var col = settings.orgCollapsed || {}, total = 0;
+      list.forEach(function (b) { total += cnt[b.address] || 0; });
+      function num(b) {
+        var n = cnt[b.address];
+        return n == null ? '<span class="count zero">–</span>' : '<span class="count' + (n ? '' : ' zero') + '" aria-label="안 읽음 ' + n + '통">' + n + '</span>';
+      }
+      function node(b, kind) {
+        var o = orgOf(b);
+        return '<li class="on ' + kind + '"><a class="orow" href="#/b/' + encodeURIComponent(b.address) + '"><span class="nm">' + esc(o.display_name || b.address) +
+          (kind === 'lead' ? ' <span class="tag lead">팀장</span>' : '') + '</span>' +
+          (o.display_name ? '<span class="ad small muted">' + esc(b.address) + '</span>' : '') + num(b) + '</a>';
+      }
+      function memTree(mem) { return '<ul>' + mem.map(function (b) { return node(b, 'mem') + '</li>'; }).join('') + '</ul>'; }
+      if (!m.grouped) { view.innerHTML = '<div class="empty">조직 정보가 아직 없습니다 — 서버가 게시판 목록에 팀(team)을 주면 여기에 보입니다.</div>'; return; }
+      var h = '<div class="section-h">팀 ' + m.teams.length + '곳 · 게시판 ' + list.length + '곳 · 안 읽음 모두 ' + total + '통</div>';
+      if (m.me) h += '<ul class="list"><li><a class="row" href="#/b/' + encodeURIComponent(ME) + '"><div class="main"><div class="t">나 <span class="small muted">(내 앞)</span></div></div>' + num(m.me) + '<span class="chev">›</span></a></li></ul>';
+      h += '<div class="org">';
+      m.teams.forEach(function (t) {
+        var closed = !!col[t.k], tree;
+        if (t.lead.length) tree = '<ul class="otree">' + t.lead.map(function (l, i) { return node(l, 'lead') + (i === 0 && t.members.length ? memTree(t.members) : '') + '</li>'; }).join('') + '</ul>';
+        else tree = '<ul class="otree">' + t.members.map(function (b) { return node(b, 'mem') + '</li>'; }).join('') + '</ul>';
+        h += '<section class="team' + (closed ? ' closed' : '') + '" data-t="' + esc(t.k) + '"><button type="button" class="gh tgl" data-t="' + esc(t.k) + '" aria-expanded="' + (closed ? 'false' : 'true') + '">' +
+          '<span class="car" aria-hidden="true"></span><span class="tn">' + esc(t.n) + '</span><span class="small muted">' + t.all.length + '곳</span>' +
+          '<span class="count' + (t.unread ? '' : ' zero') + '" aria-label="안 읽음 ' + t.unread + '통">' + t.unread + '</span></button>' + tree + '</section>';
+      });
+      if (m.none.length) h += '<section class="team"><h2 class="gh plain">팀 미지정 <span class="small muted">' + m.none.length + '곳</span></h2><ul class="otree">' + m.none.map(function (b) { return node(b, 'mem') + '</li>'; }).join('') + '</ul></section>';
+      view.innerHTML = h + '</div>';
+      if (qn) window.scrollTo(0, qn.y);
+      $$('#view .tgl').forEach(function (btn) {
+        btn.onclick = function () {
+          var k = btn.getAttribute('data-t'), sec = btn.parentNode, closed = !sec.classList.contains('closed');
+          settings.orgCollapsed = Object.assign({}, settings.orgCollapsed || {}); settings.orgCollapsed[k] = closed; saveSettings();
+          sec.classList.toggle('closed', closed); btn.setAttribute('aria-expanded', closed ? 'false' : 'true');
+        };
+      });
+    }
   }
 
   // ───────── 화면: 편지 목록 (게시판 하나 또는 전체) ─────────
@@ -1451,6 +1609,7 @@
       case 'login': current = 'login'; return vLogin();
       case 'b': current = 'letters:' + p[1]; vLetters(p[1]); break;
       case 'all': current = 'letters:*'; vLetters(null); break;
+      case 'org': current = 'org'; vOrg(); break;
       case 'l': current = 'letter:' + p[1]; return vLetter(p[1], r.q.b);
       case 'new': current = 'new'; return vCompose(r.q);
       case 'settings': current = 'settings'; return vSettings();

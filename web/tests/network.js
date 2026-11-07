@@ -96,7 +96,7 @@ const allLetters = async () => { let out = [], since = '0'; for (;;) { const r =
   await p.goto(BASE + '#/'); await p.reload(); await p.waitForFunction(() => document.querySelector('#bhead') && !/세는 중/.test(document.querySelector('#bhead').textContent));
   await ctx.route('**/v0/**', r => r.abort('connectionrefused'));
   await p.click('#refresh'); await p.waitForTimeout(1500);
-  ok(/오프라인/.test(await p.textContent('#banner').catch(() => '')) && (await p.$$('#blist > li')).length > 3, '서버 다운 → 마지막 게시판 목록 + 띠');
+  ok(/오프라인/.test(await p.textContent('#banner').catch(() => '')) && (await p.$$('#blist li[data-a]')).length > 3, '서버 다운 → 마지막 게시판 목록 + 띠');
   await p.waitForTimeout(3000);
   await ctx.unroute('**/v0/**');
   const e0 = await p.evaluate(() => BoardMail.events.length);

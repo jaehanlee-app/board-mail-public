@@ -94,7 +94,7 @@ const boardLetters = async (b, q) => (await api('GET', '/v0/boards/' + b.replace
   await post({ from: 'role:coordinator', to: ['proj:p29'], subject: U + ' 활동' });
   await p.goto(BASE + '#/'); await p.waitForSelector('#bs');
   await p.selectOption('#bs', 'activity'); await p.waitForTimeout(300);
-  let order = await p.$$eval('#blist > li', l => l.map(x => x.getAttribute('data-a')));
+  let order = await p.$$eval('#blist li[data-a]', l => l.map(x => x.getAttribute('data-a')));
   ok(order[0] === 'user' && order[1] === 'proj:p29', '최근 활동순: ' + order.slice(0, 3).join(', '));
   ok(/최근 활동 \d/.test(await p.textContent('#blist')), '게시판 줄에 최근 활동 시각');
 

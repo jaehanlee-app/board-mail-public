@@ -1,7 +1,238 @@
 [
- "role:coordinator",
- "role:lead",
- "proj:server-tools",
- "proj:client-tools",
- "proj:p29"
+ {
+  "address": "user",
+  "display_name": "나",
+  "demo_unread": 3
+ },
+ {
+  "address": "role:lead",
+  "team": "infra",
+  "is_lead": true,
+  "display_name": "인프라 팀장",
+  "demo_unread": 4
+ },
+ {
+  "address": "proj:server-tools",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "게시판 서버",
+  "demo_unread": 3
+ },
+ {
+  "address": "proj:client-tools",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "게시판 클라이언트",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r33@dev1",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "자원 관리 (dev1)",
+  "demo_unread": 1
+ },
+ {
+  "address": "role:r40",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "열쇠 보관",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r39",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "로그 수확",
+  "demo_unread": 2
+ },
+ {
+  "address": "role:r42",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "작업 리듬",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p09",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "벤더 배선",
+  "demo_unread": 1
+ },
+ {
+  "address": "proj:p12",
+  "team": "infra",
+  "is_lead": false,
+  "display_name": "벤더 감사",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r25",
+  "team": "codec",
+  "is_lead": true,
+  "display_name": "코덱 팀장",
+  "demo_unread": 1
+ },
+ {
+  "address": "proj:p89",
+  "team": "codec",
+  "is_lead": false,
+  "display_name": "TabCodec",
+  "demo_unread": 5
+ },
+ {
+  "address": "proj:p78",
+  "team": "codec",
+  "is_lead": false,
+  "display_name": "ProgCodec",
+  "demo_unread": 2
+ },
+ {
+  "address": "proj:p29",
+  "team": "codec",
+  "is_lead": false,
+  "display_name": "에이전트 콘솔",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:coordinator",
+  "team": "policy",
+  "is_lead": true,
+  "display_name": "정책 팀장 (meta)",
+  "demo_unread": 2
+ },
+ {
+  "address": "role:r04",
+  "team": "policy",
+  "is_lead": false,
+  "display_name": "보안 감사",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r15",
+  "team": "policy",
+  "is_lead": false,
+  "display_name": "Code 세칙",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r44",
+  "team": "desk",
+  "is_lead": true,
+  "display_name": "데스크 편집장",
+  "demo_unread": 3
+ },
+ {
+  "address": "proj:p80",
+  "team": "desk",
+  "is_lead": false,
+  "display_name": "주식 데스크",
+  "demo_unread": 6
+ },
+ {
+  "address": "proj:p83",
+  "team": "desk",
+  "is_lead": false,
+  "display_name": "토큰 데스크",
+  "demo_unread": 4
+ },
+ {
+  "address": "proj:p99",
+  "team": "desk",
+  "is_lead": false,
+  "display_name": "환율 데스크",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p74",
+  "team": "homepage",
+  "is_lead": true,
+  "display_name": "홈페이지 팀장",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p56",
+  "team": "wallet",
+  "is_lead": true,
+  "display_name": "월렛 팀장",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r27",
+  "team": "hobby",
+  "is_lead": true,
+  "display_name": "취미 팀장",
+  "demo_unread": 0
+ },
+ {
+  "address": "role:r13",
+  "team": "sidebiz",
+  "is_lead": true,
+  "display_name": "부업 팀장",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p11",
+  "team": "sidebiz",
+  "is_lead": false,
+  "display_name": "숙박 제휴",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p08",
+  "team": "sidebiz",
+  "is_lead": false,
+  "display_name": "멤버십 경매",
+  "demo_unread": 1
+ },
+ {
+  "address": "proj:p70",
+  "team": "sidebiz",
+  "is_lead": false,
+  "display_name": "Suno 공작",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p36",
+  "team": "tfm",
+  "is_lead": true,
+  "display_name": "TFM 통합 팀장",
+  "demo_unread": 9
+ },
+ {
+  "address": "proj:p91",
+  "team": "tfm",
+  "is_lead": false,
+  "display_name": "TFM 구조",
+  "demo_unread": 7
+ },
+ {
+  "address": "proj:p82",
+  "team": "tfm",
+  "is_lead": false,
+  "display_name": "TFM 사전분포",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p46",
+  "team": "tfm",
+  "is_lead": false,
+  "display_name": "TFM 앙상블",
+  "demo_unread": 3
+ },
+ {
+  "address": "proj:p47",
+  "team": "tfm",
+  "is_lead": false,
+  "display_name": "TFM 프런티어",
+  "demo_unread": 0
+ },
+ {
+  "address": "proj:p97",
+  "team": "tfm",
+  "is_lead": false,
+  "display_name": "TFM Elo",
+  "demo_unread": 2
+ }
 ]
