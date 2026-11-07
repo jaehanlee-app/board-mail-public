@@ -45,6 +45,9 @@ def scan(folder, recursive=False):
     return sorted((p for p in it if p.is_file()), key=lambda p: p.relative_to(folder).as_posix())
 
 
+READ_BUDGET = 60   # 초 — plan() 한 번이 파일을 읽는 데 쓰는 최대 시간
+
+
 class ReadTimeout(OSError):
     pass
 
@@ -93,8 +96,14 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
     folder = pathlib.Path(folder)
     items, skipped = [], []
     slow = 0
+    import time
+    t_end = time.monotonic() + READ_BUDGET
     for p in scan(folder, recursive):
         rel = p.relative_to(folder).as_posix()
+        if time.monotonic() > t_end:   # 한 틱의 읽기 예산(iCloud 가 천천히 내려받을 때) — 읽은 것까지 처리·기록, 나머지는 다음 틱
+            skipped.append({"rel": "(이후 파일)", "why": "일시 오류: 읽기 시간 예산 %d초 소진 — 이번 틱은 여기까지" % READ_BUDGET,
+                            "transient": True})
+            break
         try:
             st = p.stat()
         except OSError as e:   # 스캔 뒤 옮겨졌다 — 일시 오류로 건너뛴다(다음 틱에 다시)
