@@ -102,6 +102,16 @@ def ack_boards(cli, post, pool):
     return done
 
 
+def _sync_status(cli, post):
+    """볼트 status(open 아님) → 게시판. 게시판이 아직 open 일 때만 바꾼다(게시판에서 따로 닫힌 것은 그대로)."""
+    lid = post["id"].replace(":", "%3A")
+    _, cur = cli.req("GET", "/v0/letters/" + lid)
+    if cur.get("status") != "open":
+        return "kept"
+    cli.req("POST", "/v0/letters/%s/status" % lid, {"status": str(post["meta"]["status"]), "by": "vault-sync"})
+    return "synced"
+
+
 def _split_name_clashes(items, folder=None, known_ids=None):
     """id 를 파일 이름에서 정한(frontmatter id 없는) 편지끼리 id 가 같은데 내용이 다르면(하위 폴더의 같은 이름 등)
     맨 위 폴더·이름 순 첫 파일만 그 id 를 쓰고 나머지는 경로 해시를 붙인다. 내용까지 같으면 진짜 사본 → 그대로
@@ -166,6 +176,9 @@ def main(argv=None):
                          " 전환 때 묵은 편지로 깨우지 않기, 볼트에서 닫은 것 반영), all = 이번에 새로 든 편지 전부"
                          " (장애 중 볼트로 이미 전달된 편지 메우기), closed+broadcast = closed 에 더해 열린 방송(to: all)도"
                          " — 볼트 방송은 열린 채 남기 쉬워 P3 첫날 80명이 묵은 방송 100여 통으로 깨던 것(통합 F 2라운드)")
+    ap.add_argument("--sync-status", action="store_true",
+                    help="볼트에서 닫힌(done·closed 등 open 이 아닌) 편지가 게시판에선 아직 open 이면 그 status 로 맞춘다"
+                         " (by=vault-sync). 볼트→게시판 한 방향뿐: 게시판에서만 닫힌 편지·볼트가 open 인 편지는 건드리지 않는다")
     ap.add_argument("--dry-run", action="store_true", help="서버에 올리지 않고 배정표만")
     ap.add_argument("--state", help="파일 상태 기록(JSON) — 지난번과 같은 파일(mtime·크기)은 건너뛴다. 주기 실행용")
     ap.add_argument("--report", help="결과 JSON 파일")
@@ -212,7 +225,7 @@ def main(argv=None):
     results = []
     counts = {"new": 0, "duplicate": 0, "same_id_in_folder": 0, "error": 0,
               "skipped": len(skipped), "selfcheck_fail": 0, "masked": 0, "noncanonical": 0,
-              "acked": 0}
+              "acked": 0, "status_synced": 0}
     boards = {}
     for it in items:
         post, rel = it["post"], it["rel"]
@@ -283,6 +296,10 @@ def main(argv=None):
                     res["acked"] = list(out.get("acked_for") or []) + [
                         b for b in ack_boards(cli, post, pool) if b not in (out.get("acked_for") or [])]
                     counts["acked"] += len(res["acked"])
+                if a.sync_status and closed_ and res["result"] == "duplicate":
+                    res["status_sync"] = _sync_status(cli, post)
+                    if res["status_sync"] == "synced":
+                        counts["status_synced"] += 1
             except boardhttp.HttpError as e:
                 res["result"] = "error"
                 res["error"] = e.payload
@@ -300,6 +317,8 @@ def main(argv=None):
         print("   새로 %(new)d · 서버 중복 무시 %(duplicate)d · 폴더 안 같은 id %(same_id_in_folder)d"
               " · 오류 %(error)d · 원문 보존 %(noncanonical)d · 마스킹 %(masked)d"
               " · 자기검증 실패 %(selfcheck_fail)d · 읽음 처리 %(acked)d" % counts)
+        if a.sync_status:
+            print("   status 반영 %d" % counts["status_synced"])
         print("   게시판 배정 (to/cc/all):")
         for bd in sorted(boards):
             r = boards[bd]
@@ -312,6 +331,8 @@ def main(argv=None):
                 print("   ❌ %s  %s" % (r["rel"], r.get("error") or "왕복 자기검증 실패"))
         for s in skipped[:20]:
             print("   · 건너뜀 %s (%s)" % (s["rel"], s["why"]))
+    if a.quiet and a.sync_status and not a.dry_run:   # 상시 작업은 --quiet — 로그에 한 줄은 남긴다
+        print("status 반영 %d · 오류 %d" % (counts["status_synced"], counts["error"]))
     if state_path and not a.dry_run:
         ok = {r["rel"] for r in results if r.get("result") in ("new", "duplicate", "same_id_in_folder")}
         for it in items:

@@ -111,6 +111,9 @@ case "$REPO" in
     echo "⚠️  저장소가 $REPO 에 있다. launchd 작업은 macOS 개인정보 보호(TCC) 때문에 문서·데스크탑·iCloud 폴더를"
     echo "    못 읽을 수 있다. ~/board-mail 같은 곳으로 옮기기를 권한다(또는 python3 에 전체 디스크 접근 권한)." ;;
 esac
+# export·import 는 /bin/bash 를 거치지 않고 Python.app 실행 파일을 launchd 가 바로 부르게 한다 — macOS 개인정보 보호(TCC)의
+# 「책임 프로세스」가 그 파이썬이 되어, iCloud 볼트 접근 권한(전체 디스크 접근)을 /bin/bash 가 아닌 그 파이썬 하나에만 주면 된다.
+PYAPP="$("$PYTHON" -c 'import os,sys; p=os.path.join(sys.base_prefix,"Resources","Python.app","Contents","MacOS","Python"); print(p if os.access(p,os.X_OK) else "")' 2>/dev/null || true)"
 case "$BIND" in
   tailscale|serve) ;;
   0.0.0.0|::) echo "0.0.0.0 은 쓰지 않는다 — tailscale 또는 serve 를 쓰라" >&2; exit 2 ;;
@@ -138,7 +141,7 @@ chmod +x "$HERE"/*.sh 2>/dev/null || true
 render() {   # render <틀> <결과>
   REPO="$REPO" PYTHON_BIN="$PYTHON" DB="$DB" PORT="$PORT" BIND="$BIND" LOGDIR="$LOGDIR" \
   BACKUPDIR="$BACKUPDIR" BACKUPKEEP="$BACKUPKEEP" EXPORTDIR="$EXPORTDIR" IMPORTDIR="$IMPORTDIR" IMPORTEVERY="$IMPORTEVERY" LOCALURL="$LOCALURL" \
-  UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
+  PYAPP="$PYAPP" UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
   "$PYTHON" - "$1" "$2" <<'PYEOF'
 import os, sys
 from xml.sax.saxutils import escape
@@ -149,6 +152,12 @@ keys = ["UHOME", "REPO", "DB", "PORT", "BIND", "LOGDIR", "BACKUPDIR", "BACKUPKEE
 for k in keys:
     t = t.replace("@%s@" % k, escape(os.environ[k]))
 t = t.replace("@PYTHON@", escape(os.environ["PYTHON_BIN"]))
+app = os.environ.get("PYAPP")
+if app:      # Python.app 직접 호출 (export·import 만 이 자리를 쓴다)
+    prog = "    <string>%s</string>\n    <string>%s/deploy/macos/run_job.py</string>" % (escape(app), escape(os.environ["REPO"]))
+else:        # 못 찾으면 예전 방식(/bin/bash 껍데기)
+    prog = "    <string>/bin/bash</string>\n    <string>%s/deploy/macos/run_job.sh</string>" % escape(os.environ["REPO"])
+t = t.replace("@JOB_PROG@", prog)
 u = os.environ.get("RUNUSER")
 t = t.replace("@USERNAME_KEY@\n", ("  <key>UserName</key><string>%s</string>\n" % escape(u)) if u else "")
 import re
