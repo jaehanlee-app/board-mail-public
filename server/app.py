@@ -86,6 +86,7 @@ ROUTES = [
     ("GET", ("admin", "stats"), "h_admin_stats", "/v0/admin/stats"),
     ("GET", ("admin", "boards"), "h_admin_boards", "/v0/admin/boards"),
     ("POST", ("admin", "boards"), "h_admin_board_create", "/v0/admin/boards"),
+    ("POST", ("admin", "boards", "meta"), "h_admin_boards_meta", "/v0/admin/boards/meta"),
     ("GET", ("admin", "boards", "*"), "h_admin_board_get", "/v0/admin/boards/{b}"),
     ("DELETE", ("admin", "boards", "*"), "h_admin_board_delete", "/v0/admin/boards/{b}"),
     ("POST", ("admin", "boards", "*", "delete"), "h_admin_board_delete", "/v0/admin/boards/{b}"),
@@ -382,6 +383,7 @@ class Handler(BaseHTTPRequestHandler):
     def _board_entry(self, b, reader=None, stats=True):
         e = {"address": b["address"], "url": b["url"], "label": b.get("label", ""),
              "registered": b.get("registered", True)}
+        e.update(self.store.meta_of(self.store.board_meta_map(), b["address"]))
         if b.get("deleted_at"):
             e["deleted_at"] = b["deleted_at"]
         if stats:
@@ -414,6 +416,7 @@ class Handler(BaseHTTPRequestHandler):
         out = {"address": board, "url": store_mod.addr_to_url(board),
                "label": info.get("label", ""), "registered": bool(info),
                "deleted_at": info.get("deleted_at")}
+        out.update(self.store.meta_of(self.store.board_meta_map(), board))
         out.update(self.store.board_stats(board, reader))
         self.send_json(200, out)
 
@@ -669,6 +672,12 @@ class Handler(BaseHTTPRequestHandler):
             t = self.store.issue_token(addr, label=body.get("token_label") or body.get("label") or "")
             out["token"] = {"id": t["id"], "token": t["token"]}
         self.send_json(201 if created else 200, out)
+
+    def h_admin_boards_meta(self, q):
+        """조직 정보(team·lead·display_name) 통째로 교체: {"entries": [{"address", "team", "lead", "display_name"}]}"""
+        self.admin()
+        body = self._body if isinstance(self._body, dict) else {}
+        self.send_json(200, {"count": self.store.set_board_meta(body.get("entries"))})
 
     def h_admin_board_get(self, q, b):
         self.h_board_one(q, b)

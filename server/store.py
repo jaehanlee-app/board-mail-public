@@ -84,6 +84,13 @@ def _migrate_v2(c):
         deleted_at TEXT,
         first_seq  INTEGER NOT NULL DEFAULT 0   -- 이보다 앞선 방송(all)은 이 게시판에 안 보인다
     )""")
+    # 조직 정보(폰 정렬·조직도용) — 게시판 행과 따로: 게시판이 없는 주소(user·팀장)도 소속을 가진다
+    c.execute("""CREATE TABLE IF NOT EXISTS board_meta (
+        address      TEXT PRIMARY KEY,
+        team         TEXT NOT NULL DEFAULT '',
+        lead         TEXT NOT NULL DEFAULT '',
+        display_name TEXT NOT NULL DEFAULT ''
+    )""")
     cols = {r[1] for r in c.execute("PRAGMA table_info(letters)")}
     if "status" not in cols:
         c.execute("ALTER TABLE letters ADD COLUMN status TEXT NOT NULL DEFAULT 'open'")
@@ -469,6 +476,35 @@ class Store:
                                   " AND revoked_at IS NULL", (iso(now()), address)).rowcount
         return cur.rowcount > 0, n_tok
 
+    def board_meta_map(self):
+        """{주소: {team, lead, is_lead, display_name}} — 조직 정보. 없는 주소는 빈 값(meta_of)."""
+        return {r["address"]: {"team": r["team"], "lead": r["lead"], "is_lead": bool(r["lead"]) and r["lead"] == r["address"],
+                               "display_name": r["display_name"]}
+                for r in self.conn.execute("SELECT * FROM board_meta")}
+
+    @staticmethod
+    def meta_of(mp, address):
+        return mp.get(address) or {"team": "", "lead": "", "is_lead": False, "display_name": ""}
+
+    def set_board_meta(self, entries):
+        """조직 정보를 통째로 바꾼다(entries 에 없는 주소는 지운다 — 볼트가 정본). 넣은 개수를 돌려준다."""
+        if not isinstance(entries, list):
+            raise StoreError(400, "bad_request", "entries 는 목록")
+        rows = []
+        for e in entries:
+            if not isinstance(e, dict):
+                raise StoreError(400, "bad_request", "entries 항목은 객체")
+            a = e.get("address")
+            _check_addr(a, "address", allow_stem=False)
+            vals = [e.get(k) or "" for k in ("team", "lead", "display_name")]
+            if not all(isinstance(v, str) and len(v) <= 100 for v in vals):
+                raise StoreError(400, "bad_request", "team·lead·display_name 은 100자 이하 문자열")
+            rows.append((a, *vals))
+        with self._tx() as c:
+            c.execute("DELETE FROM board_meta")
+            c.executemany("INSERT OR REPLACE INTO board_meta(address, team, lead, display_name) VALUES (?,?,?,?)", rows)
+        return len(rows)
+
     def board_info(self, address):
         r = self.conn.execute("SELECT * FROM boards WHERE address = ?", (address,)).fetchone()
         if r is None:
@@ -484,6 +520,7 @@ class Store:
     def list_boards(self, include_deleted=False, discovered=True, with_user=False):
         """등록된 게시판 + (discovered) 편지를 주고받았지만 등록 안 된 주소 (+ with_user 면 폰 `user`)."""
         rows = self.conn.execute("SELECT * FROM boards ORDER BY address").fetchall()
+        mp = self.board_meta_map()
         out, seen = [], set()
         for r in rows:
             seen.add(r["address"])
@@ -491,14 +528,16 @@ class Store:
                 continue
             out.append({"address": r["address"], "url": addr_to_url(r["address"]),
                         "label": r["label"], "registered": True,
-                        "created_at": r["created_at"], "deleted_at": r["deleted_at"]})
+                        "created_at": r["created_at"], "deleted_at": r["deleted_at"],
+                        **self.meta_of(mp, r["address"])})
         if discovered:
-            extra = set(self.boards()) - seen
+            extra = (set(self.boards()) | set(mp)) - seen   # 조직 정보만 있는 주소(게시판 없는 팀장)도 조직도에 나온다
             if with_user:
                 extra.add(USER)
             for a in sorted(extra - seen):
                 out.append({"address": a, "url": addr_to_url(a), "label": "",
-                            "registered": False, "created_at": None, "deleted_at": None})
+                            "registered": False, "created_at": None, "deleted_at": None,
+                            **self.meta_of(mp, a)})
         out.sort(key=lambda b: (b["address"] != USER, b["address"]))
         return out
 

@@ -111,7 +111,15 @@ def main(argv):
         pathlib.Path(state).parent.mkdir(parents=True, exist_ok=True)
         log.write("%s [export] → %s\n" % (ts(), d))
         cmd = [sys.executable, "tools/vault_export.py", d, "--state", state]
-    return subprocess.call(cmd, stdout=log, stderr=log)
+    rc = subprocess.call(cmd, stdout=log, stderr=log)
+    if job == "import":   # 팀 한 장(볼트) → 게시판 조직 정보. 바뀌었거나 하루 한 번만 실제로 보낸다. 실패해도 import 결과는 그대로
+        teams = os.environ.get("BOARD_MAIL_TEAMS_DIR") or str(pathlib.Path(d).parent / "teams")
+        if os.path.isdir(teams):
+            tstate = os.environ.get("BOARD_MAIL_TEAMS_STATE") or str(appsup / "team-map-state.json")
+            trc = subprocess.call([sys.executable, "tools/team_map.py", teams, "--state", tstate], stdout=log, stderr=log)
+            if trc:
+                log.write("%s [teams] team_map 종료코드 %d (서버가 옛 버전이면 정상)\n" % (ts(), trc))
+    return rc
 
 
 if __name__ == "__main__":

@@ -224,6 +224,7 @@
 | GET | `/v0/admin/boards` | `deleted=1`, `discovered=0` | `{boards:[게시판 + 통계 전부]}` |
 | POST | `/v0/admin/boards` | `{address, label?, from_now?, backfill?, token?, token_label?}` | 201 새로 / 200 이미 있음 `{address, url, label, created_at, deleted_at, first_seq, created, token?:{id, token}}` (지운 게시판은 되살린다) |
 | GET | `/v0/admin/boards/<주소>` | | 게시판 하나 통계 |
+| POST | `/v0/admin/boards/meta` | `{entries:[{address, team, lead, display_name?}]}` | 조직 정보를 통째로 교체(없어진 주소는 지움) → `{count}`. 이후 `GET /v0/boards`·`/v0/boards/<주소>`·`/v0/admin/boards` 항목에 `team`(팀 슬러그)·`lead`(팀장 주소)·`is_lead`(주소==lead)·`display_name`이 붙는다(없으면 `""`·`false`). 게시판이 없는 주소도 조직 정보가 있으면 목록에 나온다. 채우는 도구: `tools/team_map.py <볼트 _meta/teams>` |
 | DELETE (또는 POST `…/delete`) | `/v0/admin/boards/<주소>` | | `{address, deleted, tokens_revoked}` — 편지·확인 기록은 남긴다. 등록 안 된 주소는 404 |
 | GET | `/v0/admin/tokens` | `revoked=0`, `address=` | `{tokens:[{id, address, admin, label, created_at, revoked_at}]}` (원문 없음) |
 | POST | `/v0/admin/tokens` | `{address}` 또는 `{admin:true}`, `label?` | 201 `{id, token, address, admin, label}` — **원문은 이때 한 번만** |
