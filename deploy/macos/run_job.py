@@ -101,7 +101,7 @@ def main(argv):
         pathlib.Path(state).parent.mkdir(parents=True, exist_ok=True)
         log.write("%s [import] ← %s\n" % (ts(), d))
         cmd = [sys.executable, "tools/vault_import.py", d, "--recursive", "--state", state,
-               "--ack", os.environ.get("BOARD_MAIL_IMPORT_ACK", "closed"), "--quiet"]
+               "--ack", os.environ.get("BOARD_MAIL_IMPORT_ACK", "closed"), "--sync-status", "--quiet"]
     else:
         d = os.environ.get("BOARD_MAIL_EXPORT_DIR")
         if not d:
