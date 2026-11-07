@@ -93,3 +93,29 @@ class TeamMapTool(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TeamMapState(unittest.TestCase):
+    def test_state_skips_unchanged(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import team_map
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "x.md").write_text(TEAM, encoding="utf-8")
+            st = pathlib.Path(d) / "st.json"
+            srv = LiveServer()
+            try:
+                admin = srv.store.issue_token(admin=True)["token"]
+                args = [d, "--server", srv.base, "--token", admin, "--state", str(st)]
+                self.assertEqual(team_map.main(args), 0)
+                self.assertTrue(st.is_file())
+                srv.store.set_board_meta([])                      # 서버 값을 비워도 — 안 바뀌었으니 다시 안 보낸다
+                self.assertEqual(team_map.main(args), 0)
+                _, o = srv.req("GET", "/v0/boards/proj%3Ax-one", admin)
+                self.assertEqual(o["team"], "")
+                (pathlib.Path(d) / "x.md").write_text(TEAM + "\n| `proj:x-two` | c |\n", encoding="utf-8")
+                self.assertEqual(team_map.main(args), 0)          # 팀 한 장이 바뀌면 다시 보낸다
+                _, o = srv.req("GET", "/v0/boards/proj%3Ax-one", admin)
+                self.assertEqual(o["team"], "x")
+                self.assertEqual(o["display_name"], "proj:x-one")  # 모르는 주소는 주소 그대로
+            finally:
+                srv.close()

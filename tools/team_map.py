@@ -32,15 +32,24 @@ def _frontmatter(text):
     return fm
 
 
+def load_names():
+    f = pathlib.Path(__file__).resolve().parent / "display_names.json"
+    try:
+        return {k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if not k.startswith("_")}
+    except (OSError, ValueError):
+        return {}
+
+
 def build(teams_dir):
     """[{address, team, lead, display_name}] — 팀장이 팀원으로도 먼저 들어간다. 한 주소는 첫 팀만."""
     entries, seen = [], set()
+    names = load_names()
 
     def add(addr, team, lead):
         if addr in seen or not ADDR_RE.match(addr):
             return
         seen.add(addr)
-        entries.append({"address": addr, "team": team, "lead": lead, "display_name": ""})
+        entries.append({"address": addr, "team": team, "lead": lead, "display_name": names.get(addr, addr)})
 
     for p in sorted(pathlib.Path(teams_dir).glob("*.md")):
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -81,12 +90,24 @@ def main(argv=None):
     ap.add_argument("--server")
     ap.add_argument("--token", help="관리자 토큰 (가능하면 환경변수로)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--state", help="팀 한 장이 안 바뀌었고 마지막 실행이 24시간 안이면 건너뛴다(주기 작업용)")
     a = ap.parse_args(argv)
     d = pathlib.Path(a.teams_dir)
     if not d.is_dir():
         print("폴더가 없다: %s" % d, file=sys.stderr)
         return 2
     entries = build(d)
+    sig = None
+    if a.state:
+        import time
+        sig = json.dumps(sorted((p.name, int(p.stat().st_mtime), p.stat().st_size) for p in d.glob("*.md")))
+        sp = pathlib.Path(a.state)
+        try:
+            old = json.loads(sp.read_text(encoding="utf-8"))
+            if old.get("sig") == sig and time.time() - old.get("at", 0) < 86400:
+                return 0
+        except (OSError, ValueError):
+            pass
     if a.dry_run:
         for e in entries:
             print("%-28s %-10s lead=%s" % (e["address"], e["team"], e["lead"]))
@@ -102,6 +123,9 @@ def main(argv=None):
     except boardhttp.HttpError as e:
         print("서버 거절: %s" % e, file=sys.stderr)
         return 1
+    if sig is not None:
+        import time
+        pathlib.Path(a.state).write_text(json.dumps({"sig": sig, "at": time.time()}), encoding="utf-8")
     print("팀 %d · 주소 %d 반영" % (len({e["team"] for e in entries}), out.get("count", 0)))
     return 0
 
