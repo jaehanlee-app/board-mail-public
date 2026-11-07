@@ -8,8 +8,7 @@
   <key>WorkingDirectory</key><string>@REPO@</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/bash</string>
-    <string>@REPO@/deploy/macos/run_job.sh</string>
+@JOB_PROG@
     <string>import</string>
   </array>
   <key>EnvironmentVariables</key>
