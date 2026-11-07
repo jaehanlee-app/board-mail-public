@@ -45,10 +45,19 @@ def scan(folder, recursive=False):
     return sorted((p for p in it if p.is_file()), key=lambda p: p.relative_to(folder).as_posix())
 
 
-def read_text(p):
+def read_text(p, tries=3, wait=1.0):
     # newline="" — CRLF 도 그대로 읽어 바이트 왕복을 지킨다
-    with open(p, encoding="utf-8", newline="") as f:
-        return f.read()
+    # iCloud 가 내려받는 중이거나 다른 세션이 옮기는 중이면 OSError(EDEADLK·EAGAIN·ECANCELED·ENOENT…)가
+    # 잠깐 난다 — 짧게 재시도한다. 끝내 안 되면 OSError 를 그대로 올리고 부르는 쪽이 그 파일만 건너뛴다.
+    import time
+    for i in range(tries):
+        try:
+            with open(p, encoding="utf-8", newline="") as f:
+                return f.read()
+        except OSError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait)
 
 
 def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None,
@@ -59,7 +68,11 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
     items, skipped = [], []
     for p in scan(folder, recursive):
         rel = p.relative_to(folder).as_posix()
-        st = p.stat()
+        try:
+            st = p.stat()
+        except OSError as e:   # 스캔 뒤 옮겨졌다 — 일시 오류로 건너뛴다(다음 틱에 다시)
+            skipped.append({"rel": rel, "why": "일시 오류(읽지 못함): %s" % e, "transient": True})
+            continue
         sig = [st.st_mtime_ns, st.st_size]
         if unchanged is not None and unchanged.get(rel) == sig:
             continue
@@ -71,6 +84,9 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             continue
         except UnicodeDecodeError:
             skipped.append({"rel": rel, "why": "UTF-8 아님"})
+            continue
+        except OSError as e:   # 재시도 뒤에도 못 읽음 — 이 파일만 건너뛴다. state 에 안 적으니 다음 틱에 자연 재시도
+            skipped.append({"rel": rel, "why": "일시 오류(읽지 못함): %s" % e, "transient": True})
             continue
         if status and str(post["meta"].get("status", "")) not in status:
             skipped.append({"rel": rel, "why": "status=%s" % post["meta"].get("status", "")})
@@ -331,6 +347,9 @@ def main(argv=None):
                 print("   ❌ %s  %s" % (r["rel"], r.get("error") or "왕복 자기검증 실패"))
         for s in skipped[:20]:
             print("   · 건너뜀 %s (%s)" % (s["rel"], s["why"]))
+    n_tr = sum(1 for x in skipped if x.get("transient"))
+    if n_tr and a.quiet:
+        print("일시 오류 %d건 건너뜀 (다음 틱에 다시 읽음)" % n_tr)
     if a.quiet and a.sync_status and not a.dry_run:   # 상시 작업은 --quiet — 로그에 한 줄은 남긴다
         print("status 반영 %d · 오류 %d" % (counts["status_synced"], counts["error"]))
     if state_path and not a.dry_run:
