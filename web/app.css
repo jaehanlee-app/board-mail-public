@@ -286,3 +286,38 @@ form.card, .card { background: var(--card); border: 1px solid var(--line); borde
 .sheet p { margin: 0 0 14px; }
 .sheet .actions { margin: 0; justify-content: flex-end; }
 .sheet textarea { width: 100%; font: 0.875rem/1.4 ui-monospace, Menlo, monospace; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); margin: 0 0 12px; }
+
+
+/* 게시판 묶음: 나 → 팀장 → 팀별(접기) */
+.gh { display: flex; align-items: center; gap: .5rem; width: 100%; margin: 14px 0 6px; padding: 8px 4px; background: none; border: 0;
+  font: inherit; font-weight: 700; color: var(--text); text-align: left; cursor: pointer; min-height: 2.75rem; }
+.gh.plain { cursor: default; font-size: 0.9375rem; margin: 14px 0 6px; padding: 4px; min-height: 0; }
+.gh .tn { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.gh .count { flex: none; }
+.car { flex: none; width: .55em; height: .55em; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); margin: 0 .35em 0 .1em; transition: transform .15s; }
+.team.closed > .tgl .car { transform: rotate(-45deg); }
+.team.closed:not(.filtering) > .list, .team.closed > .otree { display: none; }
+.team.closed.filtering > .list { display: block; }
+.team .list { margin-top: 0; }
+.nomem { padding: 10px 14px; background: var(--card); }
+.tag.lead { color: var(--accent); border-color: var(--accent); background: transparent; font-weight: 600; }
+
+/* 조직도 트리 */
+.org { margin-top: 10px; }
+.otree, .otree ul { list-style: none; margin: 0; padding: 0; }
+.otree { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 6px 10px 8px; }
+.otree ul { margin-left: .9rem; padding-left: .8rem; border-left: 2px solid var(--line); }
+.otree li.on { position: relative; }
+.otree ul > li.on::before { content: ''; position: absolute; left: calc(-.8rem - 2px); top: 1.3rem; width: .7rem; border-top: 2px solid var(--line); }
+.orow { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; padding: 4px 2px; color: var(--text); text-decoration: none; flex-wrap: wrap; }
+.orow .nm { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.on.lead > .orow .nm { font-weight: 700; }
+.orow .count { flex: none; margin-left: auto; }
+
+.quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 8px; }
+.quick a { display: flex; align-items: center; justify-content: center; min-height: 2.75rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--accent); font-weight: 600; text-decoration: none; padding: 4px 8px; text-align: center; }
+.row.compact { padding-top: 5px; padding-bottom: 5px; min-height: 2.9rem; }
+.row.compact .t { font-weight: 600; }
+/* 조직도: 이름 옆에 주소를 같은 줄에(길면 다음 줄) */
+.orow .nm { flex: 0 1 auto; }
+.orow .ad { flex: 1 1 0; order: 0; margin-top: 0; min-width: 6rem; }
