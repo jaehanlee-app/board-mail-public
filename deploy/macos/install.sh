@@ -14,6 +14,9 @@
 #   .logrotate  매시 30분 로그 회전 (10MB 넘으면, 7개 보관, gzip)
 #   .export     (선택 --export-dir) 게시판 → 볼트 사본 증분 내보내기 (5분)
 #   .import     (선택 --import-dir) 볼트 → 게시판 다리, 바뀐 파일만 (2분) — P2 시범·장애 복구
+# 폰 푸시(선택 --ntfy): 게시판 서버가 user 앞 새 편지를 https://ntfy.sh/<무작위 주제> 로 알린다(제목·본문 없이 「새 편지 1통」).
+#   ~/.config/board-mail/ntfy.json(0600)을 없을 때만 만들고 서버 plist 에 BOARD_MAIL_NTFY_CONFIG 를 건다.
+#   mac 에서는 자체 ntfy 서버를 못 돌린다(brew·공식 macOS 빌드는 클라이언트 전용) — 그래서 공개 ntfy.sh 만 쓴다. --ntfy-server 로 바꿀 수 있다.
 # 서버 토큰은 plist 에 넣지 않는다. 서버는 DB 의 해시로 토큰을 확인한다.
 set -eu
 
@@ -34,6 +37,8 @@ EXPORTDIR=""
 EXPORTEVERY=300
 IMPORTDIR=""
 IMPORTEVERY=120
+NTFY=0
+NTFYSERVER="https://ntfy.sh"
 SYSTEM=0
 DRY=0
 OUT=""
@@ -58,6 +63,8 @@ while [ $# -gt 0 ]; do
     --export-every) EXPORTEVERY="$2"; shift ;;
     --import-dir) IMPORTDIR="$2"; shift ;;
     --import-every) IMPORTEVERY="$2"; shift ;;
+    --ntfy) NTFY=1 ;;
+    --ntfy-server) NTFYSERVER="$2"; shift ;;
     --system) SYSTEM=1 ;;
     --dry-run) DRY=1 ;;
     --out) OUT="$2"; shift ;;
@@ -75,6 +82,7 @@ DB="$DATA/board-mail.sqlite3"
 JOBS="server backup logrotate"
 [ -n "$EXPORTDIR" ] && JOBS="$JOBS export"
 [ -n "$IMPORTDIR" ] && JOBS="$JOBS import"
+NTFYCFG="$UHOME/.config/board-mail/ntfy.json"       # 서버 푸시 설정(주제 이름 = 열쇠, 0600)
 
 if [ "$SYSTEM" = 1 ]; then
   DEST="${OUT:-/Library/LaunchDaemons}"
@@ -129,6 +137,23 @@ else
   LOCALURL="http://$BIND:$PORT"
 fi
 
+# --- 폰 푸시 설정 (선택 --ntfy) ----------------------------------------------------
+if [ "$NTFY" = 1 ]; then
+  case "$NTFYSERVER" in http://*|https://*) ;; *) echo "--ntfy-server 는 http(s) 주소" >&2; exit 2 ;; esac
+  if [ "$DRY" = 0 ]; then NTFYCFG_OUT="$NTFYCFG"; else NTFYCFG_OUT="$OUT/ntfy.json"; fi
+  mkdir -p "$(dirname "$NTFYCFG_OUT")"
+  NTFYSERVER="$NTFYSERVER" PORT="$PORT" CFG="$NTFYCFG_OUT" "$PYTHON" - <<'PYEOF'
+import json, os, secrets
+cfg = os.environ["CFG"]
+if not os.path.exists(cfg):      # 있으면 건드리지 않는다(주제 이름 유지)
+    fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"server": os.environ["NTFYSERVER"], "topic": secrets.token_urlsafe(24), "boards": ["user"],
+                   "detail": "minimal", "min_impact": "", "max_per_minute": 30}, f, ensure_ascii=False, indent=2)
+PYEOF
+  echo "  푸시 설정 $NTFYCFG_OUT (0600, 주제 이름은 파일에만 있다 — 서버 재시작 때 적용)"
+fi
+
 # --- 파일 만들기 -----------------------------------------------------------------
 if [ "$DRY" = 0 ]; then
   mkdir -p "$DATA" "$BACKUPDIR" "$LOGDIR"
@@ -141,7 +166,7 @@ chmod +x "$HERE"/*.sh 2>/dev/null || true
 render() {   # render <틀> <결과>
   REPO="$REPO" PYTHON_BIN="$PYTHON" DB="$DB" PORT="$PORT" BIND="$BIND" LOGDIR="$LOGDIR" \
   BACKUPDIR="$BACKUPDIR" BACKUPKEEP="$BACKUPKEEP" EXPORTDIR="$EXPORTDIR" IMPORTDIR="$IMPORTDIR" IMPORTEVERY="$IMPORTEVERY" LOCALURL="$LOCALURL" \
-  PYAPP="$PYAPP" UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
+  NTFY_CFG="${NTFYCFG_ENV:-}" PYAPP="$PYAPP" UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
   "$PYTHON" - "$1" "$2" <<'PYEOF'
 import os, sys
 from xml.sax.saxutils import escape
@@ -152,6 +177,8 @@ keys = ["UHOME", "REPO", "DB", "PORT", "BIND", "LOGDIR", "BACKUPDIR", "BACKUPKEE
 for k in keys:
     t = t.replace("@%s@" % k, escape(os.environ[k]))
 t = t.replace("@PYTHON@", escape(os.environ["PYTHON_BIN"]))
+nc = os.environ.get("NTFY_CFG")      # 서버 plist 에만: 푸시 설정 파일 경로(--ntfy 일 때)
+t = t.replace("@NTFY_ENV@\n", ("    <key>BOARD_MAIL_NTFY_CONFIG</key><string>%s</string>\n" % escape(nc)) if nc else "")
 app = os.environ.get("PYAPP")
 if app:      # Python.app 직접 호출 (export·import 만 이 자리를 쓴다)
     prog = "    <string>%s</string>\n    <string>%s/deploy/macos/run_job.py</string>" % (escape(app), escape(os.environ["REPO"]))
@@ -169,6 +196,7 @@ open(dst, "w", encoding="utf-8").write(t)
 PYEOF
 }
 
+[ "$NTFY" = 1 ] && NTFYCFG_ENV="$NTFYCFG"
 for j in $JOBS; do
   render "$HERE/$PREFIX.$j.plist.in" "$DEST/$PREFIX.$j.plist"
   [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ] && chown root:wheel "$DEST/$PREFIX.$j.plist" && chmod 644 "$DEST/$PREFIX.$j.plist"

@@ -76,6 +76,29 @@ class Deploy(unittest.TestCase):
             self.assertNotIn("bmt_", p.read_text(encoding="utf-8"), "plist 에 토큰이 들어가면 안 된다")
         self.assertIn("launchctl bootstrap gui/", r.stdout)
 
+    def test_install_dry_run_ntfy(self):
+        """--ntfy: 푸시 설정(0600·무작위 주제·minimal·user 만)을 만들고 서버 plist 에 연결. 다시 돌려도 주제 유지. 안 주면 연결 없음."""
+        import json
+        out = self.d / "agents"
+        cmd = [BASH, str(MAC / "install.sh"), "--dry-run", "--out", str(out), "--ntfy"]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        cfgp = out / "ntfy.json"
+        self.assertEqual(oct(cfgp.stat().st_mode & 0o777), "0o600")
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        self.assertEqual((cfg["server"], cfg["boards"], cfg["detail"]), ("https://ntfy.sh", ["user"], "minimal"))
+        self.assertGreaterEqual(len(cfg["topic"]), 24)
+        srv = plistlib.loads((out / "com.board-mail.server.plist").read_bytes())
+        self.assertTrue(srv["EnvironmentVariables"]["BOARD_MAIL_NTFY_CONFIG"].endswith("/.config/board-mail/ntfy.json"))
+        self.assertFalse((out / "com.board-mail.ntfy.plist").exists())
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(json.loads(cfgp.read_text(encoding="utf-8"))["topic"], cfg["topic"])
+        out2 = self.d / "plain"
+        r = subprocess.run([BASH, str(MAC / "install.sh"), "--dry-run", "--out", str(out2)], capture_output=True, text=True)
+        srv = plistlib.loads((out2 / "com.board-mail.server.plist").read_bytes())
+        self.assertNotIn("BOARD_MAIL_NTFY_CONFIG", srv["EnvironmentVariables"])
+        self.assertFalse((out2 / "ntfy.json").exists())
+
     def test_install_dry_run_system_and_refuse_any(self):
         out = self.d / "daemons"
         env = dict(os.environ, SUDO_USER=os.environ.get("USER", "root") or "root")
