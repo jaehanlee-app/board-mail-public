@@ -45,10 +45,48 @@ def scan(folder, recursive=False):
     return sorted((p for p in it if p.is_file()), key=lambda p: p.relative_to(folder).as_posix())
 
 
-def read_text(p):
-    # newline="" — CRLF 도 그대로 읽어 바이트 왕복을 지킨다
+READ_BUDGET = 60   # 초 — plan() 한 번이 파일을 읽는 데 쓰는 최대 시간
+
+
+class ReadTimeout(OSError):
+    pass
+
+
+def _read_once(p):
     with open(p, encoding="utf-8", newline="") as f:
         return f.read()
+
+
+def read_text(p, tries=3, wait=1.0, timeout=8.0):
+    # newline="" — CRLF 도 그대로 읽어 바이트 왕복을 지킨다
+    # iCloud 가 파일을 내려받는 중이면 읽기가 몇 초~몇 분 멈추거나 OSError(EDEADLK·EAGAIN·ECANCELED…)가 난다
+    # (2026-11-08: 옮겨진 gpu-alert 수백 통 때문에 2분 주기 import 가 멈췄다). 그래서
+    #  - 읽기를 별도 데몬 스레드에서 하고 timeout 초 안에 안 끝나면 ReadTimeout 으로 그 파일만 건너뛴다
+    #    (스레드는 계속 돌아 내려받기를 마치니 다음 틱엔 읽힌다),
+    #  - OSError 는 tries 번(wait 초 간격) 다시 읽는다. 끝내 안 되면 OSError 를 올리고 부르는 쪽이 그 파일만 건너뛴다.
+    import threading
+    import time
+    for i in range(tries):
+        box = {}
+
+        def work():
+            try:
+                box["text"] = _read_once(p)
+            except BaseException as e:  # noqa: BLE001
+                box["err"] = e
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            raise ReadTimeout("읽기가 %g초 안에 안 끝남(iCloud 내려받는 중?)" % timeout)
+        if "text" in box:
+            return box["text"]
+        e = box["err"]
+        if not isinstance(e, OSError):
+            raise e
+        if i == tries - 1:
+            raise e
+        time.sleep(wait)
 
 
 def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="user", unchanged=None,
@@ -57,9 +95,20 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
     unchanged: {rel: [mtime_ns, size]} — 같으면 읽지 않고 건너뛴다(--state)."""
     folder = pathlib.Path(folder)
     items, skipped = [], []
+    slow = 0
+    import time
+    t_end = time.monotonic() + READ_BUDGET
     for p in scan(folder, recursive):
         rel = p.relative_to(folder).as_posix()
-        st = p.stat()
+        if time.monotonic() > t_end:   # 한 틱의 읽기 예산(iCloud 가 천천히 내려받을 때) — 읽은 것까지 처리·기록, 나머지는 다음 틱
+            skipped.append({"rel": "(이후 파일)", "why": "일시 오류: 읽기 시간 예산 %d초 소진 — 이번 틱은 여기까지" % READ_BUDGET,
+                            "transient": True})
+            break
+        try:
+            st = p.stat()
+        except OSError as e:   # 스캔 뒤 옮겨졌다 — 일시 오류로 건너뛴다(다음 틱에 다시)
+            skipped.append({"rel": rel, "why": "일시 오류(읽지 못함): %s" % e, "transient": True})
+            continue
         sig = [st.st_mtime_ns, st.st_size]
         if unchanged is not None and unchanged.get(rel) == sig:
             continue
@@ -71,6 +120,15 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             continue
         except UnicodeDecodeError:
             skipped.append({"rel": rel, "why": "UTF-8 아님"})
+            continue
+        except OSError as e:   # 재시도 뒤에도 못 읽음 — 이 파일만 건너뛴다. state 에 안 적으니 다음 틱에 자연 재시도
+            skipped.append({"rel": rel, "why": "일시 오류(읽지 못함): %s" % e, "transient": True})
+            if isinstance(e, ReadTimeout):
+                slow += 1
+                if slow >= 5:   # iCloud 가 한꺼번에 내려받는 중 — 이번 틱은 여기서 접고 읽은 것까지만 처리, 나머지는 다음 틱
+                    skipped.append({"rel": "(이후 파일)", "why": "일시 오류: 읽기 지연 %d건 — 이번 틱은 여기까지" % slow,
+                                    "transient": True})
+                    break
             continue
         if status and str(post["meta"].get("status", "")) not in status:
             skipped.append({"rel": rel, "why": "status=%s" % post["meta"].get("status", "")})
@@ -331,6 +389,9 @@ def main(argv=None):
                 print("   ❌ %s  %s" % (r["rel"], r.get("error") or "왕복 자기검증 실패"))
         for s in skipped[:20]:
             print("   · 건너뜀 %s (%s)" % (s["rel"], s["why"]))
+    n_tr = sum(1 for x in skipped if x.get("transient"))
+    if n_tr and a.quiet:
+        print("일시 오류 %d건 건너뜀 (다음 틱에 다시 읽음)" % n_tr)
     if a.quiet and a.sync_status and not a.dry_run:   # 상시 작업은 --quiet — 로그에 한 줄은 남긴다
         print("status 반영 %d · 오류 %d" % (counts["status_synced"], counts["error"]))
     if state_path and not a.dry_run:
