@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS acks (
     acked_ms   INTEGER NOT NULL,
     PRIMARY KEY (letter_seq, address)
 );
+-- 조직 정보(폰 정렬·조직도용) — 게시판 행과 따로: 게시판이 없는 주소(user·팀장)도 소속을 가진다.
+-- 스키마 버전과 무관하게 매번 만든다(IF NOT EXISTS): 이미 v2 인 DB 에도 생긴다.
+CREATE TABLE IF NOT EXISTS board_meta (
+    address      TEXT PRIMARY KEY,
+    team         TEXT NOT NULL DEFAULT '',
+    lead         TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -83,13 +91,6 @@ def _migrate_v2(c):
         created_at TEXT NOT NULL,
         deleted_at TEXT,
         first_seq  INTEGER NOT NULL DEFAULT 0   -- 이보다 앞선 방송(all)은 이 게시판에 안 보인다
-    )""")
-    # 조직 정보(폰 정렬·조직도용) — 게시판 행과 따로: 게시판이 없는 주소(user·팀장)도 소속을 가진다
-    c.execute("""CREATE TABLE IF NOT EXISTS board_meta (
-        address      TEXT PRIMARY KEY,
-        team         TEXT NOT NULL DEFAULT '',
-        lead         TEXT NOT NULL DEFAULT '',
-        display_name TEXT NOT NULL DEFAULT ''
     )""")
     cols = {r[1] for r in c.execute("PRAGMA table_info(letters)")}
     if "status" not in cols:

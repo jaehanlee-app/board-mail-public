@@ -119,3 +119,25 @@ class TeamMapState(unittest.TestCase):
                 self.assertEqual(o["display_name"], "proj:x-one")  # 모르는 주소는 주소 그대로
             finally:
                 srv.close()
+
+
+class ExistingV2Db(unittest.TestCase):
+    def test_board_meta_created_on_existing_v2_db(self):
+        """이미 스키마 v2 인 운영 DB(board_meta 없음)를 열어도 표가 생긴다 — 첫 병합 때 500 이 났던 자리."""
+        import sqlite3
+        s = LiveServer()
+        try:
+            db = s.db
+            s.stop()
+            c = sqlite3.connect(db)
+            c.execute("DROP TABLE board_meta")
+            c.commit()
+            c.close()
+            s.start()
+            admin = s.store.issue_token(admin=True)["token"]
+            st, o = s.req("GET", "/v0/boards", admin)
+            self.assertEqual(st, 200)
+            st, _ = s.req("POST", "/v0/admin/boards/meta", admin, {"entries": []})
+            self.assertEqual(st, 200)
+        finally:
+            s.close()
