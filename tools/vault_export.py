@@ -19,14 +19,21 @@
 - 같은 내용 → 그대로(같음), 없음 → 씀(새로), 다름 → 기본은 건드리지 않고 「다름」으로 보고
   (볼트 쪽에서 처리 기록을 덧붙였을 수 있다 — 볼트가 정본). `--overwrite` 면 바꿔 쓴다.
 
-종료 코드: 0 = 다름·오류 없음 · 1 = 다름 또는 오류 있음 · 2 = 설정 오류
+iCloud 일시 오류(EDEADLK·EAGAIN·내려받는 중 멈춤): 읽기·쓰기를 3번(1초 간격) 다시 해 보고, 그래도 안 되면 그 편지만
+건너뛴다(「일시 오류」 — 커서가 그 앞에서 멈춰 다음 틱에 다시 시도, 실패 횟수(fails)에는 안 센다). 한 번 읽기·쓰기는 8초 안에
+안 끝나면 포기, 한 틱의 파일 입출력은 합쳐서 60초 예산.
+
+종료 코드: 0 = 다름·오류 없음(일시 오류만 있어도 0) · 1 = 다름 또는 오류 있음 · 2 = 설정 오류
 """
 import argparse
+import errno
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -34,6 +41,52 @@ sys.path.insert(0, str(HERE.parent))
 
 import boardhttp  # noqa: E402
 import vaultfmt  # noqa: E402
+
+
+IO_BUDGET = 60       # 초 — 한 틱의 파일 입출력 총 예산(iCloud 가 천천히 내려받을 때)
+
+
+class IOTimeout(OSError):
+    pass
+
+
+# iCloud·파일 잠금 때문에 잠깐 생기는 오류만 일시로 본다. 권한(EACCES·EPERM)·디렉터리(EISDIR)·공간(ENOSPC)은 진짜 오류.
+TRANSIENT_ERRNO = {errno.EDEADLK, errno.EAGAIN, errno.EBUSY, errno.EINTR, errno.ETIMEDOUT}
+if hasattr(errno, "ECANCELED"):
+    TRANSIENT_ERRNO.add(errno.ECANCELED)
+
+
+def is_transient(e):
+    return isinstance(e, IOTimeout) or (isinstance(e, OSError) and e.errno in TRANSIENT_ERRNO)
+
+
+def retry_io(fn, tries=3, wait=1.0, timeout=8.0):
+    """fn() 을 데몬 스레드에서 돌려 timeout 초 안에 안 끝나면 IOTimeout, OSError 면 tries 번 다시(wait 초 간격).
+    스레드는 계속 돌아 iCloud 내려받기를 마치니 다음 틱엔 된다. 쓰기는 임시 파일+교체라 겹쳐도 같은 결과다."""
+    for i in range(tries):
+        box = {}
+
+        def work():
+            try:
+                box["v"] = fn()
+            except BaseException as e:  # noqa: BLE001
+                box["err"] = e
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            raise IOTimeout("입출력이 %g초 안에 안 끝남(iCloud 내려받는 중?)" % timeout)
+        if "err" not in box:
+            return box.get("v")
+        e = box["err"]
+        if not is_transient(e) or i == tries - 1:
+            raise e
+        time.sleep(wait)
+
+
+def _read_file(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
 
 
 def write_atomic(path, text):
@@ -64,8 +117,7 @@ def index_ids(out):
     for p in sorted(out.rglob("*.md")):
         rel = p.relative_to(out).as_posix()
         try:
-            with open(p, encoding="utf-8", newline="") as f:
-                head = f.read()              # frontmatter 가 길어도 id 를 놓치지 않게 전부(편지는 작다)
+            head = retry_io(lambda p=p: _read_file(p))     # frontmatter 가 길어도 id 를 놓치지 않게 전부(편지는 작다)
             _, fm_body, _ = vaultfmt.split_letter(head)
             lid = vaultfmt.parse_fm(fm_body).get("id")
         except (vaultfmt.NotALetter, UnicodeDecodeError, OSError):
@@ -81,13 +133,19 @@ GIVE_UP = 3      # 같은 편지가 이만큼 연속으로 실패하면 커서�
 
 def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
     counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0,
-              "in_vault": 0}
+              "in_vault": 0, "transient": 0}
     rows = []
     cursor = since
     idx = index_ids(out)
     hold = None          # 실패한 편지 바로 앞 커서 — 상태 파일은 여기서 멈춰 다음 실행이 다시 시도한다
+    t_end = time.monotonic() + IO_BUDGET
     for lt, cur in cli.paged("/v0/letters", since):
         cursor = str(lt.get("cursor") or lt.get("seq") or cur)
+        if time.monotonic() > t_end:     # 입출력 예산 소진 — 여기서 멈추고 다음 틱이 이어서(커서가 이 편지 앞에 머문다)
+            counts["transient"] += 1
+            rows.append({"id": lt.get("id"), "result": "transient", "error": "입출력 시간 예산 %d초 소진 — 이번 틱은 여기까지" % IO_BUDGET})
+            hold = _hold(hold, lt)
+            break
         try:
             rel, text = vaultfmt.render_letter(lt)
             path = out / safe_rel(rel)
@@ -105,8 +163,7 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
             continue
         try:
             if path.exists():
-                with open(path, encoding="utf-8", newline="") as f:
-                    old = f.read()
+                old = retry_io(lambda: _read_file(path))
                 if old == text:
                     res = "same"
                 elif check or not overwrite:
@@ -115,14 +172,26 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
                     # 서버 사본은 마스킹된 본문 — 볼트 원본(정본)을 그것으로 덮으면 원문이 영영 사라진다(통합 F 검토)
                     res = "different"
                 else:
-                    write_atomic(path, text)
+                    retry_io(lambda: write_atomic(path, text))
                     res = "overwritten"
             elif check:
                 res = "missing"
             else:
-                write_atomic(path, text)
+                retry_io(lambda: write_atomic(path, text))
                 res = "new"
-        except (OSError, UnicodeDecodeError) as e:
+        except OSError as e:
+            if not is_transient(e):
+                counts["error"] += 1
+                rows.append({"id": lt["id"], "file": rel, "result": "error", "error": str(e)})
+                if lt.get("id") not in give_up:
+                    hold = _hold(hold, lt)
+                continue
+            # iCloud 일시 오류 — 3번 다시 해 봐도 안 됐다. 이 편지만 건너뛰고 다음 틱에 다시(실패 횟수에는 안 센다)
+            counts["transient"] += 1
+            rows.append({"id": lt["id"], "file": rel, "result": "transient", "error": str(e)})
+            hold = _hold(hold, lt)
+            continue
+        except UnicodeDecodeError as e:
             counts["error"] += 1
             rows.append({"id": lt["id"], "file": rel, "result": "error", "error": str(e)})
             if lt.get("id") not in give_up:
@@ -202,9 +271,11 @@ def main(argv=None):
               "  (커서 %s → %s)"
               % (out, counts["new"], counts["same"], counts["in_vault"], counts["different"],
                  counts["overwritten"], counts["missing"], counts["error"], since, cursor))
+        if counts["transient"]:
+            print("   ⏳ 일시 오류 %d건 건너뜀 (다음 틱에 다시 시도)" % counts["transient"])
         for r in rows:
-            if r["result"] in ("different", "missing", "error"):
-                print("   %s %s %s" % ({"different": "≠", "missing": "∅", "error": "❌"}[r["result"]],
+            if r["result"] in ("different", "missing", "error", "transient"):
+                print("   %s %s %s" % ({"different": "≠", "missing": "∅", "error": "❌", "transient": "⏳"}[r["result"]],
                                        r.get("file", r.get("id")), r.get("error", "")))
     if a.report:
         pathlib.Path(a.report).write_text(json.dumps({"counts": counts, "cursor": cursor, "rows": rows},
