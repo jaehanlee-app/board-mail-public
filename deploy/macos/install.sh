@@ -14,6 +14,7 @@
 #   .logrotate  매시 30분 로그 회전 (10MB 넘으면, 7개 보관, gzip)
 #   .export     (선택 --export-dir) 게시판 → 볼트 사본 증분 내보내기 (5분)
 #   .import     (선택 --import-dir) 볼트 → 게시판 다리, 바뀐 파일만 (2분) — P2 시범·장애 복구
+#   .ntfy       (선택 --ntfy) 폰 푸시용 ntfy 서버(brew install ntfy 가 먼저). Tailscale IP:2586 에만 열고, 서버에 푸시 설정을 건다
 # 서버 토큰은 plist 에 넣지 않는다. 서버는 DB 의 해시로 토큰을 확인한다.
 set -eu
 
@@ -34,6 +35,9 @@ EXPORTDIR=""
 EXPORTEVERY=300
 IMPORTDIR=""
 IMPORTEVERY=120
+NTFY=0
+NTFYPORT=2586
+NTFYIP=""
 SYSTEM=0
 DRY=0
 OUT=""
@@ -58,6 +62,9 @@ while [ $# -gt 0 ]; do
     --export-every) EXPORTEVERY="$2"; shift ;;
     --import-dir) IMPORTDIR="$2"; shift ;;
     --import-every) IMPORTEVERY="$2"; shift ;;
+    --ntfy) NTFY=1 ;;
+    --ntfy-port) NTFYPORT="$2"; shift ;;
+    --ntfy-ip) NTFYIP="$2"; shift ;;
     --system) SYSTEM=1 ;;
     --dry-run) DRY=1 ;;
     --out) OUT="$2"; shift ;;
@@ -75,6 +82,10 @@ DB="$DATA/board-mail.sqlite3"
 JOBS="server backup logrotate"
 [ -n "$EXPORTDIR" ] && JOBS="$JOBS export"
 [ -n "$IMPORTDIR" ] && JOBS="$JOBS import"
+[ "$NTFY" = 1 ] && JOBS="$JOBS ntfy"
+NTFYCFG="$UHOME/.config/board-mail/ntfy.json"       # 서버 푸시 설정(주제 이름 = 열쇠, 0600)
+NTFYYML="$UHOME/.config/ntfy/server.yml"            # ntfy 서버 설정(0600)
+NTFYBIN=""
 
 if [ "$SYSTEM" = 1 ]; then
   DEST="${OUT:-/Library/LaunchDaemons}"
@@ -93,7 +104,7 @@ lctl() {
 
 # --- 내리기 --------------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
-  for j in server backup logrotate export import; do
+  for j in server backup logrotate export import ntfy; do
     lctl bootout "$DOMAIN/$PREFIX.$j" 2>/dev/null || true
     rm -f "$DEST/$PREFIX.$j.plist"
   done
@@ -129,6 +140,40 @@ else
   LOCALURL="http://$BIND:$PORT"
 fi
 
+# --- ntfy (선택) -----------------------------------------------------------------
+if [ "$NTFY" = 1 ]; then
+  NTFYBIN="$(command -v ntfy || true)"
+  [ -z "$NTFYBIN" ] && [ -x /opt/homebrew/bin/ntfy ] && NTFYBIN=/opt/homebrew/bin/ntfy
+  [ -n "$NTFYBIN" ] || { echo "ntfy 가 없다 — brew install ntfy 를 먼저(사용자 승인 필요)" >&2; exit 1; }
+  if [ -z "$NTFYIP" ]; then
+    for c in tailscale /opt/homebrew/bin/tailscale /usr/local/bin/tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+      NTFYIP="$("$c" ip -4 2>/dev/null | head -1 || true)"
+      case "$NTFYIP" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) break ;; *) NTFYIP="" ;; esac
+    done
+  fi
+  [ -n "$NTFYIP" ] || { echo "Tailscale IP 를 못 찾았다 (--ntfy-ip 로 지정)" >&2; exit 1; }
+  case "$NTFYIP" in 0.0.0.0|::|127.*) echo "ntfy 는 Tailscale IP 에만 연다: $NTFYIP" >&2; exit 2 ;; esac
+  if [ "$DRY" = 0 ]; then NTFYCFG_OUT="$NTFYCFG"; NTFYYML_OUT="$NTFYYML"; else NTFYCFG_OUT="$OUT/ntfy.json"; NTFYYML_OUT="$OUT/server.yml"; fi
+  mkdir -p "$(dirname "$NTFYCFG_OUT")" "$(dirname "$NTFYYML_OUT")" "$UHOME/Library/Application Support/ntfy"
+  NTFYIP="$NTFYIP" NTFYPORT="$NTFYPORT" PORT="$PORT" CFG="$NTFYCFG_OUT" YML="$NTFYYML_OUT" UHOME="$UHOME" "$PYTHON" - <<'PYEOF'
+import json, os, secrets
+cfg, yml = os.environ["CFG"], os.environ["YML"]
+ip, port = os.environ["NTFYIP"], os.environ["NTFYPORT"]
+if not os.path.exists(yml):    # upstream-base-url 은 일부러 넣지 않는다(ntfy.sh 로 나가는 신호 없음 — 켜려면 사용자 결정)
+    with open(yml, "w", encoding="utf-8") as f:
+        f.write("base-url: http://%s:%s\nlisten-http: \"%s:%s\"\ncache-file: \"%s/Library/Application Support/ntfy/cache.db\"\ncache-duration: \"72h\"\n"
+                % (ip, port, ip, port, os.environ["UHOME"]))
+    os.chmod(yml, 0o600)
+if not os.path.exists(cfg):    # 있으면 건드리지 않는다(주제 이름 유지)
+    with open(cfg, "w", encoding="utf-8") as f:
+        json.dump({"server": "http://%s:%s" % (ip, port), "topic": secrets.token_urlsafe(24), "boards": ["user"],
+                   "detail": "subject", "min_impact": "", "click": "http://%s:%s/web/" % (ip, os.environ["PORT"]),
+                   "max_per_minute": 30}, f, ensure_ascii=False, indent=2)
+    os.chmod(cfg, 0o600)
+PYEOF
+  echo "  ntfy 설정 $NTFYYML_OUT · $NTFYCFG_OUT (주제 이름은 파일에만 있다)"
+fi
+
 # --- 파일 만들기 -----------------------------------------------------------------
 if [ "$DRY" = 0 ]; then
   mkdir -p "$DATA" "$BACKUPDIR" "$LOGDIR"
@@ -141,17 +186,19 @@ chmod +x "$HERE"/*.sh 2>/dev/null || true
 render() {   # render <틀> <결과>
   REPO="$REPO" PYTHON_BIN="$PYTHON" DB="$DB" PORT="$PORT" BIND="$BIND" LOGDIR="$LOGDIR" \
   BACKUPDIR="$BACKUPDIR" BACKUPKEEP="$BACKUPKEEP" EXPORTDIR="$EXPORTDIR" IMPORTDIR="$IMPORTDIR" IMPORTEVERY="$IMPORTEVERY" LOCALURL="$LOCALURL" \
-  PYAPP="$PYAPP" UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
+  NTFY_BIN="$NTFYBIN" NTFY_YML="$NTFYYML" NTFY_CFG="${NTFYCFG_ENV:-}" PYAPP="$PYAPP" UHOME="$UHOME" LOGMAX="$LOGMAX" LOGKEEP="$LOGKEEP" EXPORTEVERY="$EXPORTEVERY" LABEL_PREFIX="$PREFIX" RUNUSER="$RUNUSER" \
   "$PYTHON" - "$1" "$2" <<'PYEOF'
 import os, sys
 from xml.sax.saxutils import escape
 src, dst = sys.argv[1], sys.argv[2]
 t = open(src, encoding="utf-8").read()
 keys = ["UHOME", "REPO", "DB", "PORT", "BIND", "LOGDIR", "BACKUPDIR", "BACKUPKEEP", "EXPORTDIR", "IMPORTDIR", "IMPORTEVERY", "LOCALURL",
-        "LOGMAX", "LOGKEEP", "EXPORTEVERY", "LABEL_PREFIX"]
+        "LOGMAX", "LOGKEEP", "EXPORTEVERY", "LABEL_PREFIX", "NTFY_BIN", "NTFY_YML"]
 for k in keys:
     t = t.replace("@%s@" % k, escape(os.environ[k]))
 t = t.replace("@PYTHON@", escape(os.environ["PYTHON_BIN"]))
+nc = os.environ.get("NTFY_CFG")      # 서버 plist 에만: 푸시 설정 파일 경로(--ntfy 일 때)
+t = t.replace("@NTFY_ENV@\n", ("    <key>BOARD_MAIL_NTFY_CONFIG</key><string>%s</string>\n" % escape(nc)) if nc else "")
 app = os.environ.get("PYAPP")
 if app:      # Python.app 직접 호출 (export·import 만 이 자리를 쓴다)
     prog = "    <string>%s</string>\n    <string>%s/deploy/macos/run_job.py</string>" % (escape(app), escape(os.environ["REPO"]))
@@ -169,6 +216,7 @@ open(dst, "w", encoding="utf-8").write(t)
 PYEOF
 }
 
+[ "$NTFY" = 1 ] && NTFYCFG_ENV="$NTFYCFG"
 for j in $JOBS; do
   render "$HERE/$PREFIX.$j.plist.in" "$DEST/$PREFIX.$j.plist"
   [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ] && chown root:wheel "$DEST/$PREFIX.$j.plist" && chmod 644 "$DEST/$PREFIX.$j.plist"
