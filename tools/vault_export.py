@@ -117,6 +117,8 @@ def index_ids(out):
         return idx
     for p in sorted(out.rglob("*.md")):
         rel = p.relative_to(out).as_posix()
+        if any(x.startswith(".") for x in rel.split("/")[:-1]):   # .orig 같은 점 폴더는 건너뛴다
+            continue
         try:
             head = retry_io(lambda p=p: _read_file(p))     # frontmatter 가 길어도 id 를 놓치지 않게 전부(편지는 작다)
             _, fm_body, _ = vaultfmt.split_letter(head)

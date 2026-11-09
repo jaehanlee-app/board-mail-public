@@ -43,7 +43,10 @@ import vaultfmt  # noqa: E402
 def scan(folder, recursive=False):
     folder = pathlib.Path(folder)
     it = folder.rglob("*.md") if recursive else folder.glob("*.md")
-    return sorted((p for p in it if p.is_file()), key=lambda p: p.relative_to(folder).as_posix())
+    # 점(.)으로 시작하는 폴더(.orig 백업 등)는 편지 보관소가 아니다 — 거기 사본이 같은 이름·다른 내용이라
+    # 중복 편지로 올라간 일이 있다(2026-11-10 메일룸 .orig, 359통)
+    return sorted((p for p in it if p.is_file() and not any(x.startswith(".") for x in p.relative_to(folder).parts[:-1])),
+                  key=lambda p: p.relative_to(folder).as_posix())
 
 
 READ_BUDGET = 60   # 초 — plan() 한 번이 파일을 읽는 데 쓰는 최대 시간
