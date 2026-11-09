@@ -97,3 +97,35 @@ class SlowRead(unittest.TestCase):
             gate.set()
             self.assertEqual([i["rel"] for i in items], ["261108_b.md"])
             self.assertTrue(skipped and skipped[0].get("transient"))
+
+
+class AutoDownload(unittest.TestCase):
+    def test_transient_read_requests_brctl_once(self):
+        import icloud
+        icloud._asked.clear()
+        tmp = tempfile.TemporaryDirectory()
+        d = pathlib.Path(tmp.name)
+        (d / "261108_a.md").write_text(_letter("261108_a"), encoding="utf-8")
+        real = builtins.open
+
+        def fake(file, *a, **kw):
+            if str(file).endswith("261108_a.md"):
+                raise OSError(errno.EDEADLK, "Resource deadlock avoided")
+            return real(file, *a, **kw)
+        calls = []
+        with mock.patch("builtins.open", fake), mock.patch("time.sleep"), \
+                mock.patch("icloud.subprocess.run", lambda cmd, **kw: calls.append(cmd)), \
+                mock.patch("icloud.shutil.which", lambda n: "/usr/bin/brctl"), \
+                mock.patch.dict("os.environ", {"BOARD_MAIL_NO_BRCTL": ""}):
+            items, skipped = vault_import.plan(d)
+            vault_import.plan(d)   # 두 번째 틱 — 같은 파일은 다시 안 부른다
+        tmp.cleanup()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["/usr/bin/brctl", "download"])
+        self.assertTrue(skipped[0]["transient"])
+
+    def test_off_switch(self):
+        import icloud
+        icloud._asked.clear()
+        with mock.patch.dict("os.environ", {"BOARD_MAIL_NO_BRCTL": "1"}):
+            self.assertFalse(icloud.request_download("/x"))

@@ -36,6 +36,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
 import boardhttp  # noqa: E402
+import icloud  # noqa: E402
 import vaultfmt  # noqa: E402
 
 
@@ -122,6 +123,7 @@ def plan(folder, recursive=False, status=None, from_prefix="role", orphan_to="us
             skipped.append({"rel": rel, "why": "UTF-8 아님"})
             continue
         except OSError as e:   # 재시도 뒤에도 못 읽음 — 이 파일만 건너뛴다. state 에 안 적으니 다음 틱에 자연 재시도
+            icloud.request_download(p)   # 내려받기를 스스로 요청 — 다음 틱엔 읽힌다
             skipped.append({"rel": rel, "why": "일시 오류(읽지 못함): %s" % e, "transient": True})
             if isinstance(e, ReadTimeout):
                 slow += 1

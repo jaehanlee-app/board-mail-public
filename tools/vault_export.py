@@ -40,6 +40,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
 import boardhttp  # noqa: E402
+import icloud  # noqa: E402
 import vaultfmt  # noqa: E402
 
 
@@ -189,6 +190,8 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
             # iCloud 일시 오류 — 3번 다시 해 봐도 안 됐다. 이 편지만 건너뛰고 다음 틱에 다시(실패 횟수에는 안 센다)
             counts["transient"] += 1
             rows.append({"id": lt["id"], "file": rel, "result": "transient", "error": str(e)})
+            if path.exists():
+                icloud.request_download(path)   # 내려받기를 스스로 요청
             hold = _hold(hold, lt)
             continue
         except UnicodeDecodeError as e:
