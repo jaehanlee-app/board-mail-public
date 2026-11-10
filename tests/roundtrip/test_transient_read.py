@@ -129,3 +129,16 @@ class AutoDownload(unittest.TestCase):
         icloud._asked.clear()
         with mock.patch.dict("os.environ", {"BOARD_MAIL_NO_BRCTL": "1"}):
             self.assertFalse(icloud.request_download("/x"))
+
+class SkipDotDirs(unittest.TestCase):
+    def test_scan_and_export_index_skip_dot_folders(self):
+        import vault_export
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "_archive" / ".orig").mkdir(parents=True)
+            (d / "261108_a.md").write_text(_letter("261108_a"), encoding="utf-8")
+            (d / "_archive" / "261108_b.md").write_text(_letter("261108_b"), encoding="utf-8")
+            (d / "_archive" / ".orig" / "261108_a.md").write_text(_letter("261108_a"), encoding="utf-8")
+            rels = [p.relative_to(d).as_posix() for p in vault_import.scan(d, True)]
+            self.assertEqual(rels, ["261108_a.md", "_archive/261108_b.md"])
+            self.assertEqual(sorted(vault_export.index_ids(d)), ["261108_a", "261108_b"])
