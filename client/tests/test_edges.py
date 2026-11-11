@@ -173,7 +173,7 @@ class BulkTest(Base):
                 srv.store.add(**{"from": OTHER, "to": [ME] if i % 2 else ["all"], "subject": f"대량{i}",
                                  "impact": "low"})
             t0 = time.monotonic()
-            code, out, _ = call(board_watch.main, [ME])              # 첫 실행 = 밀린 편지 회수
+            code, out, _ = call(board_watch.main, [ME, "--wake", "all"])   # 첫 실행 = 밀린 편지 회수
             took = time.monotonic() - t0
             self.assertEqual(code, 0)
             self.assertIn(f"새 편지 {self.N}통", out)
@@ -216,8 +216,8 @@ class ConcurrentTest(Base):
             for addr, tok in ((ME, "tok-meta"), (OTHER, "tok-infra")):     # 상태 만들기
                 os.environ["BOARD_TOKEN"] = tok
                 call(board_watch.main, [addr, "--once", "--server", srv.url])
-            a = Proc([ME], dict(env, BOARD_TOKEN="tok-meta"))
-            b = Proc([OTHER], dict(env, BOARD_TOKEN="tok-infra"))
+            a = Proc([ME, "--wake", "all"], dict(env, BOARD_TOKEN="tok-meta"))
+            b = Proc([OTHER, "--wake", "all"], dict(env, BOARD_TOKEN="tok-infra"))
             time.sleep(1.0)
             srv.store.add(**{"from": "role:x", "to": ["all"], "subject": "모두에게"})
             ra, rb = a.result(), b.result()

@@ -319,7 +319,7 @@ class WatchTest(Base):
             code, out, _ = call(board_watch.main, [ME, "--baseline", "--once"])
             self.assertIn("새 편지 없음", out)
             srv.store.add(**{"from": OTHER, "to": ["all"], "subject": "새방송"})
-            code, out, _ = call(board_watch.main, [ME, "--once"])
+            code, out, _ = call(board_watch.main, [ME, "--once", "--wake", "all"])
             self.assertIn("새방송", out)
             self.assertNotIn("옛편지", out)
 
