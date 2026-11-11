@@ -37,6 +37,7 @@ class Store:
         self.no_v1 = False
         self.health_cursor = True
         self.cursor_check = False           # True 면 since 가 서버보다 앞일 때 409 cursor_ahead (통합 F 서버)                  # True 면 상태·일괄 ack 끝점이 없는 옛 서버
+        self.waiting = None                 # {주소: {"waiting": n, "last_wait_at": ISO}} — None 이면 /v0/admin/waiting 없음(옛 서버)
         self.reject_wait = False            # True 면 wait 파라미터에 400 (옛 서버 흉내)
 
     def add(self, **kw):
@@ -135,6 +136,10 @@ def make_handler(store):
             if method == "POST":
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
+            if method == "GET" and parts == ["v0", "admin", "waiting"] and store.waiting is not None:
+                if who != "*":
+                    return self._err(403, "forbidden")
+                return self._send(200, {"now": q.get("now") or now_kst(), "boards": store.waiting})
             if method == "POST" and parts == ["v0", "letters"]:
                 if who != "*" and body.get("from") != who:
                     return self._err(403, "forbidden")

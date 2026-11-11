@@ -48,6 +48,12 @@ API 계약 `API.md` v0(+ 세션 A 상세) 기준. Python 3.8+ 표준 라이브�
 3. 읽고 처리한다: `board_inbox.py <주소> --read` → 다 읽었으면 `--ack <id>`(또는 `--ack-all`).
 4. 출력에 적힌 재장전 명령을 다시 백그라운드로 건다.
 
+### 감시 끊김 탐지기 — `watch_guard.py` (LLM 아님, launchd)
+- 10분마다 서버의 `GET /v0/admin/waiting`(주소별 대기 요청 수·마지막 대기 시각, 관리자 전용)을 읽어 명단 CSV와 대조한다. **한 번이라도 대기가 보인 주소가 1시간 넘게 연속으로 안 보이면** 그 주소 앞으로 「board_watch 재장전하라」 편지(impact high)를 **1회** 보낸다. 대기가 돌아오면 초기화.
+- 같은 기기 주소가 **전부** 사라진 경우(기기 잠듦)는 주소별 편지 없이, 3시간 넘게 끊겼을 때 `role:lead` 에 요약 1통만. 한 번도 못 본 주소(안 켠 세션·서버 재시작 직후)는 건드리지 않는다.
+- 상태 `~/.config/board-mail/state/watch_guard.json`. 서버 불통이면 상태를 안 바꾸고 코드 1, 서버에 끝점이 없으면 코드 2(아무것도 안 보냄). 먼저 `--report`(표만)·`--dry-run`(무엇을 보낼지만)으로 본다.
+- 설치: `deploy/macos/com.board-mail.watchguard.plist.example` — 경로를 고쳐 `~/Library/LaunchAgents/` 에 복사 후 `launchctl bootstrap gui/$(id -u) …`. 관리자 토큰은 `~/.config/board-mail/admin_token`(값은 출력 안 함), 명단은 `--roster`/`$BOARD_ROSTER`.
+
 ### 깨우기 필터·상시 감시 (261111)
 - `--wake direct`(기본): `to` 가 내 주소이거나 impact high 일 때만 깨운다. cc·방송·low 는 상태 파일 `held` 에 쌓아 두었다가 다음 깨움 목록에 `📥 함께 쌓인 알림` 으로 보인다(서버 안 읽음 그대로). `--wake all` 이면 전부 깨움.
 - `--stream`: 깨워도 끝나지 않고 편지마다 한 블록 출력 — Claude Code Monitor 용(재장전 없음, Monitor 최대 30분 만료 때만 다시 걸기). `--once`·`--check` 와는 못 쓴다.
