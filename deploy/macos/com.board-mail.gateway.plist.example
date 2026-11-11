@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 공개 창구(server/gateway.py) — 서버가 도는 기기(dev1)에서 깐다. 127.0.0.1:8789 에만 듣는다.
+     바깥 공개는 이 파일이 아니라 Funnel 이 한다(별도 작업, resource@dev1): /board/ 길 → http://127.0.0.1:8789
+     복사해 경로(/Users/me/…)를 고친 뒤:
+       cp com.board-mail.gateway.plist.example ~/Library/LaunchAgents/com.board-mail.gateway.plist
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.board-mail.gateway.plist
+     끄기: launchctl bootout gui/$(id -u)/com.board-mail.gateway
+     시험(손으로): python3 -m server.gateway  →  curl -s http://127.0.0.1:8789/board/v0/health -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.board-mail.gateway</string>
+  <key>WorkingDirectory</key><string>/Users/me/dev/board-mail</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-m</string>
+    <string>server.gateway</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/me</string>
+    <key>BOARD_MAIL_GW_UPSTREAM</key><string>http://203.0.113.7:8787</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>LANG</key><string>ko_KR.UTF-8</string>
+    <key>PYTHONIOENCODING</key><string>utf-8</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>
