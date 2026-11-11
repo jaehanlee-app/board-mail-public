@@ -32,6 +32,18 @@
     python3 client/board_watch.py role:coordinator --wait 0 --interval 5
     python3 client/board_watch.py role:coordinator --once             # 시험: 한 번만 보고 끝
     python3 client/board_watch.py role:coordinator --inbox-py ~/vault/_meta/tools/inbox.py
+    python3 client/board_watch.py role:coordinator --wake all         # cc·방송·low 도 깨움
+    python3 client/board_watch.py role:coordinator --stream           # 상시 (Monitor 용)
+
+깨우기 필터 (--wake): 기본 `direct` — to 가 내 주소(직접)이거나 impact high 인 편지만 깨운다.
+    cc·방송·low 는 깨우지 않고 상태 파일 `held` 에 쌓아 두었다가 다음에 깰 때 목록으로 함께 보여 준다
+    (서버에서는 안 읽음 그대로). `--wake all` 이면 예전처럼 전부 깨운다. 묶어 기다리기(디바운스)는 없다.
+
+상시 감시 (--stream): 깨워도 끝나지 않는다. 프로세스는 계속 살아 있고 깨울 편지마다 stdout 에 한 블록(한 줄 이상)
+    찍는다 — Claude Code **Monitor 도구**가 stdout 줄마다 세션을 깨운다. 재장전이 없다. 프로세스가 죽으면
+    Monitor 가 종료 알림을 주므로 조용히 끊기지 않는다. 단 Monitor 는 timeout_ms(최대 30분)에 끝나므로 만료 알림 때 다시 건다.
+    run_in_background 로 건 `--stream` 은 깨우지 못한다(끝나야 깨운다) — 그 경우는 --stream 없이.
+        Monitor(command="python3 client/board_watch.py role:coordinator --stream", timeout_ms=1800000)
 
 종료 코드: 0=새 편지(깨움) 또는 --once 끝  2=설정 오류(토큰 없음·인증 거절)  3=이미 감시 중  130=중단
 """
@@ -49,6 +61,8 @@ import board_common as bc  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEEN_MAX = 1000                      # 상태 파일에 남길 알린 id 수
+HELD_MAX = 200                       # 깨우지 않고 쌓아 둘 알림 수(넘으면 오래된 것부터 버린다 — 서버에는 그대로 있다)
+PRINT_LOCK = threading.Lock()        # 여러 주소 감시에서 깨움 블록이 섞이지 않게
 SHOW_MAX = 20                        # 깨움 요약에 찍을 최대 통수
 NAME = re.compile(r"(\S+\.md)\s*$")  # inbox.py 출력 끝의 파일명 (inbox_watch.py 와 같은 규칙)
 TICK = 0.1                           # 초인종 확인 간격(초)
@@ -79,6 +93,8 @@ def rearm_hint(a):
         extra += f" --inbox-py {q(a.inbox_py)}"
     if a.state:
         extra += f" --state {q(a.state)}"
+    if getattr(a, "wake", "direct") != "direct":
+        extra += f" --wake {a.wake}"
     py = "python" if os.name == "nt" else "python3"
     return (f"↻ 처리 뒤 재장전하라 (run_in_background):\n"
             f"    {py} {q(os.path.abspath(__file__))} {' '.join(q(x) for x in getattr(a, 'addrs', [a.addr]))}{extra}")
@@ -155,6 +171,8 @@ class Watch:
         self.seen = [str(x) for x in seen] if isinstance(seen, list) else []
         pend = st.get("pending")
         self.pending = [str(x) for x in pend] if isinstance(pend, list) else []   # 저장했지만 깨움 출력을 못 끝낸 것
+        held = st.get("held")
+        self.held = [h for h in held if isinstance(h, dict) and h.get("id")] if isinstance(held, list) else []
 
     def save(self):
         bc.save_json(self.path, {
@@ -162,6 +180,7 @@ class Watch:
             "cursor": self.cursor,
             "seen": self.seen[-SEEN_MAX:],
             "pending": self.pending,
+            "held": self.held[-HELD_MAX:],
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         })
         self.fresh = False
@@ -210,14 +229,32 @@ class Watch:
         self.save()
 
     def delivered(self):
-        """깨움 출력을 다 했다 — pending 을 비운다."""
-        if self.pending:
+        """깨움 출력을 다 했다 — pending 과 함께 보여 준 쌓인 알림(held)을 비운다."""
+        if self.pending or self.held:
             self.pending = []
+            self.held = []
             self.save()
 
+    def qualifies(self, l):
+        """깨울 편지인가 — to 가 내 주소(직접)이거나 impact high. `--wake all` 이면 전부."""
+        if getattr(self.a, "wake", "direct") == "all":
+            return True
+        return self.a.addr in bc.as_list(l.get("to")) or l.get("impact") == "high"
 
-def wake(a, letters, source, bells=()):
-    """요약 출력 + 지연 기록. 호출 전에 상태를 저장해 둘 것."""
+    def hold(self, letters):
+        """깨우지 않고 쌓아 둔다 — 다음에 깰 때 목록으로 보여 준다(요약만 저장)."""
+        have = {h["id"] for h in self.held}
+        for l in letters:
+            if l["id"] in have:
+                continue
+            subj = (l.get("subject") or "").strip() or bc.first_heading(l.get("body_md", "")) or ""
+            self.held.append({"id": l["id"], "from": l.get("from", "?"), "impact": l.get("impact") or "",
+                              "subject": subj})
+        self.held = self.held[-HELD_MAX:]
+
+
+def wake(a, letters, source, bells=(), held=()):
+    """요약 출력 + 지연 기록. 호출 전에 상태를 저장해 둘 것. held = 깨우지 않고 쌓아 둔 알림(함께 보여 준다)."""
     now = datetime.datetime.now(bc.KST)
     rows = []
     for l in letters:
@@ -238,20 +275,28 @@ def wake(a, letters, source, bells=()):
         except OSError as e:
             log(f"⚠️ 지연 기록 실패: {e}")
 
-    print(f"📬 {a.addr} 앞 새 편지 {len(letters) + len(bells)}통 ({source})")
-    for l, r in list(zip(letters, rows[:len(letters)]))[:SHOW_MAX]:
-        lat = f"  ⏱{r['latency_ms']}ms" if r["latency_ms"] is not None else ""
-        print("   " + bc.summary_line(l) + lat)
-    if len(letters) > SHOW_MAX:
-        print(f"   … 외 {len(letters) - SHOW_MAX}통 — 목록은 board_inbox.py")
-    for l in letters[:SHOW_MAX]:
-        print(bc.BELL_TEXT.format(name=bc.vault_name(l.get("id"))))
-    for b in bells:
-        print(bc.BELL_TEXT.format(name=b))
-    if letters:
-        print(f"   → 읽기·확인: python3 {os.path.join(HERE, 'board_inbox.py')} {a.addr} --read")
-    print(rearm_hint(a))
-    sys.stdout.flush()
+    with PRINT_LOCK:
+        print(f"📬 {a.addr} 앞 새 편지 {len(letters) + len(bells)}통 ({source})")
+        for l, r in list(zip(letters, rows[:len(letters)]))[:SHOW_MAX]:
+            lat = f"  ⏱{r['latency_ms']}ms" if r["latency_ms"] is not None else ""
+            print("   " + bc.summary_line(l) + lat)
+        if len(letters) > SHOW_MAX:
+            print(f"   … 외 {len(letters) - SHOW_MAX}통 — 목록은 board_inbox.py")
+        for l in letters[:SHOW_MAX]:
+            print(bc.BELL_TEXT.format(name=bc.vault_name(l.get("id"))))
+        for b in bells:
+            print(bc.BELL_TEXT.format(name=b))
+        if held:
+            print(f"   📥 함께 쌓인 알림 {len(held)}통 (cc·방송·low — 깨우지 않았음, 서버에는 안 읽음 그대로)")
+            for h in list(held)[-SHOW_MAX:]:
+                print("      " + bc.summary_line(h))
+            if len(held) > SHOW_MAX:
+                print(f"      … 앞의 {len(held) - SHOW_MAX}통은 board_inbox.py 로")
+        if letters:
+            print(f"   → 읽기·확인: python3 {os.path.join(HERE, 'board_inbox.py')} {a.addr} --show <id> → --ack <id>")
+        if not getattr(a, "stream", False):
+            print(rearm_hint(a))
+        sys.stdout.flush()
 
 
 # ── 폴백 (inbox_watch.py 방식) ───────────────────────────────────────────────
@@ -360,7 +405,7 @@ def rewake(a, c, w):
         except (bc.Unreachable, bc.ApiError):
             names.append(bc.vault_name(lid))
     log(f"↩️ 지난 감시가 못 끝낸 깨움 {len(w.pending)}통을 다시 알린다")
-    wake(a, letters, "지난 깨움 다시", names)
+    wake(a, letters, "지난 깨움 다시", names, held=w.held)
     w.delivered()
     return 0
 
@@ -373,7 +418,7 @@ def run_multi(a):
         return 2
     if a.token or os.environ.get("BOARD_TOKEN") or os.environ.get("BOARD_MAIL_TOKEN"):
         log("⚠️ --token/$BOARD_TOKEN 은 모든 주소에 같은 토큰을 쓴다 — 주소마다 tokens/<주소__> 파일을 권한다")
-    gate = Gate(solo=False)
+    gate = Gate(solo=False, stream=a.stream)
     locks, threads = [], []
     for addr in a.addrs:
         b = copy.copy(a)
@@ -454,8 +499,8 @@ class Gate:
     """여러 주소 감시에서 깨움은 한 번만 — 먼저 claim 한 주소만 상태를 저장하고 출력한다.
     (늦은 주소는 아무것도 저장하지 않으므로 그 편지는 재장전 뒤 바로 깨운다 — 잃지 않는다.)"""
 
-    def __init__(self, solo=True):
-        self.solo = solo
+    def __init__(self, solo=True, stream=False):
+        self.solo = solo or stream       # 상시 감시는 깨움이 여러 번 — 주소마다 늘 깨운다
         self.lock = threading.Lock()
         self.won = False
         self.done = threading.Event()
@@ -481,7 +526,7 @@ STOP = -1
 
 
 def loop(a, c, w, gate=None):
-    gate = gate or Gate()
+    gate = gate or Gate(stream=a.stream)
     inbox_py = inbox_py_path(a)
     bells = Bells(a, w)
     fails = 0
@@ -494,7 +539,9 @@ def loop(a, c, w, gate=None):
     if w.pending:
         if not gate.claim():
             return STOP
-        return rewake(a, c, w)
+        code = rewake(a, c, w)
+        if not a.stream:
+            return code
     w.check_cursor()
     bells.check()            # 꺼져 있던 동안 눌린 초인종
 
@@ -563,32 +610,51 @@ def loop(a, c, w, gate=None):
             new = []
         first = False
 
-        # 초인종 중 서버가 준 편지와 겹치는 것은 뺀다
+        # 깨우기 필터: 직접(to)·high 만 깨운다 — 나머지는 쌓아 둔다(--wake all 이면 전부)
+        held_now = []
+        if new and a.wake != "all":
+            held_now = [l for l in new if not w.qualifies(l)]
+            wake_new = [l for l in new if w.qualifies(l)]
+        else:
+            wake_new = new
+
+        # 초인종 중 서버가 준 편지와 겹치는 것은 뺀다 (쌓아 둔 편지의 초인종도 겹치는 것이다)
         got = [l["id"] for l in (new or [])]
         gotk = {key(i) for i in got}
         ring = [b for b in bells.pending if key(b) not in gotk and key(bells.keys.get(b, b)) not in gotk]
         bkeys = [bells.keys[b] for b in ring if bells.keys.get(b) and key(bells.keys[b]) != key(b)]
         rang = bool(bells.pending)
 
-        if (new or ring) and a.check:
+        if held_now and not wake_new and not ring and not a.check:
+            # 깨울 편지가 없고 쌓을 것만 있다 — 알린 셈으로 적고(중복 방지) 조용히 넘어간다
+            w.hold(held_now)
+            w.mark(got, nxt)
+            bells.done()
+            held_now = []
+            new = []
+        if (wake_new or ring) and a.check:
             # --check 는 설치 확인용 — 알린 것으로 적지 않는다(--once 로 확인하면 첫 실행 회수분을 먹던 것, 통합 F 2라운드)
             print(f"📬 {a.addr} 앞 안 읽은 편지 {len(got) + len(ring)}통 있음 — --check 라 알린 것으로 적지 않는다"
                   f"(감시를 걸면 이 편지로 깬다)")
-            for l in new or []:
+            for l in wake_new or []:
                 print("   " + bc.summary_line(l))
             return 0
-        if (new or ring) and not gate.claim():
+        if (wake_new or ring) and not gate.claim():
             return STOP                                  # 여러 주소 감시: 다른 주소가 먼저 깨웠다 — 이건 표시 안 함(다음에)
-        if new or ring:
+        if wake_new or ring:
             ids = got + [stem(b) for b in ring] + bkeys
+            w.hold(held_now)                             # 쌓아 둔 것은 상태에 넣고 → 함께 보여 준다
             w.mark(ids, nxt, pending=True)               # 먼저 저장 → 깨움 출력 (중복 깨움 방지)
             bells.done()
-            src = "게시판" if not ring else ("초인종" if not new else "게시판+초인종")
+            src = "게시판" if not ring else ("초인종" if not wake_new else "게시판+초인종")
             if ring and new is None:
                 src += " — 서버 불통" if kind == "error" else " — 서버에 아직 없음"
-            wake(a, new or [], src, ring)
+            wake(a, wake_new or [], src, ring, held=w.held)
             w.delivered()                                # 출력까지 끝 — 다음 감시가 다시 안 깨운다
-            return 0
+            if not a.stream:
+                return 0
+            a.backlog = False                            # 상시 감시: 계속 본다(첫 실행 회수분 표시는 한 번뿐)
+            continue
         if rang:
             bells.done()
         if new is not None and ((nxt and nxt != w.cursor) or w.fresh):
@@ -612,15 +678,20 @@ def loop(a, c, w, gate=None):
                 for n in added:
                     print(bc.BELL_TEXT.format(name=n))
                 print(f"   → python3 {q(inbox_py)} {q(a.addr)} 로 처리하라")
-                print(rearm_hint(a))
+                if not a.stream:
+                    print(rearm_hint(a))
                 sys.stdout.flush()
-                return 0
+                if not a.stream:
+                    return 0
+                if fallback is not None:
+                    fallback = now or fallback            # 상시 감시: 알린 볼트 편지를 기준에 넣어 다시 안 깨운다
+                continue
 
         if a.once:
             if new is None:
                 print(f"서버 불통 — 새 편지 확인 못 함 ({c.server})")
             else:
-                print(f"새 편지 없음 ({a.addr})")
+                print(f"새 편지 없음 ({a.addr})" + (f" — 쌓아 둔 알림 {len(w.held)}통" if w.held else ""))
             return 0
         if quick:
             sleep_or_bell(a.interval, bells)             # 서버가 wait 를 모른다 → 짧은 폴링처럼 쉰다
@@ -638,6 +709,10 @@ def main(argv=None):
     ap.add_argument("--once", action="store_true", help="한 번만 보고 끝(시험)")
     ap.add_argument("--check", action="store_true",
                     help="설치 확인: 한 번 보고 끝. 알린 것으로 적지 않는다(진짜 감시가 그 편지로 깬다)")
+    ap.add_argument("--wake", choices=("direct", "all"), default="direct",
+                    help="깨울 편지: direct=to 가 내 주소이거나 impact high 만(기본, 나머지는 쌓아 두고 다음에 함께 표시), all=전부")
+    ap.add_argument("--stream", action="store_true",
+                    help="상시 감시: 깨워도 끝나지 않고 편지마다 한 블록 찍는다(Monitor 도구용). --once·--check 와 못 쓴다")
     ap.add_argument("--baseline", action="store_true", help="첫 실행 때 이미 있는 편지는 기준으로 삼는다")
     ap.add_argument("--include-own", action="store_true", help="내가 보낸 편지로도 깬다")
     ap.add_argument("--fail-limit", type=int, default=3, help="연속 불통 몇 번에 폴백할지, 기본 3")
@@ -648,6 +723,9 @@ def main(argv=None):
     ap.add_argument("--latency-log", help="지연 기록 파일 (기본 <설정폴더>/latency.jsonl, - 면 끔)")
     ap.add_argument("--timeout", type=float, default=bc.TIMEOUT, help="요청 시간 제한(초, 긴 폴링은 wait 를 더함)")
     a = ap.parse_args(argv)
+    if a.stream and (a.once or a.check):
+        print("❌ --stream 은 --once·--check 와 함께 못 쓴다", file=sys.stderr)
+        return 2
     if a.check:
         a.once = True                # --check 는 --once 처럼 한 번만, 다만 아무것도 적지 않는다
     addrs = []

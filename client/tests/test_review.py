@@ -235,9 +235,9 @@ class Round2Test(Base):
             snap = {}
             orig = board_watch.wake
 
-            def spy(a, letters, source, bells=()):
+            def spy(a, letters, source, bells=(), **kw):
                 snap.update(bc.load_json(bc.state_path(ME), {}))
-                return orig(a, letters, source, bells)
+                return orig(a, letters, source, bells, **kw)
             board_watch.wake = spy
             try:
                 call(board_watch.main, [ME])

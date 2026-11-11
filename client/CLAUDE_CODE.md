@@ -113,11 +113,18 @@ python3 client/board_watch.py role:coordinator proj:client-tools
 - 편지는 `board_send.py <편지.md>` 로 보낸다. 실패(코드 1)하면 볼트에 그대로 둔다.
 ```
 
-## 다른 방식 — 끝나지 않는 감시
+## 깨우기 필터 — 기본은 「직접·high」만
+
+`--wake direct`(기본): `to` 가 내 주소이거나 impact `high` 인 편지만 깨운다. cc·방송·low 는 깨우지 않고 상태 파일에 쌓아 두었다가 **다음에 깰 때 `📥 함께 쌓인 알림` 목록으로 같이 보여 준다**(서버에는 안 읽음 그대로 — 안 지워진다). 예전처럼 전부 깨우려면 `--wake all`. 묶어 기다리기(디바운스)는 없다.
+
+## 상시 감시 — `--stream` (재장전 없음)
+
+프로세스가 끝나지 않고, 깨울 편지마다 stdout 에 한 블록을 찍는다. Monitor 도구는 stdout 줄마다 세션을 깨우고(200ms 안의 줄은 한 알림으로 묶임), 프로세스가 죽거나 Monitor 가 만료되면 **종료 알림**이 온다 — 조용히 끊기지 않는다. 한계: Monitor 는 `timeout_ms` 최대 30분이라 30분마다 만료 알림이 오고 그때 같은 명령으로 다시 건다(깨움 사이 재장전은 없다). 처리는 그대로: 깨면 `board_inbox.py <주소> --show <id>` → `--ack <id>`. `run_in_background` 에 `--stream` 을 걸면 끝나지 않아 **세션이 안 깬다** — 그 방식은 `--stream` 없이.
 
 | 방식 | 명령 | 세션이 깨는 방법 | 재장전 |
 |---|---|---|---|
-| **기본** (권장) | `board_watch.py <주소>` | 명령 종료 | 깰 때마다 직접 |
+| **상시** (Monitor 가 있을 때 권장) | `Monitor(command="python3 client/board_watch.py <주소> --stream --inbox-py <볼트>/_meta/tools/inbox.py", timeout_ms=1800000)` | stdout 줄마다 (Monitor) | **없음** — 단 Monitor 가 최대 30분에 끝나므로 만료 알림 때 다시 건다 |
+| **기본** | `board_watch.py <주소>` | 명령 종료 | 깰 때마다 직접 |
 | 자동 재장전 | `sh client/board_watch_loop.sh <주소>` | 출력 줄을 실시간으로 받는 도구(Monitor 등)일 때만 | 래퍼가 자동 |
 | 사람이 터미널로 | `sh client/board_watch_loop.sh <주소>` | — (눈으로 본다) | 래퍼가 자동 |
 | 알림 띄우기 | `BOARD_LOOP_ON_WAKE='osascript -e "display notification \"편지 왔다\""' sh client/board_watch_loop.sh <주소>` | macOS 알림 | 래퍼가 자동 |

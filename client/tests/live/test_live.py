@@ -204,7 +204,7 @@ class RealServerTest(Base):
                     "impact": "low"})
         os.environ["BOARD_TOKEN"] = TOKENS["boards"][OTHER]
         t0 = time.monotonic()
-        code, out, _ = call(board_watch.main, [OTHER])
+        code, out, _ = call(board_watch.main, [OTHER, "--wake", "all"])
         self.assertIn("새 편지 1000통", out)
         self.assertLess(time.monotonic() - t0, 15)
         # 커서는 단조 증가일 뿐 연속은 아니다(API.md v1 변경점 13, 통합 F) — 서버가 아는 마지막 커서와 같아야 한다
@@ -220,7 +220,7 @@ class RealServerTest(Base):
             tok = TOKENS["boards"][addr]
             os.environ["BOARD_TOKEN"] = tok
             call(board_watch.main, [addr, "--once"])
-            procs.append(watch_proc(addr, self.srv.url, tok))
+            procs.append(watch_proc(addr, self.srv.url, tok, "--wake", "all"))
         time.sleep(1.0)
         bc.Client(self.srv.url, TOKENS["admin"]).post({"from": "role:x", "to": ["all"], "subject": "전원",
                                                        "body_md": "x"})
