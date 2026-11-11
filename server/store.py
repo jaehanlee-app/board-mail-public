@@ -1268,6 +1268,7 @@ class Notifier:
         self.recent = collections.deque(maxlen=self.KEEP)
         self.start_seq = start_seq     # 이보다 큰 seq 는 모두 publish 로 알게 된다
         self.waiting = 0
+        self.per_board = {}            # 주소 → [지금 붙은 수, 마지막 시작·끝 벽시계 시각] (끊김 탐지용, 재시작하면 빈다)
 
     def publish(self, seq, from_addr, to, cc):
         with self.cond:
@@ -1293,6 +1294,9 @@ class Notifier:
         deadline = time.monotonic() + timeout
         with self.cond:
             self.waiting += 1
+            ent = self.per_board.setdefault(board, [0, None])
+            ent[0] += 1
+            ent[1] = now()
             try:
                 while not self._has(board, after_seq):
                     left = deadline - time.monotonic()
@@ -1302,6 +1306,13 @@ class Notifier:
                 return True
             finally:
                 self.waiting -= 1
+                ent[0] -= 1
+                ent[1] = now()
+
+    def waiting_by_board(self):
+        """주소별 「지금 붙은 긴 폴링 수·마지막 시작/끝 시각」. 한 번도 안 붙은 주소는 없다."""
+        with self.cond:
+            return {b: {"waiting": e[0], "last_wait_at": iso(e[1])} for b, e in self.per_board.items()}
 
 
 def why_mine(letter, board):

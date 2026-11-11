@@ -84,6 +84,7 @@ ROUTES = [
     ("POST", ("letters", "*", "status"), "h_status", "/v0/letters/{id}/status"),
     ("GET", ("export",), "h_export", "/v0/export"),
     ("GET", ("admin", "stats"), "h_admin_stats", "/v0/admin/stats"),
+    ("GET", ("admin", "waiting"), "h_admin_waiting", "/v0/admin/waiting"),
     ("GET", ("admin", "boards"), "h_admin_boards", "/v0/admin/boards"),
     ("POST", ("admin", "boards"), "h_admin_board_create", "/v0/admin/boards"),
     ("POST", ("admin", "boards", "meta"), "h_admin_boards_meta", "/v0/admin/boards/meta"),
@@ -646,6 +647,11 @@ class Handler(BaseHTTPRequestHandler):
         out["waiting"] = st.notifier.waiting
         out["push"] = self.server.push.status() if self.server.push else {"enabled": False}
         self.send_json(200, out)
+
+    def h_admin_waiting(self, q):
+        self.admin()
+        nt = self.store.notifier
+        self.send_json(200, {"now": store_mod.iso(store_mod.now()), "boards": nt.waiting_by_board()})
 
     def h_admin_boards(self, q):
         self.admin()

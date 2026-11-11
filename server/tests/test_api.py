@@ -219,6 +219,29 @@ class ApiTest(unittest.TestCase):
         _, ur = self.inbox(self.infra, "role:lead", "?state=unread")
         self.assertEqual(ur["letters"], [])
 
+    def test_admin_waiting_per_board(self):
+        st, b = self.s.req("GET", "/v0/admin/waiting", self.admin)
+        self.assertEqual(st, 200)
+        self.assertNotIn("role:lead", b["boards"])           # 한 번도 안 붙은 주소는 없다
+        self.assertEqual(self.s.req("GET", "/v0/admin/waiting", self.infra)[0], 403)
+        _, first = self.inbox(self.infra, "role:lead")
+        th = threading.Thread(target=lambda: self.inbox(self.infra, "role:lead",
+                                                        "?since=%s&wait=3" % first["next_cursor"]))
+        th.start()
+        deadline = time.monotonic() + 3
+        while self.s.store.notifier.waiting < 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        _, b = self.s.req("GET", "/v0/admin/waiting", self.admin)
+        self.assertEqual(b["boards"]["role:lead"]["waiting"], 1)
+        t_on = b["boards"]["role:lead"]["last_wait_at"]
+        self.post(self.meta, letter("role:coordinator", ["role:lead"]))
+        th.join(10)
+        _, b = self.s.req("GET", "/v0/admin/waiting", self.admin)
+        e = b["boards"]["role:lead"]
+        self.assertEqual(e["waiting"], 0)                           # 빠져나오면 0, 시각은 남는다
+        self.assertGreaterEqual(e["last_wait_at"], t_on)
+        self.assertIn("now", b)
+
     def test_long_poll_wakes(self):
         _, first = self.inbox(self.infra, "role:lead")
         got = {}
