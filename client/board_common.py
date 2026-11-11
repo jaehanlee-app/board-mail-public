@@ -143,10 +143,13 @@ class ApiError(Exception):
         self.body = body
 
 
-def _opener():
-    """게시판 서버는 내부망(Tailscale·dev1)이다 — 기기에 HTTP(S)_PROXY 가 있어도 프록시를 타지 않게 직접 연결.
-    프록시를 꼭 써야 하면 BOARD_USE_PROXY=1 (E2E 세션 D 지적)."""
-    if os.environ.get("BOARD_USE_PROXY") == "1":
+def _opener(url=""):
+    """프록시 정책 — 기본: http(내부망 Tailscale·dev1)는 기기에 HTTP(S)_PROXY 가 있어도 직접 연결(E2E 세션 D 지적),
+    https(공개 게이트웨이, 예: https://<이름>.example.invalid/board)는 기기·회사 프록시 설정을 따른다(회사망 dev3).
+    강제: BOARD_USE_PROXY=1 이면 늘 프록시 설정을 따르고, =0 이면 늘 직접 연결."""
+    flag = os.environ.get("BOARD_USE_PROXY")
+    use = flag == "1" or (flag != "0" and str(url).lower().startswith("https://"))
+    if use:
         return urllib.request.build_opener()
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -156,7 +159,7 @@ class Client:
         self.server = server_url(server)
         self.token = token
         self.timeout = timeout
-        self.opener = _opener()
+        self.opener = _opener(self.server)
 
     def request(self, method, path, body=None, query=None, timeout=None):
         url = self.server + API + path
@@ -190,7 +193,8 @@ class Client:
         try:
             return json.loads(raw)
         except ValueError:
-            raise Unreachable("JSON 아닌 응답: " + raw[:200])
+            hint = " — 서버 주소(경로 접두 /board 포함)가 게시판 서버를 가리키는지 확인하라" if raw.lstrip().startswith("<") else ""
+            raise Unreachable("JSON 아닌 응답: " + raw[:200] + hint)
 
     # API.md v0 ------------------------------------------------------------
     def health(self):
