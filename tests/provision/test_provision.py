@@ -122,5 +122,17 @@ class Provision(unittest.TestCase):
         self.assertEqual(run(["check", str(nohdr)])[0], 2)
 
 
+class GuardRoster(unittest.TestCase):
+    def test_add_guard_roster_appends_once(self):
+        with tempfile.TemporaryDirectory() as t:
+            g = pathlib.Path(t) / "sub" / "roster.csv"
+            rows = [{"address": "proj:a", "device": "dev1"}, {"address": "proj:b", "device": "dev2"}]
+            self.assertEqual(provision.add_guard_roster(g, rows), 2)
+            self.assertEqual(g.read_text(encoding="utf-8").splitlines(), ["address,device", "proj:a,dev1", "proj:b,dev2"])
+            self.assertEqual(provision.add_guard_roster(g, rows + [{"address": "proj:c", "device": "dev1"}]), 1)
+            self.assertEqual(g.read_text(encoding="utf-8").splitlines()[-1], "proj:c,dev1")
+            self.assertEqual(provision.add_guard_roster(g, rows), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

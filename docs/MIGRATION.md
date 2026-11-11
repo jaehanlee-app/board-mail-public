@@ -264,3 +264,10 @@ python3 tools/provision.py run roster.csv --stage P3 --out ~/board-mail-tokens -
 | 복구 뒤 | `ctl.sh health` → 가져오기 `--ack all --state …` → `measure.py`·`--check` → 판정 기록에 사건 한 줄. |
 | DB 깨짐 | `ctl.sh stop` → `python3 -m server.backup list` → 최근 것 `verify` → `restore` → `ctl.sh start` → 백업 이후분은 가져오기(볼트 사본)·발신 재전송(같은 id)으로 메움. |
 | 호스트 교체 | `deploy/nas/README.md` 「dev1 ↔ NAS 옮기기」. |
+
+## 토큰 발급 절차에 붙는 한 줄 — 끊김 탐지 정식 명단 (261112)
+
+`client/watch_guard.py`(끊김 탐지기)는 `~/.config/board-mail/roster.csv`(`address,device`)를 정식 명단으로 본다.
+- **발급할 때**: `provision.py run … --guard-roster ~/.config/board-mail/roster.csv` 를 붙인다(환경변수 `BOARD_MAIL_GUARD_ROSTER` 도 된다). 새로 발급·교체한 주소만 한 줄씩 보태고, 이미 있으면 건너뛴다.
+- **폐기할 때**: 토큰을 폐기하면 그 주소의 줄을 이 파일에서 **손으로 지운다**(안 지우면 탐지기가 「끊김」으로 편지를 보낸다).
+- 발급은 반드시 **실서버 DB**로(`provision.py --db "~/Library/Application Support/board-mail/board-mail.sqlite3" run …`). 빠뜨리면 개발용 DB 에 발급돼 실서버에서 통하지 않는다.

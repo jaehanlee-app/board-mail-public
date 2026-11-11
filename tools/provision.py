@@ -232,6 +232,29 @@ def provision(store, rows, out, url, rotate=False, admin_label=None, only_device
     return results, admin
 
 
+def add_guard_roster(path, results):
+    """watch_guard 정식 명단(address,device)에 없는 주소만 덧붙인다. 없으면 머리줄과 함께 만든다. → 보탠 줄 수.
+    폐기한 주소는 사람이 지운다(발급 절차 문서)."""
+    path = pathlib.Path(path).expanduser()
+    have = set()
+    if path.is_file():
+        with open(path, encoding="utf-8", newline="") as f:
+            have = {(r.get("address") or "").strip() for r in csv.DictReader(f)}
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    add = [r for r in results if r["address"] not in have]
+    if not add and path.is_file():
+        return 0
+    with open(path, "a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        if not have and (not path.exists() or path.stat().st_size == 0):
+            w.writerow(["address", "device"])
+        for r in add:
+            w.writerow([r["address"], r["device"]])
+            have.add(r["address"])
+    return len(add)
+
+
 def verify(url, out, rows, timeout=10):
     """배포 파일의 토큰으로 서버에 실제로 들어가 본다 → (성공 수, 실패 목록)."""
     ok, bad = 0, []
@@ -277,6 +300,9 @@ def main(argv=None):
     p.add_argument("--verify", metavar="URL", help="만든 토큰으로 이 서버에 들어가 본다")
     p.add_argument("--stage", choices=STAGES, help="이 단계까지의 줄만 (P2 = P1·P2)")
     p.add_argument("--only-device", help="이 기기 줄만")
+    p.add_argument("--guard-roster", metavar="CSV", default=os.environ.get("BOARD_MAIL_GUARD_ROSTER"),
+                   help="새로 발급한 주소를 끊김 탐지기 정식 명단(address,device)에 한 줄씩 보탠다 "
+                        "(운영: ~/.config/board-mail/roster.csv, 환경변수 BOARD_MAIL_GUARD_ROSTER). 이미 있으면 건너뛴다")
     a = ap.parse_args(argv)
 
     if a.cmd == "sample":
@@ -323,6 +349,9 @@ def main(argv=None):
           " (예전 닫힌 방송으로 첫 감시가 깨지 않게)") if cnt["new"] else None
     if cnt["kept"]:
         print("   그대로 둔 %d명은 토큰 파일이 없다(원문은 발급 때만 있다). 새로 필요하면 --rotate." % cnt["kept"])
+    if a.guard_roster:
+        n = add_guard_roster(a.guard_roster, [r for r in results if r["result"] in ("new", "rotated")])
+        print("   끊김 탐지 명단 %s: %d줄 보탬" % (a.guard_roster, n))
     rc = 0
     if a.verify:
         ok, bad = verify(a.verify, a.out, rows)
