@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 감시 끊김 탐지기(client/watch_guard.py) — 10분마다 한 번 훑는다. 서버가 도는 기기(dev1)에서 깐다.
+     복사해 경로(/Users/me/…)를 고친 뒤:
+       cp com.board-mail.watchguard.plist.example ~/Library/LaunchAgents/com.board-mail.watchguard.plist
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.board-mail.watchguard.plist
+     끄기: launchctl bootout gui/$(id -u)/com.board-mail.watchguard
+     먼저 손으로: python3 client/watch_guard.py --roster ~/.config/board-mail/roster.csv --report -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.board-mail.watchguard</string>
+  <key>WorkingDirectory</key><string>/Users/me/dev/board-mail</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/me/dev/board-mail/client/watch_guard.py</string>
+    <string>--roster</string>
+    <string>/Users/me/.config/board-mail/roster.csv</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/me</string>
+    <key>BOARD_URL</key><string>http://203.0.113.7:8787</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>LANG</key><string>ko_KR.UTF-8</string>
+    <key>PYTHONIOENCODING</key><string>utf-8</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/me/Library/Logs/board-mail/watchguard.out</string>
+  <key>StandardErrorPath</key><string>/Users/me/Library/Logs/board-mail/watchguard.out</string>
+</dict>
+</plist>

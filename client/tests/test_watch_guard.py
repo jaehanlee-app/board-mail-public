@@ -1,0 +1,168 @@
+# -*- coding: utf-8 -*-
+"""watch_guard(끊김 탐지기) 시험 — 서버 /v0/admin/waiting 계약은 fake_server 가 흉내 낸다."""
+import datetime
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+
+import board_common as bc  # noqa: E402
+import watch_guard  # noqa: E402
+from fake_server import FakeServer  # noqa: E402
+from test_client import TOK, Base, call  # noqa: E402
+
+T0 = datetime.datetime(2026, 11, 11, 12, 0, 0, tzinfo=bc.KST)
+CSV = """address,team,device,label
+role:a1,infra,dev2,
+role:a2,infra,dev2,
+role:a3,infra,dev2,
+role:m1,infra,dev1,
+role:m2,infra,dev1,
+role:solo,infra,win,
+role:ph,user,phone,
+"""
+
+
+def at(minutes):
+    return T0 + datetime.timedelta(minutes=minutes)
+
+
+class GuardTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.roster = self.write("roster.csv", CSV)
+        os.environ["BOARD_MAIL_ADMIN_TOKEN"] = "admin-token"
+
+    def tearDown(self):
+        os.environ.pop("BOARD_MAIL_ADMIN_TOKEN", None)
+        super().tearDown()
+
+    def srv(self):
+        s = FakeServer(TOK)
+        s.__enter__()
+        self.addCleanup(s.__exit__, None, None, None)
+        s.store.waiting = {}
+        os.environ["BOARD_URL"] = s.url
+        return s
+
+    def sweep(self, srv, minutes, alive=(), gone=(), extra=()):
+        """alive 주소는 대기 중, gone 은 그 시각 전에 마지막으로 보인 기록만(= 끊김)."""
+        w = {}
+        for ad in alive:
+            w[ad] = {"waiting": 1, "last_wait_at": watch_guard.iso(at(minutes))}
+        for ad, last in gone:
+            w[ad] = {"waiting": 0, "last_wait_at": watch_guard.iso(at(last))}
+        srv.store.waiting = w
+        return call(watch_guard.main, ["--roster", self.roster, "--now", watch_guard.iso(at(minutes))] + list(extra))
+
+    def sent(self, srv):
+        return [l for l in srv.store.letters if l["from"] == "proj:client-tools"]
+
+    def state(self):
+        return bc.load_json(os.path.join(bc.config_dir(), "state", "watch_guard.json"), {})
+
+    def test_never_seen_is_left_alone(self):
+        srv = self.srv()
+        code, out, _ = self.sweep(srv, 0)
+        self.assertEqual(code, 0)
+        code, out, _ = self.sweep(srv, 600)
+        self.assertEqual(self.sent(srv), [])
+        self.assertIn("본 적 없음 6", out)                      # phone 줄은 명단에서 빠진다
+
+    def test_address_letter_after_one_hour_once_and_reset_on_recovery(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:solo", "role:a1", "role:a2"])
+        self.sweep(srv, 30, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"])
+        self.assertEqual(self.sent(srv), [])                   # 30분 — 아직
+        self.sweep(srv, 61, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"])
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["role:solo"])
+        self.assertEqual(got[0]["impact"], "high")
+        self.assertIn("board_watch 재장전하라", got[0]["subject"])
+        self.assertIn("board_watch.py role:solo", got[0]["body_md"])
+        self.sweep(srv, 70, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"])
+        self.assertEqual(len(self.sent(srv)), 1)               # 같은 끊김엔 재발송 없음
+        self.sweep(srv, 80, alive=["role:solo", "role:a1", "role:a2"])   # 복구
+        self.assertFalse(self.state()["addrs"]["role:solo"]["notified"])
+        self.sweep(srv, 90, gone=[("role:solo", 80)], alive=["role:a1", "role:a2"])
+        self.sweep(srv, 160, gone=[("role:solo", 80)], alive=["role:a1", "role:a2"])
+        self.assertEqual(len(self.sent(srv)), 2)               # 새 끊김은 새 편지
+
+    def test_whole_device_down_sends_one_summary_to_lead_not_per_address(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])
+        gone = [("role:a1", 0), ("role:a2", 0), ("role:a3", 0)]
+        live = ["role:m1", "role:m2"]
+        self.sweep(srv, 90, gone=gone, alive=live)
+        self.assertEqual(self.sent(srv), [])                   # 1시간은 넘었지만 기기째 끊김 — 주소별 편지 없음, 3시간 전
+        self.sweep(srv, 181, gone=gone, alive=live)
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["role:lead"])
+        self.assertIn("dev2", got[0]["subject"])
+        for ad in ("role:a1", "role:a2", "role:a3"):
+            self.assertIn(ad, got[0]["body_md"])
+        self.sweep(srv, 400, gone=gone, alive=live)
+        self.assertEqual(len(self.sent(srv)), 1)               # 같은 끊김엔 요약도 1회
+
+    def test_partial_device_down_is_per_address(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3"])
+        self.sweep(srv, 61, gone=[("role:a1", 0)], alive=["role:a2", "role:a3"])
+        got = self.sent(srv)
+        self.assertEqual([g["to"] for g in got], [["role:a1"]])
+
+    def test_old_server_without_endpoint_does_nothing(self):
+        srv = self.srv()
+        srv.store.waiting = None
+        code, out, _ = call(watch_guard.main, ["--roster", self.roster])
+        self.assertEqual(code, 2)
+        self.assertIn("/v0/admin/waiting", out)
+        self.assertEqual(self.sent(srv), [])
+
+    def test_unreachable_server_keeps_state_and_returns_1(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:solo"])
+        before = self.state()
+        code, out, _ = call(watch_guard.main, ["--roster", self.roster, "--server", "http://127.0.0.1:9",
+                                               "--now", watch_guard.iso(at(500))])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.state(), before)
+
+    def test_dry_run_sends_nothing_and_saves_nothing(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:solo"])
+        before = self.state()
+        code, out, _ = self.sweep(srv, 90, gone=[("role:solo", 0)], extra=["--dry-run"])
+        self.assertIn("[dry-run] → role:solo", out)
+        self.assertEqual(self.sent(srv), [])
+        self.assertEqual(self.state(), before)
+
+    def test_post_failure_retries_next_time(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:solo"])
+        # 서버가 500 을 주면 notified 를 적지 않는다 — 다음 번에 다시
+        srv.store.fail_next = 1
+        srv.store.waiting = {"role:solo": {"waiting": 0, "last_wait_at": watch_guard.iso(at(0))}}
+        call(watch_guard.main, ["--roster", self.roster, "--now", watch_guard.iso(at(70))])
+        self.assertFalse(self.state()["addrs"]["role:solo"].get("notified"))
+        self.assertEqual(self.sent(srv), [])
+        call(watch_guard.main, ["--roster", self.roster, "--now", watch_guard.iso(at(80))])
+        self.assertEqual(len(self.sent(srv)), 1)
+
+    def test_same_down_has_stable_letter_id(self):
+        """같은 끊김 시작 시각이면 id 가 같다 — 상태 저장이 실패해도 서버가 중복으로 거른다."""
+        a = watch_guard.make_letter({"to": "role:x", "key": "addr-role:x", "subject": "s", "body": "b", "since": at(0)},
+                                    type("A", (), {"sender": "proj:client-tools"}))
+        b = watch_guard.make_letter({"to": "role:x", "key": "addr-role:x", "subject": "s", "body": "b", "since": at(0)},
+                                    type("A", (), {"sender": "proj:client-tools"}))
+        self.assertEqual(a["id"], b["id"])
+        self.assertRegex(a["id"], bc.ID_RE.pattern)
+
+
+if __name__ == "__main__":
+    unittest.main()

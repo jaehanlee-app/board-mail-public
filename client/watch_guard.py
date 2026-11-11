@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""감시 끊김 탐지기 — LLM 이 아니다. launchd 가 10분마다 한 번 돌리고 끝난다.
+
+무엇을 하나: 서버가 아는 「지금 board_watch 로 기다리는 주소」(관리자 GET /v0/admin/waiting)를 명단(provision
+    명단 CSV)과 대조해, **한 번이라도 대기가 보인 주소가 1시간 넘게 연속으로 안 보이면** 그 주소 앞으로
+    「board_watch 재장전하라」 편지(impact high — 깨움 필터를 통과)를 **1회** 보낸다. 같은 끊김에는 다시 안 보내고,
+    대기가 돌아오면 초기화한다.
+기기 전체가 끊긴 경우(같은 기기 주소가 한꺼번에 사라짐 — 예: dev2 잠듦)는 주소별 편지를 안 보내고, 기기가
+    --device-after(기본 3시간) 넘게 끊겼을 때 role:lead 에 요약 1통만 보낸다(같은 끊김엔 1회).
+
+판정 기준(서버 응답 `boards[<주소>] = {waiting, last_wait_at}`):
+    살아 있음 = waiting > 0 또는 마지막 대기 시각이 --alive-window(기본 90초) 안. 긴 폴링은 25초마다 다시 붙으므로
+    한 번 훑는 순간 요청 사이 틈에 걸려도 이 창이 메운다.
+    서버 응답에 한 번도 안 나온 주소(재시작 직후 포함)는 「본 적 없음」이라 건드리지 않는다 — 안 켠 세션을 닦달하지 않는다.
+    이 탐지기가 한 번이라도 살아 있는 걸 본 주소만 끊김 후보다.
+
+상태: <설정폴더>/state/watch_guard.json (BOARD_MAIL_HOME 이 있으면 그 아래). 서버에 못 닿으면 상태를 안 바꾸고 코드 1.
+    서버에 /v0/admin/waiting 이 없으면(옛 서버) 코드 2 — 판단 근거가 없으니 아무것도 안 보낸다.
+
+토큰: 관리자 토큰 — --token > $BOARD_MAIL_ADMIN_TOKEN > <설정폴더>/admin_token. 값은 출력하지 않는다.
+명단: --roster CSV(address,team,device,…) 또는 $BOARD_ROSTER 또는 <설정폴더>/roster.csv. device 가 phone 인 줄은 건너뛴다.
+
+쓰는 법:
+    python3 client/watch_guard.py --roster roster.csv              # 한 번 훑는다 (launchd 용)
+    python3 client/watch_guard.py --roster roster.csv --dry-run    # 보내지 않고 무엇을 할지만
+    python3 client/watch_guard.py --roster roster.csv --report     # 현재 표(살아 있음·끊김·본 적 없음)만 찍는다
+
+종료 코드: 0=정상(보냈든 안 보냈든)  1=서버 불통  2=설정·서버 문제(토큰·명단·끝점 없음)
+"""
+import argparse
+import csv
+import datetime
+import io
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import board_common as bc  # noqa: E402
+
+ALIVE_WINDOW = 90            # 초 — 긴 폴링 25초 + 여유
+DOWN_AFTER = 3600            # 초 — 이만큼 연속으로 안 보이면 주소별 편지
+DEVICE_AFTER = 10800         # 초 — 기기 전체가 이만큼 끊기면 팀장 요약
+SKIP_DEVICES = {"phone"}
+LEAD = "role:lead"
+STATE_NAME = "watch_guard.json"
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def parse_ts(s):
+    """ISO 문자열 → 시각(없거나 깨졌으면 None)."""
+    if not s:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=bc.KST)
+
+
+def iso(t):
+    return t.isoformat(timespec="seconds")
+
+
+def load_roster(path):
+    """provision 명단 CSV(address,team,device,…) — `#` 줄·빈 줄은 건너뛴다. device 가 비었거나 phone 인 줄은 뺀다."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        lines = [ln for ln in fh if ln.strip() and not ln.lstrip().startswith("#")]
+    rd = csv.DictReader(io.StringIO("".join(lines)))
+    if not rd.fieldnames or not {"address", "device"} <= {h.strip() for h in rd.fieldnames}:
+        raise ValueError(f"머리줄에 address,device 가 있어야 한다 (지금: {rd.fieldnames})")
+    rows, seen = [], set()
+    for r in rd:
+        r = {(k or "").strip(): (v or "").strip() for k, v in r.items()}
+        ad, dev = r.get("address", ""), r.get("device", "")
+        if not ad or ad in seen or not dev or dev.lower() in SKIP_DEVICES:
+            continue
+        seen.add(ad)
+        rows.append({"address": ad, "device": dev, "team": r.get("team", "")})
+    return rows
+
+
+def admin_token(arg):
+    if arg:
+        return arg
+    if os.environ.get("BOARD_MAIL_ADMIN_TOKEN"):
+        return os.environ["BOARD_MAIL_ADMIN_TOKEN"].strip()
+    p = os.path.join(bc.config_dir(), "admin_token")
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def alive(rec, now, window):
+    if not rec:
+        return False
+    if (rec.get("waiting") or 0) > 0:
+        return True
+    last = parse_ts(rec.get("last_wait_at"))
+    return bool(last) and (now - last).total_seconds() <= window
+
+
+def fmt_dur(sec):
+    sec = int(sec)
+    return f"{sec // 3600}시간 {sec % 3600 // 60}분" if sec >= 3600 else f"{sec // 60}분"
+
+
+def evaluate(roster, boards, now, st, a):
+    """상태 st 를 갱신하고 보낼 편지 목록을 돌려준다. → (letters, table)
+    letters: [{"kind": "addr"|"device", "to": …, "subject": …, "body": …, "key": …}]"""
+    addrs = st.setdefault("addrs", {})
+    devs = st.setdefault("devices", {})
+    table = {"alive": [], "down": [], "never": []}
+    for r in roster:
+        ad = r["address"]
+        s = addrs.setdefault(ad, {})
+        rec = boards.get(ad)
+        if alive(rec, now, a.alive_window):
+            s.update(ever=True, last_alive=iso(now), down_since=None, notified=False)
+            table["alive"].append(ad)
+            continue
+        if not (s.get("ever") or rec):
+            table["never"].append(ad)                      # 한 번도 못 봤다 — 건드리지 않는다
+            continue
+        s["ever"] = True
+        if not s.get("down_since"):
+            last = parse_ts(rec.get("last_wait_at")) if rec else None
+            s["down_since"] = iso(last or now)
+        table["down"].append(ad)
+
+    by_dev = {}
+    for r in roster:
+        by_dev.setdefault(r["device"], []).append(r["address"])
+    letters, dev_down = [], set()
+    for dev, members in by_dev.items():
+        tracked = [m for m in members if addrs.get(m, {}).get("ever")]
+        down = [m for m in tracked if addrs[m].get("down_since")]
+        d = devs.setdefault(dev, {})
+        if len(tracked) >= 2 and len(down) == len(tracked):
+            dev_down.update(down)                          # 기기째 끊김 — 주소별 편지 대신 요약
+            since = max(parse_ts(addrs[m]["down_since"]) for m in down)
+            d["down_since"] = iso(since)
+            if (now - since).total_seconds() >= a.device_after and not d.get("notified"):
+                letters.append({
+                    "kind": "device", "to": LEAD, "key": f"device-{dev}", "since": since,
+                    "subject": f"[끊김] 기기 {dev} 의 감시 {len(down)}곳이 {fmt_dur((now - since).total_seconds())}째 전부 끊김",
+                    "body": (f"기기 **{dev}** 에서 감시하던 주소 {len(down)}곳이 모두 {iso(since)} 부터 서버에 대기가 안 보인다 "
+                             f"(기기가 잠들었거나 꺼졌거나 앱이 죽었을 가능성). 주소별 재장전 편지는 보내지 않았다.\n\n"
+                             + "\n".join(f"- {m}" for m in sorted(down))
+                             + f"\n\n기기가 살아나 세션이 재장전하면 자동으로 초기화된다. 이 편지는 같은 끊김에 한 번만 간다.")})
+                d["pending_notify"] = True
+        else:
+            d.pop("down_since", None)
+            d["notified"] = False
+    for ad in table["down"]:
+        s = addrs[ad]
+        if ad in dev_down or s.get("notified"):
+            continue
+        since = parse_ts(s["down_since"])
+        if (now - since).total_seconds() >= a.down_after:
+            letters.append({
+                "kind": "addr", "to": ad, "key": f"addr-{ad}", "since": since,
+                "subject": f"board_watch 재장전하라 — 감시가 {fmt_dur((now - since).total_seconds())}째 끊김",
+                "body": (f"서버가 **{ad}** 앞 대기(board_watch)를 {iso(since)} 부터 못 봤다. 새 편지를 놓치고 있을 수 있다.\n\n"
+                         f"1. `python3 <board-mail>/client/board_inbox.py {ad}` 로 밀린 편지를 먼저 본다.\n"
+                         f"2. 감시를 다시 건다 (run_in_background):\n"
+                         f"   `python3 <board-mail>/client/board_watch.py {ad} --inbox-py <볼트>/_meta/tools/inbox.py`\n\n"
+                         f"이 편지는 같은 끊김에 한 번만 간다. 감시가 돌아오면 초기화된다.")})
+    return letters, table
+
+
+def make_letter(m, a):
+    stamp = f"{m['since']:%y%m%d-%H%M%S}"          # 끊김 시작 시각 — 같은 끊김은 같은 id (재전송돼도 서버가 중복으로 거른다)
+    safe = m["key"].replace(":", "__")
+    return {"from": a.sender, "to": [m["to"]], "cc": [], "subject": m["subject"], "body_md": m["body"],
+            "impact": "high", "for_program": "teams",
+            "id": f"{stamp}_watch-guard_{safe}"[:200]}
+
+
+def run(a):
+    token = admin_token(a.token)
+    if not token:
+        log(f"❌ 관리자 토큰이 없다 — --token / $BOARD_MAIL_ADMIN_TOKEN / {os.path.join(bc.config_dir(), 'admin_token')}")
+        return 2
+    roster_path = a.roster or os.environ.get("BOARD_ROSTER") or os.path.join(bc.config_dir(), "roster.csv")
+    if not os.path.exists(roster_path):
+        log(f"❌ 명단 CSV 가 없다: {roster_path} (--roster 또는 $BOARD_ROSTER)")
+        return 2
+    try:
+        roster = load_roster(roster_path)
+    except Exception as e:  # noqa: BLE001 — RosterError 등
+        log(f"❌ 명단을 읽을 수 없다: {e}")
+        return 2
+    c = bc.Client(a.server, token)
+    try:
+        resp = c.request("GET", "/admin/waiting")
+    except bc.Unreachable as e:
+        log(f"⚠️ 서버 불통 — 이번엔 판단하지 않는다(상태 그대로): {e}")
+        return 1
+    except bc.ApiError as e:
+        if e.status in (404, 405):
+            log("❌ 서버에 /v0/admin/waiting 이 없다(옛 서버) — 판단 근거 없음, 아무것도 안 보낸다")
+        else:
+            log(f"❌ 서버 거절: {e}")
+        return 2
+    boards = (resp or {}).get("boards") if isinstance(resp, dict) else None
+    if not isinstance(boards, dict):
+        log("❌ /v0/admin/waiting 응답에 boards 가 없다")
+        return 2
+    now = parse_ts(a.now) or parse_ts((resp or {}).get("now")) or datetime.datetime.now(bc.KST)
+
+    path = a.state or os.path.join(bc.config_dir(), "state", STATE_NAME)
+    st = bc.load_json(path, None)
+    if not isinstance(st, dict):
+        st = {}
+    letters, table = evaluate(roster, boards, now, st, a)
+
+    if a.report:
+        log(f"대기 중 {len(table['alive'])} · 끊김 {len(table['down'])} · 본 적 없음 {len(table['never'])} (명단 {len(roster)})")
+        for ad in table["down"]:
+            log(f"  끊김  {ad}  since {st['addrs'][ad]['down_since']}")
+        return 0
+
+    for m in letters:
+        letter = make_letter(m, a)
+        if a.dry_run:
+            log(f"[dry-run] → {m['to']}: {m['subject']}")
+            continue
+        try:
+            c.post(letter)
+        except bc.Unreachable as e:
+            log(f"⚠️ 편지 못 보냄(서버 불통) — 다음 번에 다시: {e}")
+            continue
+        except bc.ApiError as e:
+            log(f"⚠️ 편지 거절 {m['to']}: {e} — 다음 번에 다시")
+            continue
+        if m["kind"] == "addr":
+            st["addrs"][m["to"]]["notified"] = True
+        else:
+            st["devices"][m["key"][len("device-"):]]["notified"] = True
+        log(f"📨 {m['to']}: {m['subject']}")
+    if not a.dry_run:
+        for d in st.get("devices", {}).values():
+            d.pop("pending_notify", None)
+        st["updated"] = iso(now)
+        bc.save_json(path, st)
+    log(f"훑음 — 대기 {len(table['alive'])} · 끊김 {len(table['down'])} · 본 적 없음 {len(table['never'])} · 보냄 "
+        f"{0 if a.dry_run else len(letters)}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="board_watch 끊김 탐지기 (launchd 용, 한 번 훑고 끝)")
+    ap.add_argument("--roster", help="명단 CSV (address,team,device,…). 기본 $BOARD_ROSTER 또는 <설정폴더>/roster.csv")
+    ap.add_argument("--server", help="서버 주소 (기본 $BOARD_URL 또는 설정 파일)")
+    ap.add_argument("--token", help="관리자 토큰 (명령줄은 비권장)")
+    ap.add_argument("--state", help=f"상태 파일 (기본 <설정폴더>/state/{STATE_NAME})")
+    ap.add_argument("--from", dest="sender", default="proj:client-tools", help="편지 보낸이 주소(기본 proj:client-tools)")
+    ap.add_argument("--down-after", type=float, default=DOWN_AFTER, help="주소별 편지까지 연속 끊김 초, 기본 3600")
+    ap.add_argument("--device-after", type=float, default=DEVICE_AFTER, help="기기 요약까지 연속 끊김 초, 기본 10800")
+    ap.add_argument("--alive-window", type=float, default=ALIVE_WINDOW, help="마지막 대기가 이 초 안이면 살아 있음, 기본 90")
+    ap.add_argument("--dry-run", action="store_true", help="보내지도 상태를 저장하지도 않고 무엇을 할지만")
+    ap.add_argument("--report", action="store_true", help="현재 표만 찍고 끝(보내지 않음)")
+    ap.add_argument("--now", help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    bc.utf8_stdio()
+    try:
+        return run(a)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
