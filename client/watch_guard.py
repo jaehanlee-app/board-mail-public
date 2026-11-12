@@ -6,7 +6,7 @@
     명단 CSV)과 대조해, **한 번이라도 대기가 보인 주소가 1시간 넘게 연속으로 안 보이면** 그 주소 앞으로
     「board_watch 재장전하라」 편지(impact high — 깨움 필터를 통과)를 **1회** 보낸다. 같은 끊김에는 다시 안 보내고,
     대기가 돌아오면 초기화한다.
-기기 전체가 끊긴 경우(같은 기기 주소가 한꺼번에 사라짐 — 예: dev2 잠듦)는 주소별 편지를 안 보내고, 기기가
+기기 전체(또는 추적 주소의 60% 이상, 최소 3곳)가 끊긴 경우(같은 기기 주소가 한꺼번에 사라짐 — 예: dev2 잠듦)는 주소별 편지를 안 보내고, 기기가
     --device-after(기본 3시간) 넘게 끊겼을 때 role:lead 에 요약 1통만 보낸다(같은 끊김엔 1회).
 
 판정 기준(서버 응답 `boards[<주소>] = {waiting, last_wait_at}`):
@@ -41,6 +41,8 @@ import board_common as bc  # noqa: E402
 
 ALIVE_WINDOW = 90            # 초 — 긴 폴링 25초 + 여유
 DOWN_AFTER = 3600            # 초 — 이만큼 연속으로 안 보이면 주소별 편지
+DEVICE_MIN = 3               # 「대다수 끊김」 판정에 필요한 최소 끊긴 주소 수
+DEVICE_FRAC = 0.6            # 추적 주소 중 이 비율 이상이 끊기면 기기째 끊김으로 본다
 DEVICE_AFTER = 10800         # 초 — 기기 전체가 이만큼 끊기면 팀장 요약
 SKIP_DEVICES = {"phone"}
 LEAD = "role:lead"
@@ -142,15 +144,19 @@ def evaluate(roster, boards, now, st, a):
         tracked = [m for m in members if addrs.get(m, {}).get("ever")]
         down = [m for m in tracked if addrs[m].get("down_since")]
         d = devs.setdefault(dev, {})
-        if len(tracked) >= 2 and len(down) == len(tracked):
+        # 기기째 끊김: 전부 끊겼거나(2곳 이상), 3곳 이상이 끊겨 추적 주소의 DEVICE_FRAC 이상이다.
+        # 「전부」만 보면 밤새 도는 세션 몇 개 때문에 기기 판정이 풀려 주소별 편지가 쏟아진다(261112 dev2 9곳 실측).
+        whole = len(tracked) >= 2 and len(down) == len(tracked)
+        mostly = len(down) >= DEVICE_MIN and len(down) >= DEVICE_FRAC * len(tracked)
+        if whole or mostly:
             dev_down.update(down)                          # 기기째 끊김 — 주소별 편지 대신 요약
             since = max(parse_ts(addrs[m]["down_since"]) for m in down)
             d["down_since"] = iso(since)
             if (now - since).total_seconds() >= a.device_after and not d.get("notified"):
                 letters.append({
                     "kind": "device", "to": LEAD, "key": f"device-{dev}", "since": since,
-                    "subject": f"[끊김] 기기 {dev} 의 감시 {len(down)}곳이 {fmt_dur((now - since).total_seconds())}째 전부 끊김",
-                    "body": (f"기기 **{dev}** 에서 감시하던 주소 {len(down)}곳이 모두 {iso(since)} 부터 서버에 대기가 안 보인다 "
+                    "subject": f"[끊김] 기기 {dev} 의 감시 {len(down)}곳이 {fmt_dur((now - since).total_seconds())}째 끊김",
+                    "body": (f"기기 **{dev}** 에서 감시하던 주소 {len(down)}곳(추적 {len(tracked)}곳 중)이 {iso(since)} 부터 서버에 대기가 안 보인다 "
                              f"(기기가 잠들었거나 꺼졌거나 앱이 죽었을 가능성). 주소별 재장전 편지는 보내지 않았다.\n\n"
                              + "\n".join(f"- {m}" for m in sorted(down))
                              + f"\n\n기기가 살아나 세션이 재장전하면 자동으로 초기화된다. 이 편지는 같은 끊김에 한 번만 간다.")})
