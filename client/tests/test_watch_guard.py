@@ -109,6 +109,32 @@ class GuardTest(Base):
         self.sweep(srv, 400, gone=gone, alive=live)
         self.assertEqual(len(self.sent(srv)), 1)               # 같은 끊김엔 요약도 1회
 
+    def test_most_of_device_down_with_some_alive_is_still_device_summary(self):
+        """261112 dev2: 추적 14곳 중 9곳 끊김·5곳 생존 → 주소별 9통이 나갔던 결함."""
+        srv = self.srv()
+        ads = [f"role:b{i}" for i in range(10)]
+        csv = "address,team,device,label\n" + "".join(f"{a},infra,big,\n" for a in ads)
+        self.roster = self.write("roster2.csv", csv)
+        self.sweep(srv, 0, alive=ads)
+        gone = [(a, 0) for a in ads[:7]]
+        live = ads[7:]
+        self.sweep(srv, 90, gone=gone, alive=live)
+        self.assertEqual(self.sent(srv), [])                   # 주소별 편지 없음
+        self.sweep(srv, 181, gone=gone, alive=live)
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["role:lead"])
+        self.assertIn("big", got[0]["subject"])
+
+    def test_minority_down_on_big_device_stays_per_address(self):
+        srv = self.srv()
+        ads = [f"role:b{i}" for i in range(10)]
+        csv = "address,team,device,label\n" + "".join(f"{a},infra,big,\n" for a in ads)
+        self.roster = self.write("roster2.csv", csv)
+        self.sweep(srv, 0, alive=ads)
+        self.sweep(srv, 61, gone=[(a, 0) for a in ads[:4]], alive=ads[4:])   # 4/10 < 0.6
+        self.assertEqual(sorted(g["to"][0] for g in self.sent(srv)), sorted(ads[:4]))
+
     def test_partial_device_down_is_per_address(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3"])
