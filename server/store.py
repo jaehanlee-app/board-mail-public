@@ -247,6 +247,14 @@ def _depth(v, limit=9):
     return best
 
 
+def _dedup(xs):
+    out = []
+    for x in xs:
+        if x not in out:
+            out.append(x)
+    return out
+
+
 def _check_addr(a, field, allow_all=False, allow_stem=True):
     if allow_all and a == BROADCAST:
         return
@@ -410,7 +418,7 @@ class Store:
                 (hash_token(token), None if admin else address, 1 if admin else 0, label,
                  iso(now())))
             if not admin:
-                self._ensure_board(c, address)
+                self._ensure_board(c, address, allow_pair=True)
             return cur.rowcount > 0
 
     def import_tokens_file(self, path):
@@ -427,12 +435,14 @@ class Store:
         return n
 
     # --- 게시판 ---------------------------------------------------------------
-    def _ensure_board(self, c, address, label="", from_now=False):
+    def _ensure_board(self, c, address, label="", from_now=False, allow_pair=False):
         """없으면 등록한다. 지워진 게시판이면 되살린다. (새로 만들었나) 반환.
 
         방송 시작점(first_seq): 기본 0 — 옛 방송도 다 보인다(볼트 이전 뒤에 게시판을 만드는 흐름, 세션 H).
         from_now=True 면 지금 이후 방송만(새 자리가 옛 방송 수백 통으로 깨지 않게)."""
         r = c.execute("SELECT deleted_at FROM boards WHERE address = ?", (address,)).fetchone()
+        if (r is None or r[0] is not None) and not allow_pair:
+            self._check_pair(c, address)
         if r is None:
             ms = c.execute("SELECT COALESCE(MAX(seq), 0) FROM letters").fetchone()[0] \
                 if from_now else 0
@@ -786,6 +796,65 @@ class Store:
             return None
         return {"admin": bool(r["is_admin"]), "address": r["address"]}
 
+    # --- 주소 유실 방지(261114) -----------------------------------------------
+    def _active_boards_with_tail(self, c, base):
+        """base@기기 꼴의 살아 있는 게시판들."""
+        return [r[0] for r in c.execute(
+            "SELECT address FROM boards WHERE deleted_at IS NULL AND address >= ? AND address < ?"
+            " ORDER BY address", (base + "@", base + "A"))]
+
+    def _resolve_address(self, c, a, redirected):
+        """꼬리 없는 주소 a 로 보냈는데 a@기기 게시판이 있으면 그쪽으로 돌린다.
+        하나면 자동 배달(redirected[a]=실제 주소), 여럿이면 거부(후보 목록). 꼬리 없는 a 가 토큰이 살아 있는
+        진짜 게시판이면(감시가 걸린 자리) 건드리지 않는다."""
+        if a == BROADCAST or a == USER or "@" in a:
+            return a
+        tails = self._active_boards_with_tail(c, a)
+        if not tails:
+            return a
+        live = c.execute("SELECT 1 FROM boards b JOIN tokens t ON t.address = b.address"
+                         " WHERE b.address = ? AND b.deleted_at IS NULL AND t.revoked_at IS NULL",
+                         (a,)).fetchone()
+        if live:
+            return a
+        if len(tails) == 1:
+            redirected[a] = tails[0]
+            return tails[0]
+        raise StoreError(409, "ambiguous_address",
+                         "%s 는 기기 꼬리가 필요하다 — 후보: %s" % (a, ", ".join(tails)))
+
+    def _check_pair(self, c, address):
+        """새 게시판 주소가 꼬리 있음/없음 쌍을 만들면 거부."""
+        if "@" in address:
+            base = address.split("@", 1)[0]
+            r = c.execute("SELECT 1 FROM boards WHERE address = ? AND deleted_at IS NULL",
+                          (base,)).fetchone()
+            if r:
+                raise StoreError(409, "address_pair", "꼬리 없는 %s 게시판이 이미 있다 — 같은 이름의 %s 를 "
+                                 "새로 만들면 주소가 둘로 갈린다" % (base, address))
+        else:
+            tails = self._active_boards_with_tail(c, address)
+            if tails:
+                raise StoreError(409, "address_pair", "%s 게시판이 이미 있다 — 꼬리 없는 %s 를 "
+                                 "새로 만들면 주소가 둘로 갈린다" % (", ".join(tails), address))
+
+    def _check_reply_target(self, data, from_addr, to, cc):
+        """회신(in_reply_to)인데 받는 쪽에 원 편지 발신자가 없으면 거부 — role:X ↔ proj:X 혼동 등.
+        내 편지에 이어 쓰는 건 허용. 의도면 force: true."""
+        meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+        irt = data.get("in_reply_to") or meta.get("in_reply_to")
+        if not isinstance(irt, str) or not irt or data.get("force") is True:
+            return
+        orig = self._summary_by_id(irt)
+        if orig is None or orig["from"] == from_addr:
+            return
+        ofrom = orig["from"]
+        if ofrom in to or ofrom in cc:
+            return
+        raise StoreError(409, "reply_target_mismatch",
+                         "회신(in_reply_to %s)인데 받는 쪽에 원 편지 발신자 %s 가 없다 — 주소를 확인하라"
+                         "(의도한 거라면 force: true)" % (irt, ofrom))
+
     # --- 편지 올리기 ---------------------------------------------------------
     def post_letter(self, data, principal):
         """편지를 저장한다. (편지 요약 dict, 새로 만들었는가) 를 돌려준다."""
@@ -818,6 +887,13 @@ class Store:
         if BROADCAST in to and len(to) > 1:
             raise StoreError(400, "bad_request", "to: all(방송)은 다른 수신자와 섞지 않는다")
         cc = [a for a in cc if a not in to]
+        redirected = {}
+        to = _dedup([self._resolve_address(self.conn, a, redirected) for a in to])
+        cc = _dedup([self._resolve_address(self.conn, a, redirected) for a in cc])
+        cc = [a for a in cc if a not in to]
+        ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected)
+                          for a in ack_for])
+        self._check_reply_target(data, from_addr, to, cc)
 
         subject = data.get("subject") or ""
         body = data.get("body_md") or ""
@@ -892,6 +968,8 @@ class Store:
             return existing, False
         summary = {"id": use_id, "created_at": iso(dt), "masked_count": masked,
                    "from": from_addr, "seq": seq}
+        if redirected:
+            summary["redirected"] = redirected
         if ack_for:
             summary["acked_for"] = ack_for
         # 받는 쪽이 모두 이미 읽음으로 들어온 가져오기 편지(방송 포함)는 푸시하지 않는다. 일부만 덮으면 푸시한다.

@@ -528,6 +528,8 @@ class Handler(BaseHTTPRequestHandler):
                "cursor": str(summary["seq"])}
         if summary.get("acked_for"):
             out["acked_for"] = summary["acked_for"]
+        if summary.get("redirected"):
+            out["redirected"] = summary["redirected"]      # {쓴 주소: 실제 배달된 주소}
         self.send_json(201 if created else 200, out)
 
     def h_post_batch(self, q):
