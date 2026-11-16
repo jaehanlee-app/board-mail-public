@@ -62,9 +62,31 @@ class GatewayTest(unittest.TestCase):
         for method, path in [("GET", "/v0/admin/stats"), ("POST", "/v0/admin/tokens"), ("GET", "/board/v0/admin/waiting"),
                              ("GET", "/v0/boards"), ("GET", "/v0/letters"), ("POST", "/v0/letters/batch"),
                              ("GET", "/v0/export"), ("DELETE", "/v0/boards/proj__other/letters"),
-                             ("POST", "/v0/letters/x/status"), ("GET", "/"), ("GET", "/web/")]:
+                             ("GET", "/"), ("GET", "/web/")]:
             st, _ = self.call(method, path, self.dev3, {} if method == "POST" else None)
             self.assertEqual(st, 404, (method, path))
+
+    def test_public_round_trip_send_show_ack_status_reply(self):
+        """공개 경로로 send→show→ack→status→reply 한 바퀴. 남의 편지는 403."""
+        st, b = self.call("POST", "/board/v0/letters", self.dev3, letter("proj:dev3-one", ["proj:other"]))
+        self.assertEqual(st, 201)
+        lid = b["id"]
+        st, got = self.call("GET", "/board/v0/letters/%s" % lid, self.other)
+        self.assertEqual((st, got["id"]), (200, lid))
+        self.assertEqual(self.call("GET", "/v0/letters/%s" % lid, self.dev3)[0], 200)     # 보낸 쪽도
+        rq = urllib.request.Request(self.base + "/v0/letters/%s/md" % lid,
+                                    headers={"Authorization": "Bearer " + self.other})
+        with urllib.request.urlopen(rq, timeout=20) as resp:
+            self.assertEqual(resp.status, 200)
+        third = self.s.store.issue_token("proj:third")["token"]
+        self.assertEqual(self.call("GET", "/v0/letters/%s" % lid, third)[0], 403)         # 남의 편지
+        self.assertEqual(self.call("POST", "/v0/letters/%s/status" % lid, third, {"status": "done"})[0], 403)
+        self.assertEqual(self.call("POST", "/v0/letters/%s/ack" % lid, self.other)[0], 200)
+        self.assertEqual(self.call("POST", "/v0/letters/%s/status" % lid, self.other, {"status": "done"})[0], 200)
+        self.assertEqual(self.call("GET", "/v0/letters/%s" % lid, self.admin)[0], 403)    # 관리자 토큰은 막힘
+        r = letter("proj:other", ["proj:dev3-one"])
+        r["in_reply_to"] = lid
+        self.assertEqual(self.call("POST", "/v0/letters", self.other, r)[0], 201)
 
     def test_reader_param_not_allowed(self):
         st, _ = self.call("GET", "/v0/boards/proj__mbp-one/letters?reader=proj:other", self.dev3)
