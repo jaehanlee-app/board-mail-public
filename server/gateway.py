@@ -116,6 +116,13 @@ def route(method, path):
         return ("ack", rest[1])
     if method == "POST" and len(rest) == 3 and rest[0] == "letters" and rest[2] == "ack" and rest[1]:
         return ("ack", None)
+    # 편지 한 통 읽기·상태 바꾸기 — 업스트림이 토큰의 발신·수신 게시판 권한을 검사한다(남의 편지는 403)
+    if method == "GET" and len(rest) == 2 and rest[0] == "letters" and rest[1]:
+        return ("show", None)
+    if method == "GET" and len(rest) == 3 and rest[0] == "letters" and rest[2] == "md" and rest[1]:
+        return ("show", None)
+    if method == "POST" and len(rest) == 3 and rest[0] == "letters" and rest[2] == "status" and rest[1]:
+        return ("status", None)
     return None
 
 
