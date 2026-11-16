@@ -21,7 +21,6 @@
 종료코드: 0 정상 종료(--once 끝 · 인터럽트) · 2 설정 오류(토큰·폴더·fanout 경로) · 3 이미 러너가 돈다
 """
 import argparse
-import fcntl
 import json
 import os
 import signal
@@ -233,6 +232,7 @@ def main(argv=None):
         log(f"❌ {a.addr} 토큰이 없다 (--token · $BOARD_TOKEN · {bc.config_dir()}/tokens/)")
         return 2
     os.makedirs(os.path.dirname(state_file(a.addr)), exist_ok=True)
+    import fcntl                       # POSIX 전용 — 함수 안에서만 불러온다(모듈 import 는 어디서나 된다)
     lk = open(lock_file(a.addr), "w")
     try:
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
