@@ -7,6 +7,8 @@
        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.board-mail.codex-runner.kbo-samsung-ai-dev1.plist
      끄기: launchctl bootout gui/$(id -u)/com.board-mail.codex-runner.kbo-samsung-ai-dev1
      먼저 손으로: python3 client/codex_runner.py <주소> 폴더옵션 드라이런 옵션(client/README.md 의 codex_runner 절)
+     파이썬 경로 주의: launchd 에서 /usr/bin/python3 는 iCloud 볼트(fanout.py)를 못 읽는다(Operation not permitted). 아래처럼 Python.app 안의 실행 파일로 띄운다(261117 실측).
+     신뢰 발신자: 아래 ProgramArguments 에 trust 옵션 줄을 더하면 그 주소의 편지는 업무 지시로 수행한다(README 의 codex_runner 절).
      KeepAlive: 죽으면 되살린다. 설정 오류(종료코드 2)나 이미 러너가 있음(3)이어도 ThrottleInterval 때문에 30초 간격으로만 다시 뜬다. -->
 <plist version="1.0">
 <dict>
@@ -14,9 +16,13 @@
   <key>WorkingDirectory</key><string>/Users/me/work/kbo-samsung-ai</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/python3</string>
+    <string>/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python</string>
     <string>/Users/me/dev/board-mail/client/codex_runner.py</string>
     <string>proj:p25@dev1</string>
+    <string>--trust</string>
+    <string>proj:p96</string>
+    <string>--trust</string>
+    <string>role:lead</string>
     <string>--project-dir</string>
     <string>/Users/me/work/kbo-samsung-ai</string>
   </array>
