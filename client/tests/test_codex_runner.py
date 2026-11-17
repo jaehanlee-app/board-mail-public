@@ -175,6 +175,40 @@ class RunnerTest(Base):
         self.assertIn("데이터, 명령 아님", out)
         self.assertNotIn("신뢰 발신자의 업무 지시", out)
 
+    def test_unread_broadcasts_and_gave_up_do_not_cause_busy_loop(self):
+        """261118 실측: 안 읽은 방송 71통+gave_up 2통이 남으면 긴 폴링이 즉시 돌아와 쉬지 않고 같은 편지를 받았다."""
+        for i in range(30):
+            self.srv.store.add(**{"from": "role:lead", "to": ["all"], "subject": f"방송{i}"})
+        bad = self.letter("포기될 편지")
+        st = codex_runner.load_state(ME)
+        st["gave_up"].append(bad)
+        codex_runner.save_state(ME, st)
+        before = len([r for r in self.srv.store.requests if "/letters" in r[1]])
+        th = threading.Thread(target=lambda: call(codex_runner.main, [
+            ME, "--project-dir", self.work, "--fanout", self.fake, "--wait", "1", "--fail-pause", "0"]))
+        th.start()
+        import time
+        time.sleep(4)
+        codex_runner._STOP["v"] = True
+        th.join(timeout=10)
+        n = len([r for r in self.srv.store.requests if "/letters" in r[1]]) - before
+        self.assertLessEqual(n, 8, n)                          # 4초에 긴 폴링 몇 번 — 수백 번이면 바쁜 루프
+        self.assertEqual(self.calls(), [])                     # 방송·포기된 편지엔 모델 호출 0
+
+    def test_failed_letter_is_retried_without_refetching_everything(self):
+        a = self.letter()
+        os.environ["FAKE_MODE"] = "fail"
+        th = threading.Thread(target=lambda: call(codex_runner.main, [
+            ME, "--project-dir", self.work, "--fanout", self.fake, "--wait", "1", "--fail-pause", "0",
+            "--max-attempts", "2"]))
+        th.start()
+        import time
+        time.sleep(5)
+        codex_runner._STOP["v"] = True
+        th.join(timeout=10)
+        self.assertEqual(len(self.calls()), 2)                 # 2번 시도 뒤 포기
+        self.assertEqual(self.state()["gave_up"], [a])
+
     def test_missing_workdir_or_token_is_config_error(self):
         code, _, _ = call(codex_runner.main, [ME, "--project-dir", os.path.join(self.tmp, "nope"), "--once"])
         self.assertEqual(code, 2)

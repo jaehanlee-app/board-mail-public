@@ -36,6 +36,7 @@ DEFAULT_FANOUT = os.path.join(os.path.expanduser("~"), "Library", "Mobile Docume
 DEFAULT_SLOT = ["--vendor", "codex", "--model", "gpt-6.1-terra", "--effort", "low", "--level", "-3", "--rank", "1"]
 BODY_MAX = 20000          # 프롬프트에 넣는 편지 본문 글자 상한
 BACKOFF_MAX = 60
+_STOP = {"v": False}         # 종료 깃발(SIGTERM 이 켠다 · 시험이 스레드에서 켠다)
 
 
 def log(msg):
@@ -254,17 +255,21 @@ def main(argv=None):
     c = bc.Client(bc.server_url(a.server), token)
     st = load_state(a.addr)
     log(f"👀 {a.addr} 러너 시작 — {c.server} · 작업 폴더 {a.project_dir} · 칸 {' '.join(a.slot)}")
-    stop = {"v": False}
+    _STOP["v"] = False
+    stop = _STOP
     try:
         signal.signal(signal.SIGTERM, lambda *_: stop.__setitem__("v", True))
     except ValueError:                 # 메인 스레드가 아니면(시험) 건너뛴다
         pass
     fails = 0
     first = True
+    cursor = None            # 서버 커서 — 한 번 본 편지는 다시 받지 않는다(안 읽은 방송이 쌓여도 긴 폴링이 즉시 돌아오지 않게, 261118)
+    pending = []             # 처리할 편지(실패해 다시 할 것 포함) — 커서 밖으로 이미 나간 편지도 여기서 재시도한다
     try:
         while not stop["v"]:
             try:
-                letters, _ = c.all_letters(a.addr, state="unread", wait=None if (first or a.once) else a.wait)
+                letters, cur = c.all_letters(a.addr, since=cursor, state="unread",
+                                             wait=None if (first or a.once) else a.wait)
                 first = False
                 fails = 0
             except (bc.Unreachable, bc.ApiError) as e:
@@ -278,15 +283,21 @@ def main(argv=None):
                     return 0
                 time.sleep(pause)
                 continue
-            if not a.include_broadcast:
-                letters = [l for l in letters if a.addr in bc.as_list(l.get("to"))]   # 나에게 직접 온 것만 — 방송·cc 는 모델을 안 부른다
-            todo = [l for l in letters if l.get("id") not in st["gave_up"]]
-            if todo:
-                n = process(a, c, st, todo)
+            if cur:
+                cursor = cur
+            have = {l.get("id") for l in pending}
+            for l in letters:
+                if not a.include_broadcast and a.addr not in bc.as_list(l.get("to")):
+                    continue                                  # 나에게 직접 온 것만 — 방송·cc 는 모델을 안 부른다(읽지 않은 채 둔다)
+                if l.get("id") and l.get("id") not in st["gave_up"] and l.get("id") not in have:
+                    pending.append(l)
+            if pending:
+                n = process(a, c, st, pending)
+                pending = [l for l in pending if l.get("id") not in st["gave_up"] and l.get("id") not in st["done"]]
                 if a.once or a.dry_run:
                     return 0
                 if n == 0:
-                    time.sleep(a.wait if a.wait else 5)      # 건너뛴 편지만 남았다 — 바쁜 루프 방지
+                    time.sleep(a.wait if a.wait else 5)      # 시도할 게 없었다 — 바쁜 루프 방지
             elif a.once:
                 return 0
             elif not a.wait:
