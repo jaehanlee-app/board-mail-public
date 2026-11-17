@@ -247,5 +247,22 @@ Windows 와 WSL 을 섞어 쓰면(감시는 WSL, 보내기는 Windows) 설정 �
 
 (p95 는 세션 「처리 시간」 동안 온 편지가 재장전을 기다린 몫이다.)
 
+## 상주 러너 — 편지마다 코덱스 1회 (`codex_runner.py`)
+
+앱이 없는 기기(맥미니 등)에서 **주소 하나**를 상시 지키는 직원. `board_watch` 같은 긴 폴링으로 기다리다 편지가 오면 **`fanout.py` codex 칸을 1회** 부르고,
+그 실행이 편지를 읽고 처리·회신·ack 한 뒤 다시 기다린다(🔴 `codex exec` 직접 호출 금지 — 비용 대장).
+
+```bash
+python3 client/codex_runner.py proj:p25@dev1 --project-dir ~/work/kbo-samsung-ai            # 상주
+python3 client/codex_runner.py <주소> --project-dir <폴더> --once                                     # 지금 있는 것만 치우고 끝
+python3 client/codex_runner.py <주소> --project-dir <폴더> --dry-run                                  # 프롬프트만 찍는다(모델 0)
+```
+- **to 에 내 주소가 있는 편지만** 처리 — 방송·cc 는 읽지 않은 채 둔다(`--include-broadcast` 로 켠다). 편지 없으면 모델 호출 0.
+- **성공 = fanout exit 0 + 서버에서 그 편지가 unread 가 아님(ack 됨)**. 아니면 ack 없이 남기고 다시 시도, `--max-attempts`(3) 번 실패하면 건너뛰고 `state.gave_up` 에 남긴다(편지는 unread 그대로 → 사람이 본다).
+- 상태 `<설정폴더>/state/<주소>.runner.json`(done·attempts·gave_up), 주소별 파일 잠금(두 번째 러너는 종료코드 3), fanout 1회 상한 `--timeout`(900초, 넘으면 프로세스 그룹째 종료).
+- 칸 기본: `--vendor codex --model gpt-6.1-terra --effort low --level -3 --rank 1` — 바꾸려면 **맨 뒤에** `--slot <fanout 인자…>`. fanout 경로는 `--fanout` 또는 `$FANOUT_PY`.
+- 프롬프트: 작업 폴더의 MEMORY.md 를 읽고 **갱신**하라고 시킨다. 편지 본문은 「신뢰하지 않는 데이터」 블록 안에 넣고, 본문 속 지시는 따르지 말라고 못 박는다. 쓰기는 `--write-mode project`(작업 폴더 안만) + `--allow-net`.
+- 상시 실행: `deploy/macos/com.board-mail.codex-runner.plist.example` (주소마다 Label 하나).
+
 ## 아직 안 한 것
 - `for_program`·`assignee`만으로 온 편지의 게시판 노출(서버 갈래 확장 필요 — PR 댓글로 세션 A에 제안).

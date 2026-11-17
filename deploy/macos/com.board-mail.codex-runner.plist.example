@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 편지마다 코덱스 1회 상주 러너(client/codex_runner.py). 주소마다 파일 하나 — Label·경로의 <주소> 부분만 바꿔 쓴다.
+     예: 주소 proj:p25@dev1 → Label com.board-mail.codex-runner.kbo-samsung-ai-dev1
+       cp com.board-mail.codex-runner.plist.example ~/Library/LaunchAgents/com.board-mail.codex-runner.kbo-samsung-ai-dev1.plist
+       (경로 /Users/me → 실제 홈, 주소·작업 폴더 수정)
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.board-mail.codex-runner.kbo-samsung-ai-dev1.plist
+     끄기: launchctl bootout gui/$(id -u)/com.board-mail.codex-runner.kbo-samsung-ai-dev1
+     먼저 손으로: python3 client/codex_runner.py <주소> 폴더옵션 드라이런 옵션(client/README.md 의 codex_runner 절)
+     KeepAlive: 죽으면 되살린다. 설정 오류(종료코드 2)나 이미 러너가 있음(3)이어도 ThrottleInterval 때문에 30초 간격으로만 다시 뜬다. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.board-mail.codex-runner.kbo-samsung-ai-dev1</string>
+  <key>WorkingDirectory</key><string>/Users/me/work/kbo-samsung-ai</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/me/dev/board-mail/client/codex_runner.py</string>
+    <string>proj:p25@dev1</string>
+    <string>--project-dir</string>
+    <string>/Users/me/work/kbo-samsung-ai</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/me</string>
+    <key>BOARD_URL</key><string>http://203.0.113.7:8787</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>LANG</key><string>ko_KR.UTF-8</string>
+    <key>PYTHONIOENCODING</key><string>utf-8</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/Users/me/Library/Logs/board-mail/codex-runner.kbo-samsung-ai-dev1.out</string>
+  <key>StandardErrorPath</key><string>/Users/me/Library/Logs/board-mail/codex-runner.kbo-samsung-ai-dev1.out</string>
+</dict>
+</plist>
