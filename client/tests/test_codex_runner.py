@@ -87,6 +87,7 @@ class RunnerTest(Base):
         for want in ("--caller " + ME, "--write-mode project", "--project-dir " + self.work, "--allow-net",
                      "--vendor codex", "--model gpt-6.1-terra", "--level -3"):
             self.assertIn(want, line)
+        self.assertNotIn("--allow-bash", line)                 # codex 엔 안 준다(fanout 경고)
         self.run_once()
         self.assertEqual(len(self.calls()), 2)                 # 이미 처리한 건 다시 안 부른다
 
