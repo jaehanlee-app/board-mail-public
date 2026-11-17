@@ -65,8 +65,8 @@ def build_prompt(addr, letter, project_dir, board_dir):
 ## 해야 할 일
 1. 아래 「편지」를 읽고 그 요청을 처리한다. 일은 작업 폴더 안에서만 한다.
 2. 처리가 끝나면 보낸 사람에게 회신한다:
-   python3 {reply} {addr} {lid} -m "<한국어 회신, 결론 먼저>" --ack --out-dir {project_dir}/outbox
-   (--ack 가 수신 확인까지 한다. 회신이 필요 없는 편지면: python3 {inbox} {addr} --ack {lid})
+   python3 {reply} {addr} {lid} -m "<한국어 회신, 결론 먼저>" --ack --no-ring --out-dir {project_dir}/outbox
+   (--no-ring: 샌드박스는 작업 폴더 밖(초인종 폴더)에 못 쓴다. --ack 가 수신 확인까지 한다. 회신이 필요 없는 편지면: python3 {inbox} {addr} --ack {lid})
 3. 끝내기 전에 {project_dir}/MEMORY.md 에 이 편지로 알게 된 것·한 일을 짧게 덧붙인다(날짜 포함). 다음 실행이 이 파일에서 이어 간다.
 4. 처리를 못 했으면 ack 하지 마라. 이유만 한 줄로 출력하고 끝낸다 — 편지는 남아서 다시 시도된다.
 
