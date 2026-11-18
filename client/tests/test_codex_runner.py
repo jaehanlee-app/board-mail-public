@@ -30,7 +30,13 @@ FAKE = textwrap.dedent('''\
     open({log!r}, "a").write(lid + " " + " ".join(args) + "\\n")
     mode = os.environ.get("FAKE_MODE", "ok")
     if mode == "block":
-        print("막힘 사유 일부러: 개막 슬롯 미지정")
+        o = args[args.index("--out") + 1] if "--out" in args else None
+        if o:
+            os.makedirs(o, exist_ok=True)
+            open(os.path.join(o, "codex.txt"), "w").write("첫 줄\\n막힘 사유 일부러: 개막 슬롯 미지정\\n")
+        print("벤더       판정         글자   시도       초       비용USD")
+        print("codex    -          69    1    16.1     0.02")
+        print("호출 1/12회 사용 · 남은 11회")
         sys.exit(0)
     if mode == "sleep":
         import time; time.sleep(30)
@@ -104,6 +110,7 @@ class RunnerTest(Base):
         n = notes[0]
         self.assertEqual(n["to"], ["role:lead"])         # 보낸 이(=role:lead)
         self.assertIn("개막 슬롯 미지정", n["body_md"])
+        self.assertNotIn("호출 1/12", n["body_md"])             # fanout 비용표 꼬리가 아니라 직원 답
         self.assertIn(a, n["body_md"])
         self.assertEqual(self.unread(), [a])                   # 편지는 unread 그대로
 
@@ -252,6 +259,12 @@ class RunnerTest(Base):
         th.join(timeout=10)
         self.assertEqual(len(self.calls()), 2)                 # 2번 시도 뒤 포기
         self.assertEqual(self.state()["gave_up"], [a])
+
+    def test_final_reason_falls_back_to_stdout_before_cost_table(self):
+        out = "\n".join(["  ▶ codex 시도 1/3", "개막 슬롯 미지정이라 못 한다", "", "벤더  판정  글자", "codex - 69 1",
+                         "  ⚠️ '추정'은", "", "호출 1/12회 사용 · 남은 11회", "격리 폴더 잔여 파일 0개 — x"])
+        self.assertEqual(codex_runner.final_reason("/nonexistent", "codex", out), "개막 슬롯 미지정이라 못 한다")
+        self.assertEqual(codex_runner.final_reason("/nonexistent", "codex", "호출 1/12회 사용"), "(직원 답을 못 찾았다)")
 
     def test_missing_workdir_or_token_is_config_error(self):
         code, _, _ = call(codex_runner.main, [ME, "--project-dir", os.path.join(self.tmp, "nope"), "--once"])

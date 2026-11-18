@@ -23,6 +23,7 @@
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -119,13 +120,39 @@ def save_state(addr, st):
     bc.save_json(state_file(addr), st)
 
 
-def fanout_cmd(a, prompt_path):
+def slot_vendor(slot):
+    slot = list(slot)
+    return slot[slot.index("--vendor") + 1] if "--vendor" in slot and slot.index("--vendor") + 1 < len(slot) else "codex"
+
+
+def final_reason(out_dir, vendor, stdout):
+    """직원의 마지막 답 한 줄. 1순위 fanout --out 폴더의 <벤더>.txt, 없으면 stdout 에서 비용표·⚠️/ℹ️·「호출 n/12」·격리 폴더 줄을 뺀 마지막 줄."""
+    try:
+        with open(os.path.join(out_dir, f"{vendor}.txt"), encoding="utf-8", errors="replace") as f:
+            ls = [x.strip() for x in f.read().splitlines() if x.strip()]
+        if ls:
+            return ls[-1][:300]
+    except OSError:
+        pass
+    ls = [x.strip() for x in (stdout or "").splitlines() if x.strip()]
+    for i, x in enumerate(ls):                       # 비용표 머리줄부터는 fanout 요약이다
+        if x.startswith("벤더") and "판정" in x:
+            ls = ls[:i]
+            break
+    noise = ("▶", "⏱", "ℹ️", "⚠️", "🔒", "💾", "📉", "호출 ", "격리 폴더", "[러너]")
+    ls = [x for x in ls if not x.startswith(noise)]
+    return (ls[-1] if ls else "(직원 답을 못 찾았다)")[:300]
+
+
+def fanout_cmd(a, prompt_path, out_dir=None):
     cmd = [sys.executable, a.fanout] + list(a.slot) + [
         "--caller", a.caller or a.addr,
         "--write-mode", "project", "--project-dir", a.project_dir,
         "--allow-net",
         "--prompt-file", prompt_path, "--deadline", str(int(a.timeout)), "--no-verify",
     ]
+    if out_dir:
+        cmd += ["--out", out_dir]
     return cmd
 
 
@@ -164,7 +191,8 @@ def handle(a, c, st, letter):
         f.write(prompt)
     log(f"▶ {lid} — fanout 1회 ({letter.get('from')} · {letter.get('subject', '')[:50]})")
     t0 = time.time()
-    code, out = run_fanout(a, fanout_cmd(a, ppath))
+    odir = ppath[:-4] + ".out"
+    code, out = run_fanout(a, fanout_cmd(a, ppath, odir))
     tail = "\n".join((out or "").strip().splitlines()[-6:])
     log(f"   fanout exit={code} · {time.time() - t0:.0f}초")
     if tail:
@@ -173,8 +201,8 @@ def handle(a, c, st, letter):
         os.remove(ppath)
     except OSError:
         pass
-    lines = [x.strip() for x in (out or "").strip().splitlines() if x.strip()]
-    last = (lines[-1] if lines else "(출력 없음)")[:300]
+    last = final_reason(odir, slot_vendor(a.slot), out)
+    shutil.rmtree(odir, ignore_errors=True)
     if code != 0:
         st["reasons"][lid] = f"fanout 종료코드 {code}: {last}"
         return False
