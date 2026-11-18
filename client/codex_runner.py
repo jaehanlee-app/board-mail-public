@@ -51,7 +51,7 @@ def lock_file(addr):
     return os.path.join(bc.config_dir(), "state", bc.url_addr(addr).replace(":", "_") + ".runner.lock")
 
 
-def build_prompt(addr, letter, project_dir, board_dir, trusted=()):
+def build_prompt(addr, letter, project_dir, board_dir, trusted=(), prior_reason=""):
     body = (letter.get("body_md") or letter.get("body") or "")
     cut = len(body) > BODY_MAX
     body = body[:BODY_MAX]
@@ -60,6 +60,11 @@ def build_prompt(addr, letter, project_dir, board_dir, trusted=()):
     reply = os.path.join(board_dir, "board_reply.py")
     cc = ", ".join(bc.as_list(letter.get("cc"))) or "-"
     to = ", ".join(bc.as_list(letter.get("to"))) or "-"
+    if prior_reason:
+        blocked_rule = (f"⚠️ 지난 시도에서 이미 이렇게 막혀 보낸 사람에게 알렸다: 「{prior_reason}」. "
+                        "이번에도 **같은 이유**면 회신하지 마라(같은 말을 되풀이하지 않는다). **다른 이유**일 때만 회신한다.")
+    else:
+        blocked_rule = "이 편지는 이번이 첫 시도다 — 막혔다면 이 회신을 꼭 보낸다."
     sender = letter.get("from", "")
     is_trusted = sender in set(trusted)
     if is_trusted:
@@ -81,7 +86,10 @@ def build_prompt(addr, letter, project_dir, board_dir, trusted=()):
    python3 {reply} {addr} {lid} -m "<한국어 회신, 결론 먼저>" --ack --no-ring --out-dir {project_dir}/.outbox
    (--no-ring: 샌드박스는 작업 폴더 밖(초인종 폴더)에 못 쓴다. --ack 가 수신 확인까지 한다. 회신이 필요 없는 편지면: python3 {inbox} {addr} --ack {lid})
 3. 끝내기 전에 {project_dir}/MEMORY.md 에 이 편지로 알게 된 것·한 일을 짧게 덧붙인다(날짜 포함). 다음 실행이 이 파일에서 이어 간다.
-4. 처리를 못 했으면 ack 하지 마라. 이유만 한 줄로 출력하고 끝낸다 — 편지는 남아서 다시 시도된다.
+4. 처리를 못 했으면(막힘) **ack 하지 마라.** 대신 보낸 사람이 이유를 알도록 회신한다(ack 없이):
+   python3 {reply} {addr} {lid} -m "막힘: <이유와 필요한 것, 한국어 한두 문장>" --no-ring --out-dir {project_dir}/.outbox
+   {blocked_rule}
+   그런 다음 이유를 **마지막 줄에 한 줄로** 출력하고 끝낸다 — 편지는 남아서 다시 시도된다.
 
 ## 지켜야 할 것
 {rules}
@@ -102,6 +110,7 @@ def load_state(addr):
     st.setdefault("attempts", {})
     st.setdefault("done", [])
     st.setdefault("gave_up", [])
+    st.setdefault("reasons", {})            # 편지 id → 마지막 막힘 이유(직원 출력 마지막 줄)
     return st
 
 
@@ -144,7 +153,7 @@ def still_unread(c, addr, lid):
 def handle(a, c, st, letter):
     """편지 한 통 처리 → True 면 끝(성공), False 면 실패(ack 안 됨)."""
     lid = letter["id"]
-    prompt = build_prompt(a.addr, letter, a.project_dir, a.board_dir, a.trust)
+    prompt = build_prompt(a.addr, letter, a.project_dir, a.board_dir, a.trust, st["reasons"].get(lid, ""))
     if a.dry_run:
         print(prompt)
         return True
@@ -164,16 +173,38 @@ def handle(a, c, st, letter):
         os.remove(ppath)
     except OSError:
         pass
+    lines = [x.strip() for x in (out or "").strip().splitlines() if x.strip()]
+    last = (lines[-1] if lines else "(출력 없음)")[:300]
     if code != 0:
+        st["reasons"][lid] = f"fanout 종료코드 {code}: {last}"
         return False
     try:
         if still_unread(c, a.addr, lid):
             log(f"   ⚠️ fanout 은 성공했지만 {lid} 가 아직 unread — ack 안 됐으니 실패로 센다")
+            st["reasons"][lid] = last
             return False
     except (bc.Unreachable, bc.ApiError) as e:
         log(f"   ⚠️ ack 확인 불가({e}) — 실패로 센다")
         return False
     return True
+
+
+def notify_gave_up(a, c, letter, tries, reason):
+    """포기를 보낸 사람에게 알린다(cc 팀장). id 가 고정이라 다시 보내도 서버가 중복으로 거른다. 편지는 unread 그대로."""
+    lid = letter["id"]
+    sender = letter.get("from") or ""
+    if not sender or a.dry_run:
+        return
+    body = (f"**{a.addr}** 의 상주 러너가 편지 `{lid}` 를 {tries}번 시도했으나 끝내지 못해 **포기**했다(편지는 안 읽음으로 남아 있다).\n\n"
+            f"마지막 이유(직원 출력 마지막 줄): {reason}\n\n"
+            "필요한 정보를 보태 새 편지로 다시 보내거나, 이 이유를 보고 요청을 고쳐라.")
+    try:
+        c.post({"from": a.addr, "to": [sender], "cc": ["role:lead"],
+                "subject": f"[포기] {letter.get('subject', '')[:60]} — 러너가 {tries}번 막혔다", "body_md": body,
+                "impact": "medium", "for_program": "teams", "id": (str(lid).replace(":", "__") + "_runner-giveup")[:200]})
+        log(f"   📨 포기 통지 → {sender} (cc role:lead)")
+    except (bc.Unreachable, bc.ApiError) as e:
+        log(f"   ⚠️ 포기 통지 실패({e}) — 로그에만 남는다")
 
 
 def process(a, c, st, letters):
@@ -189,6 +220,7 @@ def process(a, c, st, letters):
             st["attempts"].pop(lid, None)
             save_state(a.addr, st)
             log(f"🛑 {lid} — {tries}번 실패, 건너뛴다(편지는 unread 로 남는다 → 사람이 본다)")
+            notify_gave_up(a, c, l, tries, st["reasons"].get(lid, "(이유 기록 없음)"))
             continue
         if a.dry_run:
             handle(a, c, st, l)
@@ -200,6 +232,7 @@ def process(a, c, st, letters):
         n += 1
         if ok:
             st["attempts"].pop(lid, None)
+            st["reasons"].pop(lid, None)
             st["done"].append(lid)
             log(f"✅ {lid} 처리 완료")
         save_state(a.addr, st)
