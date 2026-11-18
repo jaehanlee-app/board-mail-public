@@ -29,6 +29,9 @@ FAKE = textwrap.dedent('''\
     lid = re.search(r"## 편지 \\(id=([^)]+)\\)", text).group(1)
     open({log!r}, "a").write(lid + " " + " ".join(args) + "\\n")
     mode = os.environ.get("FAKE_MODE", "ok")
+    if mode == "block":
+        print("막힘 사유 일부러: 개막 슬롯 미지정")
+        sys.exit(0)
     if mode == "sleep":
         import time; time.sleep(30)
     if mode == "ok":
@@ -90,6 +93,47 @@ class RunnerTest(Base):
         self.assertNotIn("--allow-bash", line)                 # codex 엔 안 준다(fanout 경고)
         self.run_once()
         self.assertEqual(len(self.calls()), 2)                 # 이미 처리한 건 다시 안 부른다
+
+    def test_gave_up_notifies_sender_once_with_last_reason_cc_lead(self):
+        a = self.letter("못 푸는 편지")
+        os.environ["FAKE_MODE"] = "block"
+        for _ in range(4):
+            self.run_once()
+        notes = [l for l in self.srv.store.letters if l["from"] == ME and "[포기]" in l["subject"]]
+        self.assertEqual(len(notes), 1)                        # 포기 통지는 1통
+        n = notes[0]
+        self.assertEqual(n["to"], ["role:lead"])         # 보낸 이(=role:lead)
+        self.assertIn("개막 슬롯 미지정", n["body_md"])
+        self.assertIn(a, n["body_md"])
+        self.assertEqual(self.unread(), [a])                   # 편지는 unread 그대로
+
+    def test_blocked_reply_without_ack_works_with_readonly_config_dir(self):
+        """샌드박스 흉내: 설정 폴더가 읽기 전용이어도 --no-ring --out-dir 회신(ack 없음)이 올라간다."""
+        import board_reply
+        a = self.letter("회신 시험")
+        cfg = os.environ["BOARD_MAIL_HOME"]
+        os.makedirs(os.path.join(cfg, "state"), exist_ok=True)
+        os.chmod(os.path.join(cfg, "state"), 0o555)
+        os.chmod(cfg, 0o555)
+        self.addCleanup(lambda: (os.chmod(cfg, 0o755), os.chmod(os.path.join(cfg, "state"), 0o755)))
+        out = os.path.join(self.work, ".outbox")
+        code, so, se = call(board_reply.main, [ME, a, "-m", "막힘: 시험", "--no-ring", "--out-dir", out])
+        self.assertEqual(code, 0, so + se)
+        got = [l for l in self.srv.store.letters if l["from"] == ME and "막힘" in l["body_md"]]
+        self.assertEqual(len(got), 1)
+        self.assertIn(a, self.unread())                        # ack 안 했으니 unread 그대로
+
+    def test_prompt_first_try_requires_blocked_reply_and_retry_suppresses_repeat(self):
+        a = self.letter()
+        _, out, _ = self.run_once("--dry-run")
+        self.assertIn("막힘:", out)
+        self.assertIn("첫 시도", out)
+        st = codex_runner.load_state(ME)
+        st["reasons"][a] = "개막 슬롯 미지정"
+        codex_runner.save_state(ME, st)
+        _, out, _ = self.run_once("--dry-run")
+        self.assertIn("같은 이유", out)
+        self.assertIn("개막 슬롯 미지정", out)
 
     def test_failure_keeps_letter_unacked_and_gives_up_after_max_attempts(self):
         a = self.letter()
