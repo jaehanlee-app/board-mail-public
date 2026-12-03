@@ -154,7 +154,7 @@ def evaluate(roster, boards, now, st, a):
             d["down_since"] = iso(since)
             if (now - since).total_seconds() >= a.device_after and not d.get("notified"):
                 letters.append({
-                    "kind": "device", "to": LEAD, "key": f"device-{dev}", "since": since,
+                    "kind": "device", "to": getattr(a, "lead", None) or LEAD, "key": f"device-{dev}", "since": since,
                     "subject": f"[끊김] 기기 {dev} 의 감시 {len(down)}곳이 {fmt_dur((now - since).total_seconds())}째 끊김",
                     "body": (f"기기 **{dev}** 에서 감시하던 주소 {len(down)}곳(추적 {len(tracked)}곳 중)이 {iso(since)} 부터 서버에 대기가 안 보인다 "
                              f"(기기가 잠들었거나 꺼졌거나 앱이 죽었을 가능성). 주소별 재장전 편지는 보내지 않았다.\n\n"
@@ -171,7 +171,7 @@ def evaluate(roster, boards, now, st, a):
         since = parse_ts(s["down_since"])
         if (now - since).total_seconds() >= a.down_after:
             letters.append({
-                "kind": "addr", "to": ad, "key": f"addr-{ad}", "since": since,
+                "kind": "addr", "to": (getattr(a, "redirect", None) or {}).get(ad, ad), "key": f"addr-{ad}", "since": since,
                 "subject": f"board_watch 재장전하라 — 감시가 {fmt_dur((now - since).total_seconds())}째 끊김",
                 "body": (f"서버가 **{ad}** 앞 대기(board_watch)를 {iso(since)} 부터 못 봤다. 새 편지를 놓치고 있을 수 있다.\n\n"
                          f"1. `python3 <board-mail>/client/board_inbox.py {ad}` 로 밀린 편지를 먼저 본다.\n"
@@ -268,6 +268,9 @@ def main(argv=None):
     ap.add_argument("--token", help="관리자 토큰 (명령줄은 비권장)")
     ap.add_argument("--state", help=f"상태 파일 (기본 <설정폴더>/state/{STATE_NAME})")
     ap.add_argument("--from", dest="sender", default="proj:client-tools", help="편지 보낸이 주소(기본 proj:client-tools)")
+    ap.add_argument("--lead", default=LEAD, help=f"기기 요약 편지를 받을 주소(기본 {LEAD}). 팀 게시판에선 팀 안 주소로")
+    ap.add_argument("--redirect", action="append", default=[], metavar="끊긴주소=받을주소",
+                    help="그 주소의 재장전 편지를 다른 주소로(여러 번). 예: role:r28=proj:tfm-lead — 대기할 사람이 없는 주소용")
     ap.add_argument("--down-after", type=float, default=DOWN_AFTER, help="주소별 편지까지 연속 끊김 초, 기본 3600")
     ap.add_argument("--device-after", type=float, default=DEVICE_AFTER, help="기기 요약까지 연속 끊김 초, 기본 10800")
     ap.add_argument("--alive-window", type=float, default=ALIVE_WINDOW, help="마지막 대기가 이 초 안이면 살아 있음, 기본 90")
@@ -275,6 +278,7 @@ def main(argv=None):
     ap.add_argument("--report", action="store_true", help="현재 표만 찍고 끝(보내지 않음)")
     ap.add_argument("--now", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    a.redirect = dict(x.split("=", 1) for x in a.redirect if "=" in x)
     bc.utf8_stdio()
     try:
         return run(a)

@@ -135,6 +135,18 @@ class GuardTest(Base):
         self.sweep(srv, 61, gone=[(a, 0) for a in ads[:4]], alive=ads[4:])   # 4/10 < 0.6
         self.assertEqual(sorted(g["to"][0] for g in self.sent(srv)), sorted(ads[:4]))
 
+    def test_redirect_and_lead_options(self):
+        """팀 게시판용: 대기할 사람이 없는 주소(중계기)의 편지는 다른 주소로, 기기 요약은 --lead 로."""
+        srv = self.srv()
+        ex = ["--redirect", "role:a1=role:m1", "--lead", "role:m2"]
+        self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3"], extra=ex)
+        self.sweep(srv, 61, gone=[("role:a1", 0)], alive=["role:a2", "role:a3"], extra=ex)
+        self.assertEqual([g["to"] for g in self.sent(srv)], [["role:m1"]])
+        gone = [("role:a1", 0), ("role:a2", 0), ("role:a3", 0)]
+        self.sweep(srv, 200, gone=gone, extra=ex)
+        self.sweep(srv, 400, gone=gone, extra=ex)
+        self.assertIn(["role:m2"], [g["to"] for g in self.sent(srv)])
+
     def test_partial_device_down_is_per_address(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3"])

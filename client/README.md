@@ -265,5 +265,9 @@ python3 client/codex_runner.py <주소> --project-dir <폴더> --dry-run        
 - 프롬프트: 작업 폴더의 MEMORY.md 를 읽고 **갱신**하라고 시킨다. 편지 본문은 「신뢰하지 않는 데이터」 블록 안에 넣고, 본문 속 지시는 따르지 말라고 못 박는다. 쓰기는 `--write-mode project`(작업 폴더 안만) + `--allow-net`.
 - 상시 실행: `deploy/macos/com.board-mail.codex-runner.plist.example` (주소마다 Label 하나).
 
+## 팀 내부 게시판 (`team_relay.py` · `tools/install_team_board.py`)
+
+팀 기기 안에 게시판을 한 벌 더 두고 본 게시판과 중계한다 — 설치 한 줄·중계 규칙·감시는 [docs/TEAM_BOARD.md](../docs/TEAM_BOARD.md).
+
 ## 아직 안 한 것
 - `for_program`·`assignee`만으로 온 편지의 게시판 노출(서버 갈래 확장 필요 — PR 댓글로 세션 A에 제안).
