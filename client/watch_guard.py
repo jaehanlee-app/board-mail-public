@@ -186,6 +186,7 @@ def make_letter(m, a):
     safe = m["key"].replace(":", "__")
     return {"from": a.sender, "to": [m["to"]], "cc": [], "subject": m["subject"], "body_md": m["body"],
             "impact": "high", "for_program": "teams",
+            "meta": {"status": "done"},        # 알림 편지 — 읽으면(ack) 끝. 볼트 사본이 open 으로 남아 inbox.py·dispatch 가 묵은 high 로 잡는 걸 막는다
             "id": f"{stamp}_watch-guard_{safe}"[:200]}
 
 

@@ -202,5 +202,34 @@ class GuardTest(Base):
         self.assertRegex(a["id"], bc.ID_RE.pattern)
 
 
+class GuardLetterStatusTest(unittest.TestCase):
+    """알림 편지는 done 으로 올라간다 — 받는 쪽은 여전히 안 읽은 편지로 깨고, 볼트 사본엔 status: done."""
+
+    def test_letter_is_done_but_unread_on_real_server(self):
+        sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+        from server.tests.helpers import LiveServer
+        srv = LiveServer()
+        self.addCleanup(srv.close)
+        srv.store.create_board("role:x")
+        tok = srv.store.issue_token("role:x")["token"]
+        adm = srv.store.issue_token(admin=True, label="g")["token"]
+        a = type("A", (), {"sender": "role:r26"})
+        letter = watch_guard.make_letter({"to": "role:x", "key": "addr-role:x", "subject": "s", "body": "b",
+                                          "since": at(0)}, a)
+        self.assertEqual(letter["meta"], {"status": "done"})
+        srv.store.create_board("role:r26")
+        gt = srv.store.issue_token("role:r26")["token"]
+        st, b = srv.req("POST", "/v0/letters", gt, letter)
+        self.assertIn(st, (200, 201), b)
+        st, b = srv.req("GET", "/v0/boards/role:x/letters?state=unread", tok)
+        self.assertEqual(st, 200, b)
+        self.assertIn(letter["id"], str(b))                       # 안 읽음으로 남아 감시가 깬다
+        st, b = srv.req("GET", "/v0/export?since=0", adm)
+        self.assertEqual(st, 200, b)
+        md = [i["markdown"] for i in b["letters"] if i["id"] == letter["id"]][0]
+        self.assertIn("status: done", md)
+        self.assertNotIn("status: open", md)
+
+
 if __name__ == "__main__":
     unittest.main()
