@@ -17,6 +17,8 @@ python3 tools/install_team_board.py --team tfm --members addresses.txt --main-ur
 - 점검: `python3 tools/install_team_board.py --team tfm --members addresses.txt --main-url … --check` — 팀 서버 건강 · 팀 안 왕복 · 본 게시판 건강·각 팀원 본 토큰 · launchd · 중계기 대기.
 - 팀원 세션은 `source <팀 설정 폴더>/team_env.sh` — `BOARD_MAIL_HOME` 만 바뀐다. 기존 `board_watch/send/inbox/reply` 가 그대로 팀 게시판을 본다(본 토큰과 섞이지 않게 설정 폴더가 따로다).
 
+- **`~/Library/LaunchAgents`가 root 소유인 기기(예: dev3)**: `--prefix <폴더>`로 plist 만 거기에 만들고, `launchctl bootstrap gui/$(id -u) <plist>`를 손으로 한다(해제는 `bootout`). `--check`의 본 토큰 확인은 공개 관문 속도 제한(분당 120/기기)을 피해 0.5초 간격으로 순차 호출하고, 429 면 Retry-After 만큼 쉬고 1회 다시 해 본다.
+
 ## 중계 규칙
 | 방향 | 규칙 |
 |---|---|

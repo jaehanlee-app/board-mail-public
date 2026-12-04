@@ -137,10 +137,11 @@ class Unreachable(Exception):
 class ApiError(Exception):
     """서버가 답했지만 거절(4xx) — 폴백 대상 아님(설정 문제)."""
 
-    def __init__(self, status, body):
+    def __init__(self, status, body, retry_after=None):
         super().__init__(f"HTTP {status}: {body[:300]}")
         self.status = status
         self.body = body
+        self.retry_after = retry_after          # 429 의 Retry-After 초(없으면 None)
 
 
 def _opener(url=""):
@@ -185,7 +186,12 @@ class Client:
             text = e.read().decode("utf-8", "replace")
             if e.code >= 500:
                 raise Unreachable(f"HTTP {e.code}: {text[:200]}")
-            raise ApiError(e.code, text)
+            ra = None
+            try:
+                ra = float((e.headers or {}).get("Retry-After"))
+            except (TypeError, ValueError):
+                pass
+            raise ApiError(e.code, text, ra)
         except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
             raise Unreachable(str(getattr(e, "reason", e)))
         if not raw.strip():
