@@ -107,6 +107,25 @@ def ring(a, letter, name):
         print(f"🔔 같은 기기 초인종: {', '.join(rung)}", file=sys.stderr)
 
 
+HINTS_409 = {
+    "id_conflict": "같은 id 를 다른 from 이 이미 썼다 — id 를 바꾸거나 frontmatter 의 id 줄을 빼라",
+    "reply_target_mismatch": "in_reply_to 를 빼거나, 원 편지의 수신자(원 발신자 포함)에게만 답하라 — id 를 바꿔도 소용없다",
+}
+
+
+def explain_409(body, letter):
+    """409 는 id_conflict 말고도 reply_target_mismatch 등이 있다 — 서버가 준 코드·문구를 그대로 보이고 코드별 안내를 덧붙인다."""
+    try:
+        d = json.loads(body)
+        code, msg = d.get("error") or "", d.get("message") or ""
+    except (TypeError, ValueError, AttributeError):
+        code, msg = "", str(body)[:300]
+    out = f"❌ 서버 거절(409 {code or '?'}): {msg or '(서버가 문구를 안 줬다)'}\n   id: {letter['id']}"
+    if code in HINTS_409:
+        out += f"\n   → {HINTS_409[code]}"
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="frontmatter 마크다운 편지를 게시판에 올린다")
     ap.add_argument("file", help="편지 .md 경로, - 면 표준입력")
@@ -162,7 +181,7 @@ def main(argv=None):
             print(f"❌ 편지가 너무 크다(413) — 본문은 UTF-8 1MB 까지(API v1). 나눠 보내거나 첨부는 볼트 링크로: {letter['id']}",
                   file=sys.stderr)
         elif e.status == 409:
-            print(f"❌ id 충돌(409) — 같은 id 를 다른 from 이 이미 썼다: {letter['id']}", file=sys.stderr)
+            print(explain_409(e.body, letter), file=sys.stderr)
         else:
             print(f"❌ 서버 거절: {e}", file=sys.stderr)
         return 2
