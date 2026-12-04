@@ -6,6 +6,7 @@ import plistlib
 import stat
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 import unittest
@@ -162,6 +163,49 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("훑음", r.stdout)
         self.assertTrue(os.path.exists(os.path.join(self.th, "state", "watch_guard.json")))
+
+
+class ProbeTokenTest(unittest.TestCase):
+    """공개 관문 429 — Retry-After 만큼 쉬고 1번 다시, 끝내 429 면 실패."""
+
+    def serve(self, codes):
+        import http.server
+        calls = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append(1)
+                code = codes[min(len(calls) - 1, len(codes) - 1)]
+                body = b'{"letters": [], "next_cursor": "0", "has_more": false}' if code == 200 else b'{"error":"rate"}'
+                self.send_response(code)
+                if code == 429:
+                    self.send_header("Retry-After", "7")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        return "http://127.0.0.1:%d" % srv.server_address[1], calls
+
+    def test_429_waits_retry_after_then_retries_once(self):
+        url, calls = self.serve([429, 200])
+        waits = []
+        itb.probe_token(url, "tok", "proj:x", sleep=waits.append)
+        self.assertEqual(waits, [7.0])
+        self.assertEqual(len(calls), 2)
+
+    def test_persistent_429_fails_after_single_retry(self):
+        url, calls = self.serve([429])
+        with self.assertRaises(bc.ApiError):
+            itb.probe_token(url, "tok", "proj:x", sleep=lambda s: None)
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

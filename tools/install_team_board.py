@@ -235,6 +235,23 @@ def uninstall(a):
     return 0
 
 
+TOKEN_GAP = 0.5          # 초 — 토큰 확인 사이 간격
+MAX_RETRY_WAIT = 65.0    # 초 — 429 Retry-After 상한(제한 창 한 분)
+
+
+def probe_token(url, token, addr, sleep=None):
+    """본 게시판 토큰 확인 1건. 429 면 Retry-After(없으면 5초)만큼 쉬고 딱 1번 다시 해 본다."""
+    from board_common import ApiError, Client
+    sleep = sleep or time.sleep
+    try:
+        return Client(url, token).all_letters(addr, state="unread", limit=1)
+    except ApiError as e:
+        if e.status != 429:
+            raise
+        sleep(min(getattr(e, "retry_after", None) or 5.0, MAX_RETRY_WAIT))
+        return Client(url, token).all_letters(addr, state="unread", limit=1)
+
+
 def check(a):
     """점검 — 팀 서버 건강 · 팀 안 왕복 · 본 게시판 연결(각 팀원 본 토큰으로 자기 게시판만) · launchd · 중계기 대기."""
     from board_common import ApiError, Client, Unreachable
@@ -274,14 +291,19 @@ def check(a):
             res(r.status == 200, f"본 게시판 건강 {cfg['main_url']}")
     except Exception as e:  # noqa: BLE001
         res(False, f"본 게시판 건강 실패: {e}")
+    first = True
     for m in mem:
         tf = os.path.join(cfg["main_tokens"], url_addr(m))
         if not os.path.exists(tf):
             res(False, f"{m} 의 본 게시판 토큰 파일이 없다({tf}) — 그 팀원 편지는 팀 밖으로 못 나간다")
             continue
+        if not first:
+            time.sleep(TOKEN_GAP)                # 공개 관문 속도 제한(분당 120/기기)에 걸리지 않게 순차·간격
+        first = False
         try:
             with open(tf, encoding="utf-8") as f:
-                Client(cfg["main_url"], f.read().strip()).all_letters(m, state="unread", limit=1)
+                tok = f.read().strip()
+            probe_token(cfg["main_url"], tok, m)
             res(True, f"본 게시판 토큰 {m}")
         except (ApiError, Unreachable) as e:
             res(False, f"본 게시판 토큰 {m}: {e}")
