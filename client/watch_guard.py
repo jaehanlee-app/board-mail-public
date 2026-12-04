@@ -44,6 +44,8 @@ DOWN_AFTER = 3600            # 초 — 이만큼 연속으로 안 보이면 주�
 DEVICE_MIN = 3               # 「대다수 끊김」 판정에 필요한 최소 끊긴 주소 수
 DEVICE_FRAC = 0.6            # 추적 주소 중 이 비율 이상이 끊기면 기기째 끊김으로 본다
 DEVICE_AFTER = 10800         # 초 — 기기 전체가 이만큼 끊기면 팀장 요약
+DEVICE_REPEAT = 86400        # 초 — 기기 요약은 이 간격마다 다시 보낸다(첫 편지 뒤 무한 침묵 금지)
+STALE_AFTER = 86400          # 초 — 기기에 살아 있는 주소가 있는데 이만큼 끊겼으면 「기기째」가 아니라 그 세션만 죽은 것 → 주소별 편지
 SKIP_DEVICES = {"phone"}
 LEAD = "role:lead"
 STATE_NAME = "watch_guard.json"
@@ -149,21 +151,31 @@ def evaluate(roster, boards, now, st, a):
         whole = len(tracked) >= 2 and len(down) == len(tracked)
         mostly = len(down) >= DEVICE_MIN and len(down) >= DEVICE_FRAC * len(tracked)
         if whole or mostly:
-            dev_down.update(down)                          # 기기째 끊김 — 주소별 편지 대신 요약
+            # 기기째 끊김 — 주소별 편지 대신 요약. 단 기기에 살아 있는 주소가 1곳이라도 있으면 기기는 깨어 있다:
+            # 오래(STALE_AFTER) 끊긴 주소는 그 세션만 죽은 것이므로 요약에서 빼고 주소별 편지를 받는다(261204 dev2 9일 침묵).
+            awake = len(tracked) > len(down)
+            stale = {m for m in down if awake and (now - parse_ts(addrs[m]["down_since"])).total_seconds() >= a.stale_after}
+            dev_down.update(set(down) - stale)
             since = max(parse_ts(addrs[m]["down_since"]) for m in down)
             d["down_since"] = iso(since)
-            if (now - since).total_seconds() >= a.device_after and not d.get("notified"):
+            last_note = parse_ts(d.get("notified_at"))
+            again = bool(d.get("notified")) and bool(last_note) and (now - last_note).total_seconds() >= a.device_repeat
+            if (now - since).total_seconds() >= a.device_after and (not d.get("notified") or again):
+                nth = (d.get("repeats") or 0) + 1 if again else 0
                 letters.append({
+                    "nth": nth,
                     "kind": "device", "to": getattr(a, "lead", None) or LEAD, "key": f"device-{dev}", "since": since,
                     "subject": f"[끊김] 기기 {dev} 의 감시 {len(down)}곳이 {fmt_dur((now - since).total_seconds())}째 끊김",
                     "body": (f"기기 **{dev}** 에서 감시하던 주소 {len(down)}곳(추적 {len(tracked)}곳 중)이 {iso(since)} 부터 서버에 대기가 안 보인다 "
                              f"(기기가 잠들었거나 꺼졌거나 앱이 죽었을 가능성). 주소별 재장전 편지는 보내지 않았다.\n\n"
                              + "\n".join(f"- {m}" for m in sorted(down))
-                             + f"\n\n기기가 살아나 세션이 재장전하면 자동으로 초기화된다. 이 편지는 같은 끊김에 한 번만 간다.")})
+                             + f"\n\n기기가 살아나 세션이 재장전하면 자동으로 초기화된다. 끊김이 이어지면 {fmt_dur(a.device_repeat)}마다 다시 보낸다.")})
                 d["pending_notify"] = True
         else:
             d.pop("down_since", None)
             d["notified"] = False
+            d.pop("notified_at", None)
+            d.pop("repeats", None)
     for ad in table["down"]:
         s = addrs[ad]
         if ad in dev_down or s.get("notified"):
@@ -187,7 +199,7 @@ def make_letter(m, a):
     return {"from": a.sender, "to": [m["to"]], "cc": [], "subject": m["subject"], "body_md": m["body"],
             "impact": "high", "for_program": "teams",
             "meta": {"status": "done"},        # 알림 편지 — 읽으면(ack) 끝. 볼트 사본이 open 으로 남아 inbox.py·dispatch 가 묵은 high 로 잡는 걸 막는다
-            "id": f"{stamp}_watch-guard_{safe}"[:200]}
+            "id": (f"{stamp}_watch-guard_{safe}" + (f"-r{m['nth']}" if m.get("nth") else ""))[:200]}
 
 
 def run(a):
@@ -250,7 +262,10 @@ def run(a):
         if m["kind"] == "addr":
             st["addrs"][m["to"]]["notified"] = True
         else:
-            st["devices"][m["key"][len("device-"):]]["notified"] = True
+            dv = st["devices"][m["key"][len("device-"):]]
+            dv["notified"] = True
+            dv["notified_at"] = iso(now)
+            dv["repeats"] = m.get("nth") or 0
         log(f"📨 {m['to']}: {m['subject']}")
     if not a.dry_run:
         for d in st.get("devices", {}).values():
@@ -274,6 +289,9 @@ def main(argv=None):
                     help="그 주소의 재장전 편지를 다른 주소로(여러 번). 예: role:r28=proj:tfm-lead — 대기할 사람이 없는 주소용")
     ap.add_argument("--down-after", type=float, default=DOWN_AFTER, help="주소별 편지까지 연속 끊김 초, 기본 3600")
     ap.add_argument("--device-after", type=float, default=DEVICE_AFTER, help="기기 요약까지 연속 끊김 초, 기본 10800")
+    ap.add_argument("--device-repeat", type=float, default=DEVICE_REPEAT, help="기기 요약을 다시 보내는 간격 초, 기본 86400")
+    ap.add_argument("--stale-after", type=float, default=STALE_AFTER,
+                    help="기기에 살아 있는 주소가 있는데 이만큼 끊긴 주소는 주소별 편지 대상, 기본 86400")
     ap.add_argument("--alive-window", type=float, default=ALIVE_WINDOW, help="마지막 대기가 이 초 안이면 살아 있음, 기본 90")
     ap.add_argument("--dry-run", action="store_true", help="보내지도 상태를 저장하지도 않고 무엇을 할지만")
     ap.add_argument("--report", action="store_true", help="현재 표만 찍고 끝(보내지 않음)")

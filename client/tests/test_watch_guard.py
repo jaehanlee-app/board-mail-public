@@ -126,6 +126,44 @@ class GuardTest(Base):
         self.assertEqual(got[0]["to"], ["role:lead"])
         self.assertIn("big", got[0]["subject"])
 
+    def test_stale_down_on_awake_device_gets_per_address_letters(self):
+        """261204: 같은 기기에 살아 있는 주소가 있는데 9일째 끊긴 세션은 주소별 편지를 받는다(요약에만 묻히지 않는다)."""
+        srv = self.srv()
+        ads = [f"role:b{i}" for i in range(10)]
+        csv = "address,team,device,label\n" + "".join(f"{a},infra,big,\n" for a in ads)
+        self.roster = self.write("roster2.csv", csv)
+        self.sweep(srv, 0, alive=ads)
+        gone = [(a, 0) for a in ads[:7]]
+        live = ads[7:]
+        day9 = 9 * 24 * 60
+        self.sweep(srv, 181, gone=gone, alive=live)
+        self.assertEqual(len(self.sent(srv)), 1)               # 방금 끊김 — 요약만
+        self.sweep(srv, day9, gone=gone, alive=live)
+        to = [g["to"][0] for g in self.sent(srv)]
+        for a in ads[:7]:
+            self.assertIn(a, to)                                # 9일째 끊긴 7곳 각자 편지
+        self.assertEqual(len(self.sent(srv)), 1 + 1 + 7)        # 첫 요약 + 24시간 뒤 재요약 + 주소별 7
+
+    def test_device_summary_repeats_every_24h_with_new_id(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3"])
+        gone = [("role:a1", 0), ("role:a2", 0), ("role:a3", 0)]
+        self.sweep(srv, 181, gone=gone)
+        self.assertEqual(len(self.sent(srv)), 1)
+        self.sweep(srv, 181 + 600, gone=gone)
+        self.assertEqual(len(self.sent(srv)), 1)               # 24시간 안엔 다시 안 보낸다
+        self.sweep(srv, 181 + 24 * 60 + 1, gone=gone)
+        got = self.sent(srv)
+        self.assertEqual(len(got), 2)
+        self.assertNotEqual(got[0]["id"], got[1]["id"])         # 같은 id 면 서버가 중복으로 거른다
+        self.assertTrue(got[1]["id"].endswith("-r1"))
+        self.sweep(srv, 181 + 48 * 60 + 2, gone=gone)
+        self.assertEqual(len(self.sent(srv)), 3)
+        self.sweep(srv, 181 + 48 * 60 + 10, alive=["role:a1", "role:a2", "role:a3"])   # 회복하면 초기화
+        d = self.state()["devices"]["dev2"]
+        self.assertFalse(d.get("notified"))
+        self.assertNotIn("repeats", d)
+
     def test_minority_down_on_big_device_stays_per_address(self):
         srv = self.srv()
         ads = [f"role:b{i}" for i in range(10)]
