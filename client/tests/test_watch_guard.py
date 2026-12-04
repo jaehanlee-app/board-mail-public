@@ -30,7 +30,7 @@ def at(minutes):
     return T0 + datetime.timedelta(minutes=minutes)
 
 
-class GuardTest(Base):
+class GuardBase(Base):
     def setUp(self):
         super().setUp()
         self.roster = self.write("roster.csv", CSV)
@@ -64,6 +64,8 @@ class GuardTest(Base):
     def state(self):
         return bc.load_json(os.path.join(bc.config_dir(), "state", "watch_guard.json"), {})
 
+
+class GuardTest(GuardBase):
     def test_never_seen_is_left_alone(self):
         srv = self.srv()
         code, out, _ = self.sweep(srv, 0)
@@ -267,6 +269,70 @@ class GuardLetterStatusTest(unittest.TestCase):
         md = [i["markdown"] for i in b["letters"] if i["id"] == letter["id"]][0]
         self.assertIn("status: done", md)
         self.assertNotIn("status: open", md)
+
+
+class GuardEscalateTest(GuardBase):
+    """죽은 주소엔 편지가 안 닿는다 — 팀장·기기 resource 에게 cc, 하루 넘으면 meta, 팀장 자신은 바로 meta."""
+    ROSTER = ("address,team,device,label\n"
+              "role:lead1,t,dev1,\nrole:r33@dev1,infra,dev1,\nrole:other,t,dev1,\n"
+              "proj:w1,t,dev2,\nproj:w2,t,dev2,\nproj:w3,t,dev2,\nproj:w4,t,dev2,\nrole:r33@dev2,infra,dev2,\n")
+    ALL = ["role:lead1", "role:r33@dev1", "role:other", "proj:w1", "proj:w2", "proj:w3", "proj:w4", "role:r33@dev2"]
+
+    def setUp(self):
+        super().setUp()
+        self.roster = self.write("roster3.csv", self.ROSTER)
+        d = os.path.dirname(self.write("teams/README.md", "| 팀 | 팀장 | 팀원 |\n|---|---|---|\n"
+                                       "| 테스트 | `role:lead1` | `proj:w1` · `proj:w2` · `role:other` · ~~`proj:old`~~ |\n"))
+        self.teams = os.path.join(d, "README.md")
+        self.ex = ["--teams", self.teams]
+
+    def run_to(self, srv, minutes, down):
+        live = [a for a in self.ALL if a not in down]
+        return self.sweep(srv, minutes, gone=[(a, 0) for a in down], alive=live, extra=self.ex)
+
+    def test_1_member_letter_ccs_team_lead_and_device_resource(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=self.ALL, extra=self.ex)
+        self.run_to(srv, 61, ["proj:w1"])
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["proj:w1"])
+        self.assertEqual(sorted(got[0]["cc"]), ["role:lead1", "role:r33@dev2"])
+
+    def test_2_escalates_to_meta_once_after_a_day(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=self.ALL, extra=self.ex)
+        self.run_to(srv, 61, ["proj:w1"])
+        self.run_to(srv, 600, ["proj:w1"])
+        self.assertEqual(len(self.sent(srv)), 1)                # 하루 안엔 메타로 안 올린다
+        self.run_to(srv, 24 * 60 + 5, ["proj:w1"])
+        got = self.sent(srv)
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[1]["to"], ["role:coordinator"])
+        self.assertIn("proj:w1", got[1]["subject"])
+        self.run_to(srv, 3 * 24 * 60, ["proj:w1"])
+        self.assertEqual(len(self.sent(srv)), 2)                # 같은 끊김에 한 번만
+        self.run_to(srv, 3 * 24 * 60 + 5, [])                   # 회복 → 초기화
+        self.assertFalse(self.state()["addrs"]["proj:w1"].get("escalated"))
+
+    def test_3_dead_team_lead_goes_straight_to_meta(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=self.ALL, extra=self.ex)
+        self.run_to(srv, 61, ["role:lead1"])
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["role:coordinator"])
+        self.assertIn("role:lead1", got[0]["cc"])               # 돌아오면 볼 수 있게
+        self.assertIn("role:r33@dev1", got[0]["cc"])
+        self.run_to(srv, 24 * 60 + 5, ["role:lead1"])
+        self.assertEqual(len(self.sent(srv)), 1)                # 이미 meta 로 갔으니 다시 올리지 않는다
+
+    def test_teams_parser_reads_real_shape(self):
+        m, leads = watch_guard.load_teams(self.teams)
+        self.assertEqual(leads, {"role:lead1"})
+        self.assertEqual(m, {"proj:w1": "role:lead1", "proj:w2": "role:lead1", "role:other": "role:lead1"})
+
+
 
 
 if __name__ == "__main__":

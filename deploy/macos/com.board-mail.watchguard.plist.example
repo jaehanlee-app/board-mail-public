@@ -5,7 +5,7 @@
        cp com.board-mail.watchguard.plist.example ~/Library/LaunchAgents/com.board-mail.watchguard.plist
        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.board-mail.watchguard.plist
      끄기: launchctl bootout gui/$(id -u)/com.board-mail.watchguard
-     먼저 손으로: python3 client/watch_guard.py --roster ~/.config/board-mail/roster.csv --report -->
+     먼저 손으로: python3 client/watch_guard.py 에 roster·report 옵션(아래 인자 참고)을 줘서 표만 본다 -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.board-mail.watchguard</string>
@@ -16,6 +16,9 @@
     <string>/Users/me/dev/board-mail/client/watch_guard.py</string>
     <string>--roster</string>
     <string>/Users/me/.config/board-mail/roster.csv</string>
+    <!-- 끊긴 주소 편지를 팀장·기기 resource 에게도 cc, 하루 넘으면 role:coordinator 로(볼트 경로로 바꿔 쓴다) -->
+    <string>--teams</string>
+    <string>/Users/me/Brain/_meta/teams/README.md</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

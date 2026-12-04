@@ -51,6 +51,8 @@ API 계약 `API.md` v0(+ 세션 A 상세) 기준. Python 3.8+ 표준 라이브�
 ### 감시 끊김 탐지기 — `watch_guard.py` (LLM 아님, launchd)
 - 10분마다 서버의 `GET /v0/admin/waiting`(주소별 대기 요청 수·마지막 대기 시각, 관리자 전용)을 읽어 명단 CSV와 대조한다. **한 번이라도 대기가 보인 주소가 1시간 넘게 연속으로 안 보이면** 그 주소 앞으로 「board_watch 재장전하라」 편지(impact high)를 **1회** 보낸다. 대기가 돌아오면 초기화.
 - 같은 기기 주소가 **전부** 사라진 경우(기기 잠듦)는 주소별 편지 없이, 3시간 넘게 끊겼을 때 `role:lead` 에 요약 1통만. 한 번도 못 본 주소(안 켠 세션·서버 재시작 직후)는 건드리지 않는다.
+- **기기째 끊김 보완(261204)**: 기기에 살아 있는 주소가 있는데 24시간(`--stale-after`) 넘게 끊긴 주소는 요약에서 빠져 주소별 편지를 받는다. 기기 요약은 24시간(`--device-repeat`)마다 `-r1`, `-r2` id 로 다시 간다.
+- **죽은 주소엔 편지가 안 닿는다(261204)**: `--teams <볼트>/_meta/teams/README.md`(또는 `$BOARD_TEAMS`)를 주면 끊긴 주소 편지를 **그 주소의 팀장**(팀 표 + 팀 한 장 「명단」 절)과 **같은 기기 `role:r33@<기기>`**(명단에 있으면)에게도 cc 한다. 24시간(`--escalate-after`) 넘게 못 살리면 `role:coordinator` 로 **한 번** 올린다. 끊긴 주소가 팀장 자신이면 바로 `role:coordinator`(본인 cc). 팀 파일을 못 읽으면 경고만 하고 cc 없이 진행한다.
 - 상태 `~/.config/board-mail/state/watch_guard.json`. 서버 불통이면 상태를 안 바꾸고 코드 1, 서버에 끝점이 없으면 코드 2(아무것도 안 보냄). 먼저 `--report`(표만)·`--dry-run`(무엇을 보낼지만)으로 본다.
 - 설치: `deploy/macos/com.board-mail.watchguard.plist.example` — 경로를 고쳐 `~/Library/LaunchAgents/` 에 복사 후 `launchctl bootstrap gui/$(id -u) …`. 관리자 토큰은 `~/.config/board-mail/admin_token`(값은 출력 안 함), 명단은 `--roster`/`$BOARD_ROSTER`.
 
