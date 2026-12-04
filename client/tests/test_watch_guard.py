@@ -335,5 +335,47 @@ class GuardEscalateTest(GuardBase):
 
 
 
+class GuardTeamManagedTest(GuardBase):
+    """via=team 묶음 — 살아 있는 곳이 하나라도 있으면 개별 끊김은 팀 guard 몫(침묵), 하나도 없으면 중계기 다운 1통."""
+    ROSTER = ("address,team,device,label,via\n"
+              "proj:t1,tfm,dev3,,team\nproj:t2,tfm,dev3,,team\nrole:r33@dev3,infra,dev3,,team\n"
+              "proj:plain,x,dev3,,\n")
+    TEAM = ["proj:t1", "proj:t2", "role:r33@dev3"]
+
+    def setUp(self):
+        super().setUp()
+        self.roster = self.write("roster4.csv", self.ROSTER)
+
+    def test_one_alive_in_group_keeps_individual_down_silent(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=self.TEAM + ["proj:plain"])
+        day = 24 * 60
+        for m in (61, 600, 3 * day, 9 * day):
+            self.sweep(srv, m, gone=[("proj:t1", 0), ("role:r33@dev3", 0)], alive=["proj:t2", "proj:plain"])
+        self.assertEqual(self.sent(srv), [])                    # 9일 끊겨도 미러가 도는 묶음 — 팀 guard 판정을 따른다
+
+    def test_no_alive_in_group_sends_one_relay_down_letter_then_repeats(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=self.TEAM + ["proj:plain"])
+        gone = [(a, 0) for a in self.TEAM]
+        self.sweep(srv, 30, gone=gone, alive=["proj:plain"])
+        self.assertEqual(self.sent(srv), [])                    # 한 시간 전
+        self.sweep(srv, 61, gone=gone, alive=["proj:plain"])
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["role:lead"])
+        self.assertIn("중계기", got[0]["subject"])
+        for a in self.TEAM:
+            self.assertIn(a, got[0]["body_md"])
+        self.sweep(srv, 600, gone=gone, alive=["proj:plain"])
+        self.assertEqual(len(self.sent(srv)), 1)                # 같은 끊김엔 하루 한 통
+        self.sweep(srv, 61 + 24 * 60 + 1, gone=gone, alive=["proj:plain"])
+        got = self.sent(srv)
+        self.assertEqual(len(got), 2)
+        self.assertNotEqual(got[0]["id"], got[1]["id"])
+        self.sweep(srv, 61 + 24 * 60 + 10, alive=self.TEAM + ["proj:plain"])      # 회복
+        self.assertNotIn("relay_notified", self.state()["devices"]["dev3"])
+
+
 if __name__ == "__main__":
     unittest.main()

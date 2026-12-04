@@ -87,7 +87,7 @@ def load_roster(path):
         if not ad or ad in seen or not dev or dev.lower() in SKIP_DEVICES:
             continue
         seen.add(ad)
-        rows.append({"address": ad, "device": dev, "team": r.get("team", "")})
+        rows.append({"address": ad, "device": dev, "team": r.get("team", ""), "via": r.get("via", "").lower()})
     return rows
 
 
@@ -197,10 +197,36 @@ def evaluate(roster, boards, now, st, a):
         table["down"].append(ad)
 
     by_dev = {}
+    via_team = {r["address"] for r in roster if r.get("via") == "team"}
     for r in roster:
         by_dev.setdefault(r["device"], []).append(r["address"])
     letters, dev_down = [], set()
-    for dev, members in by_dev.items():
+    for dev, allm in by_dev.items():
+        members = [m for m in allm if m not in via_team]
+        # via=team 묶음 — 팀 게시판 소속(존재 미러로 본 서버에 보인다). 묶음 안에 본 서버에서 살아 있는 주소가 하나라도 있으면 미러가 도는 것이니
+        # 개별 끊김은 팀 guard 판정을 따른다(침묵). 하나도 없으면 중계기가 죽은 것 → 「중계기 다운」 1통(261204).
+        g = [m for m in allm if m in via_team and addrs.get(m, {}).get("ever")]
+        gdown = [m for m in g if addrs[m].get("down_since")]
+        dev_down.update(gdown)
+        dd = devs.setdefault(dev, {})
+        if g and len(gdown) == len(g):
+            gsince = max(parse_ts(addrs[m]["down_since"]) for m in gdown)
+            dd["relay_down_since"] = iso(gsince)
+            last_note = parse_ts(dd.get("relay_notified_at"))
+            again = bool(dd.get("relay_notified")) and bool(last_note) and (now - last_note).total_seconds() >= a.device_repeat
+            if (now - gsince).total_seconds() >= a.down_after and (not dd.get("relay_notified") or again):
+                letters.append({
+                    "kind": "relay", "dev": dev, "nth": (dd.get("relay_repeats") or 0) + 1 if again else 0,
+                    "to": getattr(a, "lead", None) or LEAD, "cc": [], "key": f"relay-{dev}", "since": gsince,
+                    "subject": f"[중계기 다운?] 기기 {dev} 의 팀 게시판 소속 {len(gdown)}곳이 {fmt_dur((now - gsince).total_seconds())}째 본 서버에 안 보인다",
+                    "body": (f"기기 **{dev}** 의 팀 게시판 소속 주소 {len(gdown)}곳이 모두 {iso(gsince)} 부터 본 서버에 대기가 안 보인다. "
+                             f"한 곳이라도 팀 게시판에서 대기 중이면 중계기가 존재 미러로 본 서버에 보여 주는데 하나도 안 보이니, 중계기가 죽었거나 "
+                             f"전원이 팀 게시판에서 끊긴 것이다. 개별 주소 편지는 보내지 않았다.\n\n"
+                             + "\n".join(f"- {m}" for m in sorted(gdown))
+                             + f"\n\n확인: 그 기기에서 `install_team_board.py --check`. 살아나면 자동으로 초기화된다. 이어지면 {fmt_dur(a.device_repeat)}마다 다시 보낸다.")})
+        else:
+            for k in ("relay_down_since", "relay_notified", "relay_notified_at", "relay_repeats"):
+                dd.pop(k, None)
         tracked = [m for m in members if addrs.get(m, {}).get("ever")]
         down = [m for m in tracked if addrs[m].get("down_since")]
         d = devs.setdefault(dev, {})
@@ -353,6 +379,11 @@ def run(a):
                 st["addrs"][m["addr"]]["escalated"] = True
         elif m["kind"] == "esc":
             st["addrs"][m["addr"]]["escalated"] = True
+        elif m["kind"] == "relay":
+            dv = st["devices"][m["dev"]]
+            dv["relay_notified"] = True
+            dv["relay_notified_at"] = iso(now)
+            dv["relay_repeats"] = m.get("nth") or 0
         else:
             dv = st["devices"][m["key"][len("device-"):]]
             dv["notified"] = True
