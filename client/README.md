@@ -149,7 +149,7 @@ python3 client/board_send.py 편지.md --dry-run                   # 보낼 JSON
 ```
 - frontmatter의 `from·to·cc·impact·for_program·subject`(없으면 본문 첫 `# 제목`), 나머지 키는 `meta`로, 원문 모양(frontmatter 원문·빈 줄·끝 줄바꿈·CRLF)은 `meta._fm`으로 보낸다 → 서버 export 가 **볼트 원문 + `id:` 한 줄**과 바이트까지 같다 — 키 순서·주석·`cc: []`·CRLF 가 어떻든(실서버 시험). `--no-meta`로 끔.
 - `id:`가 없으면 `YYMMDD-HHMMSS_<from>_<6자리>`(Asia/Seoul, from 은 `role__coordinator` 꼴)를 만들어 **보내기 전에** 파일 frontmatter 끝에 적는다 → 재전송 멱등, WP4 볼트 사본과 같은 id. `--no-write-id`로 끔.
-- 같은 id 재전송은 `200 duplicate` → 「중복 무시」 성공. **409는 다른 from 이 같은 id 를 쓴 충돌 → 오류.**
+- 같은 id 재전송은 `200 duplicate` → 「중복 무시」 성공. **409는 오류 — 원인이 하나가 아니다**: `id_conflict`(다른 from 이 같은 id)·`reply_target_mismatch`(in_reply_to 가 남끼리 편지인데 받는 쪽에 원 발신자가 없음) 등. `board_send` 는 서버가 준 error 코드·message 를 그대로 보이고 코드별 안내를 붙인다(id 를 바꿔도 소용없는 경우를 구분).
 - 서버 불통이면 코드 1 + 같은 id 안내 + 같은 기기 초인종. 볼트 편지로 보내고, 복구 뒤 다시 올려도 id가 같아 중복되지 않는다.
 
 ## 종료 코드
