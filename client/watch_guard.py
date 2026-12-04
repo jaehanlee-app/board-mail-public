@@ -33,6 +33,7 @@ import csv
 import datetime
 import io
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +46,8 @@ DEVICE_MIN = 3               # 「대다수 끊김」 판정에 필요한 최소
 DEVICE_FRAC = 0.6            # 추적 주소 중 이 비율 이상이 끊기면 기기째 끊김으로 본다
 DEVICE_AFTER = 10800         # 초 — 기기 전체가 이만큼 끊기면 팀장 요약
 DEVICE_REPEAT = 86400        # 초 — 기기 요약은 이 간격마다 다시 보낸다(첫 편지 뒤 무한 침묵 금지)
+ESCALATE_AFTER = 86400       # 초 — 주소별 편지 뒤에도 이만큼 못 살리면 role:coordinator 로 한 번 올린다(meta 가 사용자에게 「그 세션 열어 달라」 전달)
+META = "role:coordinator"
 STALE_AFTER = 86400          # 초 — 기기에 살아 있는 주소가 있는데 이만큼 끊겼으면 「기기째」가 아니라 그 세션만 죽은 것 → 주소별 편지
 SKIP_DEVICES = {"phone"}
 LEAD = "role:lead"
@@ -88,6 +91,61 @@ def load_roster(path):
     return rows
 
 
+ADDR_RE = re.compile(r"`((?:proj|role):[A-Za-z0-9_.\-]+(?:@[A-Za-z0-9_·]+)?)`")
+
+
+def _addrs_in(text):
+    """한 덩어리 글에서 `proj:x` · `role:x@dev2·dev3` 같은 백틱 주소를 뽑는다(취소선 ~~…~~ 은 뺀다)."""
+    text = re.sub(r"~~.*?~~", "", text)
+    out = []
+    for m in ADDR_RE.finditer(text):
+        a = m.group(1)
+        if "·" in a and "@" in a:                           # role:r33@dev2·dev3·win → 기기별로 펼친다
+            base, devs = a.split("@", 1)
+            out += [f"{base}@{d}" for d in devs.split("·") if d]
+        else:
+            out.append(a)
+    return out
+
+
+def load_teams(path):
+    """`_meta/teams/README.md` §1 표(팀 | 팀장 | 팀원 …) + 같은 폴더 팀 한 장(frontmatter scope: <팀장>)의 「명단」 절
+    → ({팀원주소: 팀장주소}, {팀장주소…}). 팀장 자신은 팀원 표에 안 넣는다. 못 읽으면 ValueError."""
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    leads, member_of = set(), {}
+    for ln in text.splitlines():
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")] if ln.lstrip().startswith("|") else []
+        if len(cells) < 3 or set(cells[0]) <= set("-: "):
+            continue
+        lead = _addrs_in(cells[1])[:1]
+        if not lead:
+            continue
+        leads.add(lead[0])
+        for m in _addrs_in(cells[2]):
+            if m != lead[0]:
+                member_of.setdefault(m, lead[0])
+    if not leads:
+        raise ValueError(f"팀 표에서 팀장을 못 찾았다: {path}")
+    d = os.path.dirname(os.path.abspath(path))
+    for fn in sorted(os.listdir(d)):                        # 팀 한 장 — 표에 안 적힌 팀원(예: 데스크 13곳)
+        if not fn.endswith(".md") or fn == os.path.basename(path):
+            continue
+        try:
+            with open(os.path.join(d, fn), encoding="utf-8") as fh:
+                body = fh.read()
+        except OSError:
+            continue
+        m = re.search(r"^scope:\s*(\S+)", body[:600], re.M)
+        if not m or m.group(1) not in leads:
+            continue
+        sec = re.search(r"^##[^\n]*명단[^\n]*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+        for a in _addrs_in(sec.group(1) if sec else ""):
+            if a != m.group(1) and a not in leads:
+                member_of.setdefault(a, m.group(1))
+    return member_of, leads
+
+
 def admin_token(arg):
     if arg:
         return arg
@@ -126,7 +184,7 @@ def evaluate(roster, boards, now, st, a):
         s = addrs.setdefault(ad, {})
         rec = boards.get(ad)
         if alive(rec, now, a.alive_window):
-            s.update(ever=True, last_alive=iso(now), down_since=None, notified=False)
+            s.update(ever=True, last_alive=iso(now), down_since=None, notified=False, escalated=False)
             table["alive"].append(ad)
             continue
         if not (s.get("ever") or rec):
@@ -176,27 +234,51 @@ def evaluate(roster, boards, now, st, a):
             d["notified"] = False
             d.pop("notified_at", None)
             d.pop("repeats", None)
+    member_of, leads = getattr(a, "member_of", {}), getattr(a, "leads", set())
+    dev_of = {r["address"]: r["device"] for r in roster}
+    known = set(dev_of)
     for ad in table["down"]:
         s = addrs[ad]
-        if ad in dev_down or s.get("notified"):
+        if ad in dev_down:
             continue
         since = parse_ts(s["down_since"])
-        if (now - since).total_seconds() >= a.down_after:
+        dur = (now - since).total_seconds()
+        # 죽은 주소로 보낸 편지는 그 주소가 못 본다 → 그 주소의 팀장 + 같은 기기 resource@<기기> 에게도 cc(261204)
+        res = f"role:r33@{dev_of.get(ad, '')}"
+        near = [x for x in (member_of.get(ad), res if res in known else None) if x and x != ad]
+        if not s.get("notified"):
+            if dur < a.down_after:
+                continue
+            to = (getattr(a, "redirect", None) or {}).get(ad, ad)
+            subj = f"board_watch 재장전하라 — 감시가 {fmt_dur(dur)}째 끊김"
+            top = False
+            if ad in leads and META != ad:                  # 팀장 자신이 끊김 — 자기 편지를 못 보니 바로 role:coordinator
+                to, near, top = META, [x for x in [ad] + near if x != META], True
+                subj = f"[팀장 감시 끊김] {ad} 의 감시가 {fmt_dur(dur)}째 끊김 — 그 세션을 열어야 한다"
             letters.append({
-                "kind": "addr", "to": (getattr(a, "redirect", None) or {}).get(ad, ad), "key": f"addr-{ad}", "since": since,
-                "subject": f"board_watch 재장전하라 — 감시가 {fmt_dur((now - since).total_seconds())}째 끊김",
+                "kind": "addr", "addr": ad, "to": to, "cc": [x for x in dict.fromkeys(near) if x != to],
+                "key": f"addr-{ad}", "since": since, "top": top, "subject": subj,
                 "body": (f"서버가 **{ad}** 앞 대기(board_watch)를 {iso(since)} 부터 못 봤다. 새 편지를 놓치고 있을 수 있다.\n\n"
-                         f"1. `python3 <board-mail>/client/board_inbox.py {ad}` 로 밀린 편지를 먼저 본다.\n"
+                         + (f"감시가 죽은 주소는 편지를 못 보므로 {'팀장 자신이라 ' if top else ''}이 편지는 그 주소의 팀장·같은 기기 resource 에게도 간다.\n\n" if near or top else "")
+                         + f"1. `python3 <board-mail>/client/board_inbox.py {ad}` 로 밀린 편지를 먼저 본다.\n"
                          f"2. 감시를 다시 건다 (run_in_background):\n"
                          f"   `python3 <board-mail>/client/board_watch.py {ad} --inbox-py <볼트>/_meta/tools/inbox.py`\n\n"
-                         f"이 편지는 같은 끊김에 한 번만 간다. 감시가 돌아오면 초기화된다.")})
+                         f"감시가 돌아오면 초기화된다. {fmt_dur(a.escalate_after)} 넘게 못 살리면 role:coordinator 로 한 번 올린다.")})
+        elif dur >= a.escalate_after and not s.get("escalated") and ad not in leads:
+            letters.append({                                # 주소별 편지 뒤에도 하루 넘게 못 살림 → meta 가 사용자에게 전달
+                "kind": "esc", "addr": ad, "to": META, "cc": [x for x in near if x != META],
+                "key": f"esc-{ad}", "since": since,
+                "subject": f"[끊김 {fmt_dur(dur)}] {ad} 감시가 안 살아난다 — 그 세션을 열어 달라고 사용자에게 전해 달라",
+                "body": (f"**{ad}** 앞 대기가 {iso(since)} 부터 {fmt_dur(dur)}째 안 보인다. 주소별 재장전 편지(그 주소의 팀장·같은 기기 resource cc)를 "
+                         f"보냈는데도 살아나지 않았다(그 세션이 죽었거나 기기가 꺼져 있을 가능성).\n\n"
+                         f"사용자가 그 세션을 열어 `board_watch` 를 다시 걸어야 한다. 이 편지는 같은 끊김에 한 번만 간다.")})
     return letters, table
 
 
 def make_letter(m, a):
     stamp = f"{m['since']:%y%m%d-%H%M%S}"          # 끊김 시작 시각 — 같은 끊김은 같은 id (재전송돼도 서버가 중복으로 거른다)
     safe = m["key"].replace(":", "__")
-    return {"from": a.sender, "to": [m["to"]], "cc": [], "subject": m["subject"], "body_md": m["body"],
+    return {"from": a.sender, "to": [m["to"]], "cc": list(m.get("cc") or []), "subject": m["subject"], "body_md": m["body"],
             "impact": "high", "for_program": "teams",
             "meta": {"status": "done"},        # 알림 편지 — 읽으면(ack) 끝. 볼트 사본이 open 으로 남아 inbox.py·dispatch 가 묵은 high 로 잡는 걸 막는다
             "id": (f"{stamp}_watch-guard_{safe}" + (f"-r{m['nth']}" if m.get("nth") else ""))[:200]}
@@ -216,6 +298,12 @@ def run(a):
     except Exception as e:  # noqa: BLE001 — RosterError 등
         log(f"❌ 명단을 읽을 수 없다: {e}")
         return 2
+    a.member_of, a.leads = {}, set()
+    if a.teams:
+        try:
+            a.member_of, a.leads = load_teams(a.teams)
+        except (OSError, ValueError) as e:
+            log(f"⚠️ 팀 명단을 못 읽었다({e}) — 팀장·기기 cc 없이 진행한다")
     c = bc.Client(a.server, token)
     try:
         resp = c.request("GET", "/admin/waiting")
@@ -260,7 +348,11 @@ def run(a):
             log(f"⚠️ 편지 거절 {m['to']}: {e} — 다음 번에 다시")
             continue
         if m["kind"] == "addr":
-            st["addrs"][m["to"]]["notified"] = True
+            st["addrs"][m["addr"]]["notified"] = True
+            if m.get("top"):
+                st["addrs"][m["addr"]]["escalated"] = True
+        elif m["kind"] == "esc":
+            st["addrs"][m["addr"]]["escalated"] = True
         else:
             dv = st["devices"][m["key"][len("device-"):]]
             dv["notified"] = True
@@ -292,6 +384,10 @@ def main(argv=None):
     ap.add_argument("--device-repeat", type=float, default=DEVICE_REPEAT, help="기기 요약을 다시 보내는 간격 초, 기본 86400")
     ap.add_argument("--stale-after", type=float, default=STALE_AFTER,
                     help="기기에 살아 있는 주소가 있는데 이만큼 끊긴 주소는 주소별 편지 대상, 기본 86400")
+    ap.add_argument("--teams", default=os.environ.get("BOARD_TEAMS"),
+                    help="팀 명단(볼트 _meta/teams/README.md, 또는 $BOARD_TEAMS). 있으면 끊긴 주소 편지를 그 팀장에게도 cc")
+    ap.add_argument("--escalate-after", type=float, default=ESCALATE_AFTER,
+                    help="주소별 편지 뒤에도 이만큼 못 살리면 role:coordinator 로 한 번 올림, 기본 86400")
     ap.add_argument("--alive-window", type=float, default=ALIVE_WINDOW, help="마지막 대기가 이 초 안이면 살아 있음, 기본 90")
     ap.add_argument("--dry-run", action="store_true", help="보내지도 상태를 저장하지도 않고 무엇을 할지만")
     ap.add_argument("--report", action="store_true", help="현재 표만 찍고 끝(보내지 않음)")

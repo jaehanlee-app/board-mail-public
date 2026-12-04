@@ -16,6 +16,9 @@
     <string>/Users/me/dev/board-mail/client/watch_guard.py</string>
     <string>--roster</string>
     <string>/Users/me/.config/board-mail/roster.csv</string>
+    <!-- 끊긴 주소 편지를 팀장·기기 resource 에게도 cc, 하루 넘으면 role:coordinator 로(볼트 경로로 바꿔 쓴다) -->
+    <string>--teams</string>
+    <string>/Users/me/Brain/_meta/teams/README.md</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
