@@ -274,3 +274,6 @@ python3 client/codex_runner.py <주소> --project-dir <폴더> --dry-run        
 
 ## 아직 안 한 것
 - `for_program`·`assignee`만으로 온 편지의 게시판 노출(서버 갈래 확장 필요 — PR 댓글로 세션 A에 제안).
+
+## 우편 배달부 (`mail_courier.py` · `courier_hook.py`)
+새 편지를 받는 주소의 Claude Code 세션 우편함 소켓에 직접 넣는다(세션 등록부 `~/.claude/sessions/` 사용). 구성·소켓 규약·단계 ① 시험 설계: [docs/MAIL_COURIER.md](../docs/MAIL_COURIER.md). 설치 조각 출력: `python3 tools/install_courier.py`.
