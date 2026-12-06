@@ -165,6 +165,9 @@ def ack_boards(cli, post, pool):
     return done
 
 
+# 서버가 편지 내용 때문에 거절한 것 — 다시 보내도 결과가 같다(주소 모호·다른 발신자의 같은 id·회신 대상 불일치)
+PERMANENT_REJECT = {"ambiguous_address", "id_conflict", "reply_target_mismatch"}
+
 def _sync_status(cli, post):
     """볼트 status(open 아님) → 게시판. 게시판이 아직 open 일 때만 바꾼다(게시판에서 따로 닫힌 것은 그대로)."""
     lid = post["id"].replace(":", "%3A")
@@ -288,7 +291,7 @@ def main(argv=None):
     results = []
     counts = {"new": 0, "duplicate": 0, "same_id_in_folder": 0, "error": 0,
               "skipped": len(skipped), "selfcheck_fail": 0, "masked": 0, "noncanonical": 0,
-              "acked": 0, "status_synced": 0}
+              "acked": 0, "status_synced": 0, "rejected": 0}
     boards = {}
     for it in items:
         post, rel = it["post"], it["rel"]
@@ -364,9 +367,17 @@ def main(argv=None):
                     if res["status_sync"] == "synced":
                         counts["status_synced"] += 1
             except boardhttp.HttpError as e:
-                res["result"] = "error"
-                res["error"] = e.payload
-                counts["error"] += 1
+                code = e.payload.get("error") if isinstance(e.payload, dict) else None
+                if code in PERMANENT_REJECT:
+                    # 서버가 내용 때문에 영구 거절한 옛 편지 — 다시 보내도 같은 답이다. 상태에 적어 파일이 바뀔 때까지
+                    # 건너뛴다(그동안 매 틱 오류로 세어 작업이 늘 「실패」로 보이던 것 · infra 261206)
+                    res["result"] = "rejected"
+                    res["error"] = e.payload
+                    counts["rejected"] += 1
+                else:
+                    res["result"] = "error"
+                    res["error"] = e.payload
+                    counts["error"] += 1
             except OSError as e:
                 res["result"] = "error"
                 res["error"] = "서버 불통: %s" % e
@@ -392,15 +403,17 @@ def main(argv=None):
         for r in results:
             if r.get("result") == "error" or r.get("selfcheck") == "fail":
                 print("   ❌ %s  %s" % (r["rel"], r.get("error") or "왕복 자기검증 실패"))
+            elif r.get("result") == "rejected":
+                print("   ⛔ 영구 거절(다음부터 건너뜀) %s  %s" % (r["rel"], r.get("error")))
         for s in skipped[:20]:
             print("   · 건너뜀 %s (%s)" % (s["rel"], s["why"]))
     n_tr = sum(1 for x in skipped if x.get("transient"))
     if n_tr and a.quiet:
         print("일시 오류 %d건 건너뜀 (다음 틱에 다시 읽음)" % n_tr)
     if a.quiet and a.sync_status and not a.dry_run:   # 상시 작업은 --quiet — 로그에 한 줄은 남긴다
-        print("status 반영 %d · 오류 %d" % (counts["status_synced"], counts["error"]))
+        print("status 반영 %d · 오류 %d · 영구 거절 %d(건너뜀)" % (counts["status_synced"], counts["error"], counts["rejected"]))
     if state_path and not a.dry_run:
-        ok = {r["rel"] for r in results if r.get("result") in ("new", "duplicate", "same_id_in_folder")}
+        ok = {r["rel"] for r in results if r.get("result") in ("new", "duplicate", "same_id_in_folder", "rejected")}
         for it in items:
             if it["rel"] in ok:
                 state[it["rel"]] = it["sig"]
