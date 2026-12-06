@@ -53,6 +53,8 @@
     fontScale: 1, ntfy: { enabled: false, url: '' }
   }, store.get('settings', {}));
   if (!settings.ntfy) settings.ntfy = { enabled: false, url: '' };
+  // 자동 로그인 창구(server/autologin.py) 뒤: 서버가 Authorization 을 붙인다 — 진짜 토큰은 브라우저에 없다
+  if (window.BOARD_AUTOLOGIN) { settings.token = 'server-auth'; settings.base = ''; settings.mock = false; }
   // ───────── 조직(팀) — 서버가 게시판 목록에 team·is_lead·display_name 을 주면 쓴다(하위 호환: 없으면 평평한 목록) ─────────
   // 팀 고정 순서(안 읽음이 같을 때의 순서이기도 하다)
   var TEAMS = [
