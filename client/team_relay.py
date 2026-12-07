@@ -141,8 +141,8 @@ class Relay:
                             self.save()
                             return sent
                         except bc.ApiError as e:
-                            if e.status >= 500:
-                                log(f"⚠️ 본 서버 오류 {e.status} — 나가기 멈춤, 다음에 다시")
+                            if e.status >= 500 or e.status in (408, 429):   # 일시 거절 — 버리지 않고 커서 유지, 다음에 다시
+                                log(f"⚠️ 본 서버 일시 거절 {e.status} — 나가기 멈춤, 다음에 다시")
                                 self.save()
                                 return sent
                             self.dead(l, f"본 서버가 거절 {e.status}")
@@ -151,6 +151,36 @@ class Relay:
             if not r.get("has_more"):
                 return sent
         return sent
+
+    def resend_dead(self, match="429"):
+        """버린 편지(dead_letters) 가운데 사유에 match 가 든 것을 팀 게시판에서 다시 읽어 본 게시판에 올린다.
+        본 게시판은 id 중복을 거절하므로 이미 닿은 것(409)은 성공으로 친다. → (올림, 남음)"""
+        keep, sent = [], 0
+        for d in self.st["dead_letters"]:
+            if match not in (d.get("why") or ""):
+                keep.append(d)
+                continue
+            try:
+                l = self.team.request("GET", "/letters/" + urllib.parse.quote(d["id"], safe=""))
+                mc = self.main_client(l.get("from", ""))
+                if mc is None:
+                    keep.append(d)
+                    continue
+                mc.post(payload(l, "team", self.team_name))
+                sent += 1
+                log(f"♻️ {d['id']} 다시 올림 → 본 게시판")
+            except bc.ApiError as e:
+                if e.status == 409:
+                    log(f"♻️ {d['id']} 이미 본 게시판에 있다")
+                    continue
+                log(f"⚠️ {d['id']} 다시 올리기 실패 {e.status}")
+                keep.append(d)
+            except bc.Unreachable as e:
+                log(f"⚠️ 본 서버 불통 — 다시 올리기 멈춤: {e}")
+                keep.append(d)
+        self.st["dead_letters"] = keep
+        self.save()
+        return sent, len([d for d in keep if match in (d.get("why") or "")])
 
     # --- ack 중계 ---
     def ack_pass(self):
@@ -175,7 +205,7 @@ class Relay:
                 except bc.Unreachable:
                     keep.append(lid)
                 except bc.ApiError as e:
-                    if e.status >= 500:
+                    if e.status >= 500 or e.status in (408, 429):
                         keep.append(lid)             # 4xx(없는 편지·권한)는 다시 해도 안 된다 — 버린다
             self.st["pending_ack"][m] = keep
         if n:
@@ -325,6 +355,7 @@ def main(argv=None):
     ap.add_argument("--wait", type=float, default=25)
     ap.add_argument("--backfill", action="store_true", help="첫 실행 때 본 게시판의 안 읽은 옛 편지도 전달")
     ap.add_argument("--once", action="store_true", help="나가기·ack·들어오기를 한 번씩만 하고 끝(존재 무시)")
+    ap.add_argument("--resend-dead", nargs="?", const="429", metavar="사유", help="버린 편지 중 사유에 이 글자가 든 것을 다시 올리고 끝(기본 429). 중계기를 멈춘 뒤 돌린다")
     a = ap.parse_args(argv)
     tok = read_token(a.team_admin_token_file) if a.team_admin_token_file else os.environ.get("BOARD_TEAM_ADMIN_TOKEN", "")
     if not tok:
@@ -354,6 +385,10 @@ def main(argv=None):
     except ValueError:
         pass
     try:
+        if a.resend_dead:
+            n, left = r.resend_dead(a.resend_dead)
+            log(f"♻️ 다시 올림 {n}통 · 남음 {left}통")
+            return 0
         if a.once:
             r.out_pass()
             for m in members:
