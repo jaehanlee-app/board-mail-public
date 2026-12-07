@@ -19,7 +19,7 @@ Funnel 이 경로를 `/board/v0/...` 그대로 주든 `/v0/...` 로 잘라 주�
 - 접근 로그에는 토큰·본문·쿼리 값을 남기지 않는다(시각·IP·메서드·경로·보드·상태·ms).
 
 환경변수: BOARD_MAIL_GW_PORT(8789) · BOARD_MAIL_GW_UPSTREAM(기본 ~/.config/board-mail/server 첫 줄)
-          BOARD_MAIL_GW_RATE(분당 120) · BOARD_MAIL_GW_MAX_BODY(262144) · BOARD_MAIL_GW_CONC(8) · BOARD_MAIL_GW_LOG
+          BOARD_MAIL_GW_RATE(분당 600) · BOARD_MAIL_GW_MAX_BODY(262144) · BOARD_MAIL_GW_CONC(64 — 팀 중계·감시 여럿이 한 IP로 긴 폴링) · BOARD_MAIL_GW_LOG
 """
 import hashlib
 import http.client
@@ -35,9 +35,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BOARD_MAIL_GW_PORT", "8789"))
-RATE_PER_MIN = int(os.environ.get("BOARD_MAIL_GW_RATE", "120"))
+RATE_PER_MIN = int(os.environ.get("BOARD_MAIL_GW_RATE", "600"))
 MAX_BODY = int(os.environ.get("BOARD_MAIL_GW_MAX_BODY", str(256 * 1024)))
-MAX_CONC = int(os.environ.get("BOARD_MAIL_GW_CONC", "8"))
+MAX_CONC = int(os.environ.get("BOARD_MAIL_GW_CONC", "64"))
 FAIL_LIMIT = 20            # 5분 안에 인증 실패(업스트림 401/403·관리자 토큰 거절)가 이만큼이면 그 IP 를 잠깐 막는다
 FAIL_WINDOW = 300.0
 UPSTREAM_TIMEOUT = 45.0    # 긴 폴링 wait(최대 30초)보다 길게
