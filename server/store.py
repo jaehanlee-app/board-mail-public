@@ -803,7 +803,7 @@ class Store:
             "SELECT address FROM boards WHERE deleted_at IS NULL AND address >= ? AND address < ?"
             " ORDER BY address", (base + "@", base + "A"))]
 
-    def _resolve_address(self, c, a, redirected):
+    def _resolve_address(self, c, a, redirected, strict=True):
         """꼬리 없는 주소 a 로 보냈는데 a@기기 게시판이 있으면 그쪽으로 돌린다.
         하나면 자동 배달(redirected[a]=실제 주소), 여럿이면 거부(후보 목록). 꼬리 없는 a 가 토큰이 살아 있는
         진짜 게시판이면(감시가 걸린 자리) 건드리지 않는다."""
@@ -820,6 +820,8 @@ class Store:
         if len(tails) == 1:
             redirected[a] = tails[0]
             return tails[0]
+        if not strict:                  # ack_for(관리자 가져오기의 읽음 처리)는 모호해도 편지를 거부하지 않는다(그대로 둔다)
+            return a
         raise StoreError(409, "ambiguous_address",
                          "%s 는 기기 꼬리가 필요하다 — 후보: %s" % (a, ", ".join(tails)))
 
@@ -843,7 +845,8 @@ class Store:
         내 편지에 이어 쓰는 건 허용. 의도면 force: true."""
         meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
         irt = data.get("in_reply_to") or meta.get("in_reply_to")
-        if not isinstance(irt, str) or not irt or data.get("force") is True:
+        force = data.get("force") if data.get("force") is not None else meta.get("force")
+        if not isinstance(irt, str) or not irt or force is True or str(force).lower() == "true":
             return
         orig = self._summary_by_id(irt)
         if orig is None or orig["from"] == from_addr:
@@ -887,13 +890,6 @@ class Store:
         if BROADCAST in to and len(to) > 1:
             raise StoreError(400, "bad_request", "to: all(방송)은 다른 수신자와 섞지 않는다")
         cc = [a for a in cc if a not in to]
-        redirected = {}
-        to = _dedup([self._resolve_address(self.conn, a, redirected) for a in to])
-        cc = _dedup([self._resolve_address(self.conn, a, redirected) for a in cc])
-        cc = [a for a in cc if a not in to]
-        ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected)
-                          for a in ack_for])
-        self._check_reply_target(data, from_addr, to, cc)
 
         subject = data.get("subject") or ""
         body = data.get("body_md") or ""
@@ -922,7 +918,16 @@ class Store:
             if existing is not None:
                 if existing["from"] != from_addr:
                     raise StoreError(409, "id_conflict", "같은 id 가 다른 발신자로 이미 있다")
-                return existing, False
+                return existing, False        # 이미 든 편지는 새 규칙으로 다시 심사하지 않는다(가드 전에 든 편지 포함)
+
+        # 새 편지만: 꼬리 없는 주소 돌리기·모호 주소 거부·회신 대상 검사(261114)
+        redirected = {}
+        to = _dedup([self._resolve_address(self.conn, a, redirected) for a in to])
+        cc = _dedup([self._resolve_address(self.conn, a, redirected) for a in cc])
+        cc = [a for a in cc if a not in to]
+        ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected, strict=False)
+                          for a in ack_for])
+        self._check_reply_target(data, from_addr, to, cc)
 
         st0 = meta.get("status")
         init_status = st0 if isinstance(st0, str) and STATUS_RE.match(st0) else "open"

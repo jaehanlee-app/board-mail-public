@@ -167,6 +167,44 @@ def ack_boards(cli, post, pool):
 
 # 서버가 편지 내용 때문에 거절한 것 — 다시 보내도 결과가 같다(주소 모호·다른 발신자의 같은 id·회신 대상 불일치)
 PERMANENT_REJECT = {"ambiguous_address", "id_conflict", "reply_target_mismatch"}
+# 서버의 거절 규칙이 바뀌면 올린다 — 상태 파일의 버전이 다르면 지난 판정(영구 거절 포함)을 믿지 않고 한 번 다시 훑는다
+RULES_VERSION = 2
+
+
+def _notice_id(post, code):
+    import hashlib
+    return "reject-" + hashlib.sha1(("%s|%s" % (post.get("id"), code)).encode("utf-8")).hexdigest()[:12]
+
+_HOW_TO_FIX = {
+    "reply_target_mismatch": "회신이면 `to:` 에 원 편지를 보낸 주소를 넣어라(role:X 와 proj:X 를 헷갈린 경우가 많다). "
+                             "일부러 다른 곳에 보내는 거라면 frontmatter 에 `force: true` 를 더해 다시 저장하라.",
+    "ambiguous_address": "꼬리 없는 주소가 여러 기기에 걸려 있다. 메시지의 후보 중 하나로 `to:` 를 고쳐라.",
+    "id_conflict": "같은 id 의 다른 발신자 편지가 이미 있다. frontmatter `id:` 를 바꿔라.",
+}
+
+
+def notify_rejected(cli, post, payload):
+    """서버가 거절한 편지의 발신자에게 알림 편지를 한 통 보낸다(같은 편지·같은 사유는 한 번만 — id 가 정해져 있다).
+    보내지 못해도 가져오기는 계속한다. 알렸으면 True."""
+    code = payload.get("error") if isinstance(payload, dict) else None
+    frm = post.get("from")
+    if not frm or not vaultfmt.ADDR_FULL_RE.match(frm):
+        return False
+    if str((post.get("meta") or {}).get("status", "open")) != "open":
+        return False                      # 이미 닫힌 옛 편지는 알려도 할 일이 없다
+    nid = _notice_id(post, code)
+    msg = (payload.get("message") if isinstance(payload, dict) else str(payload)) or ""
+    body = ("# 편지가 게시판에 들어가지 않았다\n\n"
+            "- 편지: `%s` (제목: %s)\n- 사유: `%s` — %s\n\n%s\n\n"
+            "고쳐서 저장하면 다음 가져오기 때 다시 시도한다. 지금 상태로는 받는 쪽에 가지 않았다.\n"
+            % (post.get("id"), post.get("subject") or "(없음)", code, msg, _HOW_TO_FIX.get(code, "")))
+    try:
+        _, out = cli.req("POST", "/v0/letters", {"id": nid, "from": "proj:server-tools", "to": [frm],
+                                        "subject": "[거부] 편지가 서버에 안 들어갔다: %s" % post.get("id"),
+                                        "body_md": body, "impact": "high"})
+        return not (out or {}).get("duplicate")        # 새로 보낸 알림만 센다(이미 보낸 알림 재시도는 세지 않는다)
+    except (boardhttp.HttpError, OSError):
+        return False
 
 def _sync_status(cli, post):
     """볼트 status(open 아님) → 게시판. 게시판이 아직 open 일 때만 바꾼다(게시판에서 따로 닫힌 것은 그대로)."""
@@ -256,10 +294,13 @@ def main(argv=None):
         print("폴더가 없다: %s" % folder, file=sys.stderr)
         return 2
     state_path = pathlib.Path(a.state) if a.state else None
-    state, state_ids = {}, {}
+    state, state_ids, rejected_prev = {}, {}, {}
     if state_path and state_path.is_file():
         _st = json.loads(state_path.read_text(encoding="utf-8"))
         state, state_ids = _st.get("files", {}), _st.get("ids", {})
+        rejected_prev = _st.get("rejected", {})
+        if _st.get("rv") != RULES_VERSION:      # 규칙이 바뀌었다 — 지난 「끝」·「거절」 판정을 버리고 전체를 한 번 다시 훑는다
+            state = {}
     cli = None
     known = []
     if not a.dry_run:
@@ -354,6 +395,14 @@ def main(argv=None):
                 res["result"] = "duplicate" if out.get("duplicate") else "new"
                 res["cursor"] = out.get("cursor")
                 counts[res["result"]] += 1
+                prev = rejected_prev.pop(rel, None)
+                if prev and res["result"] == "new":                      # 전에 거절됐다가 고쳐서 들어갔다 — 열려 있던 [거부] 알림을 닫는다
+                    try:
+                        cli.req("POST", "/v0/letters/%s/status" % prev["nid"].replace(":", "%3A"),
+                                {"status": "done", "by": "vault-sync"})
+                        res["notice_closed"] = prev["nid"]
+                    except (boardhttp.HttpError, OSError):
+                        pass
                 closed = closed_
                 # closed: 닫힌 편지는 새로 들었든 이미 있었든 받는 게시판 전부에서 읽음(ack 는 멱등).
                 #   — 그때 없던 게시판(나중에 발급)·볼트에서 뒤늦게 닫은 편지까지 맞춘다.
@@ -373,7 +422,10 @@ def main(argv=None):
                     # 건너뛴다(그동안 매 틱 오류로 세어 작업이 늘 「실패」로 보이던 것 · infra 261206)
                     res["result"] = "rejected"
                     res["error"] = e.payload
+                    res["notified"] = notify_rejected(cli, post, e.payload)
                     counts["rejected"] += 1
+                    counts["notified"] = counts.get("notified", 0) + (1 if res["notified"] else 0)
+                    rejected_prev[rel] = {"nid": _notice_id(post, code), "code": code}
                 else:
                     res["result"] = "error"
                     res["error"] = e.payload
@@ -411,7 +463,8 @@ def main(argv=None):
     if n_tr and a.quiet:
         print("일시 오류 %d건 건너뜀 (다음 틱에 다시 읽음)" % n_tr)
     if a.quiet and a.sync_status and not a.dry_run:   # 상시 작업은 --quiet — 로그에 한 줄은 남긴다
-        print("status 반영 %d · 오류 %d · 영구 거절 %d(건너뜀)" % (counts["status_synced"], counts["error"], counts["rejected"]))
+        print("status 반영 %d · 오류 %d · 영구 거절 %d(건너뜀 · 발신자 알림 %d)"
+              % (counts["status_synced"], counts["error"], counts["rejected"], counts.get("notified", 0)))
     if state_path and not a.dry_run:
         ok = {r["rel"] for r in results if r.get("result") in ("new", "duplicate", "same_id_in_folder", "rejected")}
         for it in items:
@@ -419,7 +472,8 @@ def main(argv=None):
                 state[it["rel"]] = it["sig"]
                 state_ids[it["rel"]] = it["post"]["id"]
         tmp = state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"files": state, "ids": state_ids}, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps({"files": state, "ids": state_ids, "rejected": rejected_prev, "rv": RULES_VERSION},
+                                    ensure_ascii=False), encoding="utf-8")
         tmp.replace(state_path)
     if a.report:
         pathlib.Path(a.report).write_text(json.dumps(
