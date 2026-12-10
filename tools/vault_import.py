@@ -168,6 +168,38 @@ def ack_boards(cli, post, pool):
 # 서버가 편지 내용 때문에 거절한 것 — 다시 보내도 결과가 같다(주소 모호·다른 발신자의 같은 id·회신 대상 불일치)
 PERMANENT_REJECT = {"ambiguous_address", "id_conflict", "reply_target_mismatch"}
 
+_HOW_TO_FIX = {
+    "reply_target_mismatch": "회신이면 `to:` 에 원 편지를 보낸 주소를 넣어라(role:X 와 proj:X 를 헷갈린 경우가 많다). "
+                             "일부러 다른 곳에 보내는 거라면 frontmatter 에 `force: true` 를 더해 다시 저장하라.",
+    "ambiguous_address": "꼬리 없는 주소가 여러 기기에 걸려 있다. 메시지의 후보 중 하나로 `to:` 를 고쳐라.",
+    "id_conflict": "같은 id 의 다른 발신자 편지가 이미 있다. frontmatter `id:` 를 바꿔라.",
+}
+
+
+def notify_rejected(cli, post, payload):
+    """서버가 거절한 편지의 발신자에게 알림 편지를 한 통 보낸다(같은 편지·같은 사유는 한 번만 — id 가 정해져 있다).
+    보내지 못해도 가져오기는 계속한다. 알렸으면 True."""
+    import hashlib
+    code = payload.get("error") if isinstance(payload, dict) else None
+    frm = post.get("from")
+    if not frm or not vaultfmt.ADDR_FULL_RE.match(frm):
+        return False
+    if str((post.get("meta") or {}).get("status", "open")) != "open":
+        return False                      # 이미 닫힌 옛 편지는 알려도 할 일이 없다
+    nid = "reject-" + hashlib.sha1(("%s|%s" % (post.get("id"), code)).encode("utf-8")).hexdigest()[:12]
+    msg = (payload.get("message") if isinstance(payload, dict) else str(payload)) or ""
+    body = ("# 편지가 게시판에 들어가지 않았다\n\n"
+            "- 편지: `%s` (제목: %s)\n- 사유: `%s` — %s\n\n%s\n\n"
+            "고쳐서 저장하면 다음 가져오기 때 다시 시도한다. 지금 상태로는 받는 쪽에 가지 않았다.\n"
+            % (post.get("id"), post.get("subject") or "(없음)", code, msg, _HOW_TO_FIX.get(code, "")))
+    try:
+        cli.req("POST", "/v0/letters", {"id": nid, "from": "proj:server-tools", "to": [frm],
+                                        "subject": "[거부] 편지가 서버에 안 들어갔다: %s" % post.get("id"),
+                                        "body_md": body, "impact": "high"})
+        return True
+    except (boardhttp.HttpError, OSError):
+        return False
+
 def _sync_status(cli, post):
     """볼트 status(open 아님) → 게시판. 게시판이 아직 open 일 때만 바꾼다(게시판에서 따로 닫힌 것은 그대로)."""
     lid = post["id"].replace(":", "%3A")
@@ -373,6 +405,7 @@ def main(argv=None):
                     # 건너뛴다(그동안 매 틱 오류로 세어 작업이 늘 「실패」로 보이던 것 · infra 261206)
                     res["result"] = "rejected"
                     res["error"] = e.payload
+                    res["notified"] = notify_rejected(cli, post, e.payload)
                     counts["rejected"] += 1
                 else:
                     res["result"] = "error"

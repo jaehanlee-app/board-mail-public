@@ -36,6 +36,13 @@ class AddressGuard(unittest.TestCase):
         self.assertIn("role:r33@dev2", cm.exception.message)
         self.assertIn("role:r33@dev3", cm.exception.message)
 
+    def test_ambiguous_in_cc_and_ack_for_does_not_reject(self):
+        self.st.issue_token("role:r33@dev2")
+        self.st.issue_token("role:r33@dev3")
+        self.st.issue_token("role:coordinator")
+        s, _ = self.st.post_letter(L("role:coordinator", "role:coordinator", cc=["role:r33"], ack_for=["role:r33"]), ADMIN)
+        self.assertEqual(sorted(self.tos(s)), ["role:coordinator", "role:r33"])      # 모호한 cc 는 그대로
+
     def test_live_tokened_plain_board_untouched(self):
         # 꼬리 없는 주소가 토큰이 살아 있는 진짜 자리면 돌리지 않는다(먼저 있던 쪽 — 쌍은 allow_pair 로만)
         self.st.issue_token("proj:a")

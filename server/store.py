@@ -803,7 +803,7 @@ class Store:
             "SELECT address FROM boards WHERE deleted_at IS NULL AND address >= ? AND address < ?"
             " ORDER BY address", (base + "@", base + "A"))]
 
-    def _resolve_address(self, c, a, redirected):
+    def _resolve_address(self, c, a, redirected, strict=True):
         """꼬리 없는 주소 a 로 보냈는데 a@기기 게시판이 있으면 그쪽으로 돌린다.
         하나면 자동 배달(redirected[a]=실제 주소), 여럿이면 거부(후보 목록). 꼬리 없는 a 가 토큰이 살아 있는
         진짜 게시판이면(감시가 걸린 자리) 건드리지 않는다."""
@@ -820,6 +820,8 @@ class Store:
         if len(tails) == 1:
             redirected[a] = tails[0]
             return tails[0]
+        if not strict:                  # cc·ack_for 는 모호해도 편지를 거부하지 않는다(그대로 둔다)
+            return a
         raise StoreError(409, "ambiguous_address",
                          "%s 는 기기 꼬리가 필요하다 — 후보: %s" % (a, ", ".join(tails)))
 
@@ -843,7 +845,8 @@ class Store:
         내 편지에 이어 쓰는 건 허용. 의도면 force: true."""
         meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
         irt = data.get("in_reply_to") or meta.get("in_reply_to")
-        if not isinstance(irt, str) or not irt or data.get("force") is True:
+        force = data.get("force") if data.get("force") is not None else meta.get("force")
+        if not isinstance(irt, str) or not irt or force is True or str(force).lower() == "true":
             return
         orig = self._summary_by_id(irt)
         if orig is None or orig["from"] == from_addr:
@@ -889,9 +892,9 @@ class Store:
         cc = [a for a in cc if a not in to]
         redirected = {}
         to = _dedup([self._resolve_address(self.conn, a, redirected) for a in to])
-        cc = _dedup([self._resolve_address(self.conn, a, redirected) for a in cc])
+        cc = _dedup([self._resolve_address(self.conn, a, redirected, strict=False) for a in cc])
         cc = [a for a in cc if a not in to]
-        ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected)
+        ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected, strict=False)
                           for a in ack_for])
         self._check_reply_target(data, from_addr, to, cc)
 
