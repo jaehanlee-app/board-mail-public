@@ -134,9 +134,29 @@ def index_ids(out):
 GIVE_UP = 3      # 같은 편지가 이만큼 연속으로 실패하면 커서를 더 붙잡지 않는다(상태 파일 fails 에 남아 매번 보고)
 
 
-def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
+def _status_synced(old, server_status):
+    """볼트 파일의 frontmatter `status: open` 한 줄만 서버가 닫은 상태로 바꾼 본문. 바꿀 게 없으면 None.
+
+    서버에서 done·ack·닫힘이 된 편지가 볼트 파일에선 계속 open 으로 남아 inbox.py 가 「묵은 high 🔴」를 띄우는
+    어긋남(261211)을 줄인다. 안전 규칙: 파일이 open 이고 서버가 open 이 아닐 때만, frontmatter 안의 그 한 줄만 바꾼다
+    (본문·다른 줄·줄 끝 형식 그대로). 다시 열기(서버 open·파일 closed)는 건드리지 않는다(볼트가 정본)."""
+    if not server_status or server_status == "open" or not old.startswith("---"):
+        return None
+    end = old.find("\n---", 3)
+    if end < 0:
+        return None
+    head, rest = old[:end], old[end:]
+    import re
+    m = re.search(r"(?m)^status:[ \t]*open[ \t]*(\r?)$", head)
+    if not m:
+        return None
+    new_head = head[:m.start()] + "status: " + str(server_status) + m.group(1) + head[m.end():]
+    return new_head + rest
+
+
+def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_status=False):
     counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0,
-              "in_vault": 0, "transient": 0}
+              "in_vault": 0, "transient": 0, "synced": 0}
     rows = []
     cursor = since
     idx = index_ids(out)
@@ -161,13 +181,28 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=()):
         other = idx.get(lt["id"])
         if other is not None and other != rel and not path.exists():
             # 같은 id 의 편지가 볼트에 다른 이름으로 이미 있다(board_send.py 가 쓴 원본 등) — 사본을 또 만들지 않는다
-            counts["in_vault"] += 1
-            rows.append({"id": lt["id"], "file": other, "result": "in_vault"})
+            res = "in_vault"
+            if sync_status and not check:
+                try:
+                    op = out / safe_rel(other)
+                    old = retry_io(lambda: _read_file(op))
+                    synced = _status_synced(old, lt.get("status"))
+                    if synced is not None:
+                        retry_io(lambda: write_atomic(op, synced))
+                        res = "synced"
+                except (OSError, UnicodeDecodeError):
+                    pass            # 다음 틱에 다시 — 상태 맞추기는 덤이라 커서를 붙잡지 않는다
+            counts[res] += 1
+            rows.append({"id": lt["id"], "file": other, "result": res})
             continue
         try:
             if path.exists():
                 old = retry_io(lambda: _read_file(path))
-                if old == text:
+                synced = _status_synced(old, lt.get("status")) if sync_status and not check else None
+                if synced is not None:      # 가져온 편지의 사본은 원본 바이트라 old == text 여도 서버 상태는 다를 수 있다
+                    retry_io(lambda: write_atomic(path, synced))
+                    res = "synced"
+                elif old == text:
                     res = "same"
                 elif check or not overwrite:
                     res = "different"
@@ -225,6 +260,9 @@ def main(argv=None):
     ap.add_argument("--state", help="커서 상태 파일 — 있으면 그 커서부터, 끝나면 갱신")
     ap.add_argument("--check", action="store_true", help="쓰지 않고 대조만")
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--sync-status", action="store_true",
+                    help="볼트 파일이 status: open 인데 서버가 닫은 편지는 그 한 줄만 서버 상태로 맞춘다"
+                         "(증분 --state 로는 옛 편지 상태 변경을 못 볼 수 있으니 가끔 --state 없이 전체로 한 번)")
     ap.add_argument("--report", help="결과 JSON 파일")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -246,14 +284,14 @@ def main(argv=None):
     give_up = {k for k, n in fails.items() if n >= GIVE_UP}
     try:
         try:
-            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite, give_up)
+            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite, give_up, a.sync_status)
         except boardhttp.HttpError as e:
             if e.status != 409 or "cursor_ahead" not in str(e.payload):
                 raise
             # 서버 DB 가 바뀌었다(새 DB·복원) — 처음부터 다시. 같은 id 파일은 「같음」이라 겹치지 않는다(통합 F)
             print("ℹ️ 상태 커서(%s)가 서버보다 앞 — 처음부터 다시 내보낸다" % since, file=sys.stderr)
             since = "0"
-            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite, give_up)
+            counts, rows, cursor = export(cli, out, since, a.check, a.overwrite, give_up, a.sync_status)
     except boardhttp.HttpError as e:
         print("서버 거절: %s" % e, file=sys.stderr)
         return 2
@@ -276,6 +314,8 @@ def main(argv=None):
               "  (커서 %s → %s)"
               % (out, counts["new"], counts["same"], counts["in_vault"], counts["different"],
                  counts["overwritten"], counts["missing"], counts["error"], since, cursor))
+        if counts["synced"]:
+            print("   🔄 status 맞춤 %d건 (볼트 open → 서버가 닫은 상태)" % counts["synced"])
         if counts["transient"]:
             print("   ⏳ 일시 오류 %d건 건너뜀 (다음 틱에 다시 시도)" % counts["transient"])
         for r in rows:
