@@ -247,7 +247,7 @@ class Rehearsal:
             env = dict(os.environ, BOARD_MAIL_HOME=str(self.home(addr)), PYTHONIOENCODING="utf-8")
             for k in ("BOARD_URL", "BOARD_TOKEN", "BOARD_MAIL_TOKEN"):
                 env.pop(k, None)
-            r = subprocess.run([sys.executable, str(CLIENT / "board_watch.py"), addr, "--once",
+            r = subprocess.run([sys.executable, str(CLIENT / "board_watch.py"), addr, "--once", "--wake", "all",
                                 "--latency-log", str(log), "--inbox-py", str(self.inbox_py)],
                                env=env, capture_output=True, text=True, timeout=120)
             if r.returncode not in (0,):
