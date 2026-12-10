@@ -134,13 +134,15 @@ def index_ids(out):
 GIVE_UP = 3      # 같은 편지가 이만큼 연속으로 실패하면 커서를 더 붙잡지 않는다(상태 파일 fails 에 남아 매번 보고)
 
 
-def _status_synced(old, server_status):
+def _status_synced(old, server_status, lt=None):
     """볼트 파일의 frontmatter `status: open` 한 줄만 서버가 닫은 상태로 바꾼 본문. 바꿀 게 없으면 None.
 
     서버에서 done·ack·닫힘이 된 편지가 볼트 파일에선 계속 open 으로 남아 inbox.py 가 「묵은 high 🔴」를 띄우는
     어긋남(261211)을 줄인다. 안전 규칙: 파일이 open 이고 서버가 open 이 아닐 때만, frontmatter 안의 그 한 줄만 바꾼다
     (본문·다른 줄·줄 끝 형식 그대로). 다시 열기(서버 open·파일 closed)는 건드리지 않는다(볼트가 정본)."""
     if not server_status or server_status == "open" or not old.startswith("---"):
+        return None
+    if lt is not None and not _single_recipient(lt):
         return None
     end = old.find("\n---", 3)
     if end < 0:
@@ -152,6 +154,15 @@ def _status_synced(old, server_status):
         return None
     new_head = head[:m.start()] + "status: " + str(server_status) + m.group(1) + head[m.end():]
     return new_head + rest
+
+
+def _single_recipient(lt):
+    """to 하나·cc 없음·방송 아님. 여러 수신자 편지는 sync-status 대상이 아니다 — 한 수신자의 done 이 파일 status 로 적히면
+    가져오기(--ack closed)가 그 편지를 받는 게시판 전부 읽음 처리해 다른 수신자 편지를 지운다(board-server 주의 1)."""
+    to, cc = lt.get("to") or [], lt.get("cc") or []
+    to = [to] if isinstance(to, str) else list(to)
+    cc = [cc] if isinstance(cc, str) else list(cc)
+    return len(to) == 1 and to != ["all"] and not cc
 
 
 def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_status=False):
@@ -186,7 +197,7 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_s
                 try:
                     op = out / safe_rel(other)
                     old = retry_io(lambda: _read_file(op))
-                    synced = _status_synced(old, lt.get("status"))
+                    synced = _status_synced(old, lt.get("status"), lt)
                     if synced is not None:
                         if check:
                             res = "would_sync"      # --check: 쓰지 않고 세기만(첫 배포 전 허위 🔴 크기 측정)
@@ -201,7 +212,7 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_s
         try:
             if path.exists():
                 old = retry_io(lambda: _read_file(path))
-                synced = _status_synced(old, lt.get("status")) if sync_status else None
+                synced = _status_synced(old, lt.get("status"), lt) if sync_status else None
                 if synced is not None:      # 가져온 편지의 사본은 원본 바이트라 old == text 여도 서버 상태는 다를 수 있다
                     if check:
                         res = "would_sync"

@@ -85,6 +85,14 @@ class SyncStatus(unittest.TestCase):
         self.assertIn("status 맞출 편지 1건", out)
         self.assertEqual((self.out / (LID + ".md")).read_text(encoding="utf-8"), before)
 
+    def test_multi_recipient_letters_are_not_synced(self):
+        """to 여럿·cc·방송은 건드리지 않는다 — 한 수신자의 done 이 가져오기 ack 연쇄로 다른 수신자 편지를 지우지 않게."""
+        import vault_export as ve
+        for lt in ({"to": ["a", "b"]}, {"to": ["a"], "cc": ["b"]}, {"to": ["all"]}, {"to": "all"}):
+            self.assertIsNone(ve._status_synced(_letter("x"), "done", lt), lt)
+        self.assertIsNotNone(ve._status_synced(_letter("x"), "done", {"to": ["a"]}))
+        self.assertIsNotNone(ve._status_synced(_letter("x"), "done", {"to": ["a"], "cc": []}))
+
     def test_other_name_in_vault(self):
         """board_send 가 다른 이름으로 쓴 원본도 맞춘다(「다른 이름으로 있음」 경로)."""
         f = self.out / (LID + ".md")
