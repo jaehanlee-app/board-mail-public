@@ -199,10 +199,10 @@ def notify_rejected(cli, post, payload):
             "고쳐서 저장하면 다음 가져오기 때 다시 시도한다. 지금 상태로는 받는 쪽에 가지 않았다.\n"
             % (post.get("id"), post.get("subject") or "(없음)", code, msg, _HOW_TO_FIX.get(code, "")))
     try:
-        cli.req("POST", "/v0/letters", {"id": nid, "from": "proj:server-tools", "to": [frm],
+        _, out = cli.req("POST", "/v0/letters", {"id": nid, "from": "proj:server-tools", "to": [frm],
                                         "subject": "[거부] 편지가 서버에 안 들어갔다: %s" % post.get("id"),
                                         "body_md": body, "impact": "high"})
-        return True
+        return not (out or {}).get("duplicate")        # 새로 보낸 알림만 센다(이미 보낸 알림 재시도는 세지 않는다)
     except (boardhttp.HttpError, OSError):
         return False
 
@@ -396,7 +396,7 @@ def main(argv=None):
                 res["cursor"] = out.get("cursor")
                 counts[res["result"]] += 1
                 prev = rejected_prev.pop(rel, None)
-                if prev:                      # 전에 거절됐다가 고쳐서 들어갔다 — 열려 있던 [거부] 알림을 닫는다
+                if prev and res["result"] == "new":                      # 전에 거절됐다가 고쳐서 들어갔다 — 열려 있던 [거부] 알림을 닫는다
                     try:
                         cli.req("POST", "/v0/letters/%s/status" % prev["nid"].replace(":", "%3A"),
                                 {"status": "done", "by": "vault-sync"})

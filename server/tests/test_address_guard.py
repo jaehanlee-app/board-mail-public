@@ -46,6 +46,23 @@ class AddressGuard(unittest.TestCase):
             self.st.post_letter(L("role:coordinator", "role:coordinator", cc=["role:r33"]), ADMIN)
         self.assertEqual(cm.exception.code, "ambiguous_address")
 
+    def test_existing_letter_is_not_rechecked(self):
+        """가드 전에 이미 든 편지는 같은 id·같은 발신자로 다시 오면 검사 없이 「중복」."""
+        self.st.issue_token("proj:server-tools")
+        self.st.issue_token("role:lead")
+        o, _ = self.st.post_letter(L("proj:server-tools", "role:lead", id="o1"), ADMIN)
+        with self.st._tx() as c:      # 옛날에 든 모호한 편지를 흉내 — 규칙 없이 직접 넣는다
+            self.st._ensure_board(c, "role:r33@dev2", allow_pair=True)
+            self.st._ensure_board(c, "role:r33@dev3", allow_pair=True)
+        bad = L("role:lead", "role:r33", id="old2")
+        with self.assertRaises(StoreError):
+            self.st.post_letter(bad, ADMIN)            # 새 편지는 거부
+        with self.st._tx() as c:
+            c.execute("INSERT INTO letters(id, from_addr, subject, body_md, impact, for_program, meta_json,"
+                      " masked_count, created_at, created_ms, status) VALUES ('old2','role:lead','s','b','','','{}',0,'x',0,'open')")
+        s2, created = self.st.post_letter(bad, ADMIN)
+        self.assertFalse(created)                      # 이미 있으니 중복 — 거부하지 않는다
+
     def test_live_tokened_plain_board_untouched(self):
         # 꼬리 없는 주소가 토큰이 살아 있는 진짜 자리면 돌리지 않는다(먼저 있던 쪽 — 쌍은 allow_pair 로만)
         self.st.issue_token("proj:a")
