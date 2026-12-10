@@ -31,7 +31,8 @@ class RejectNotice(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_import(self):
-        return vault_import.main([str(self.d), "--server", self.srv.base, "--token", self.admin, "--quiet"])
+        return vault_import.main([str(self.d), "--server", self.srv.base, "--token", self.admin, "--quiet",
+                                  "--state", str(self.d.parent / (self.d.name + ".st.json"))])
 
     def notices(self, addr):
         return [r for r in self.srv.store.conn.execute(
@@ -54,6 +55,28 @@ class RejectNotice(unittest.TestCase):
                                                      "force": "true", "created": "261211"}), encoding="utf-8")
         self.run_import()
         self.assertIsNotNone(self.srv.store._summary_by_id("r1"))
+        # 고쳐서 들어가면 열려 있던 [거부] 알림은 닫힌다
+        self.assertEqual(self.srv.store._summary_by_id(n[0][0]) is not None, True)
+        st = self.srv.store.conn.execute("SELECT status FROM letters WHERE id=?", (n[0][0],)).fetchone()[0]
+        self.assertEqual(st, "done")
+
+    def test_state_version_change_rescans_rejected(self):
+        import json
+        state = self.d.parent / (self.d.name + ".state.json")
+        (self.d / "o1.md").write_text(fm(id="o1", **{"from": "proj:a", "to": "proj:b", "created": "261211"}), encoding="utf-8")
+        (self.d / "r1.md").write_text(fm(id="r1", **{"from": "proj:b", "to": "role:lead", "in_reply_to": "o1",
+                                                     "created": "261211"}), encoding="utf-8")
+        args = [str(self.d), "--server", self.srv.base, "--token", self.admin, "--quiet", "--state", str(state)]
+        vault_import.main(args)
+        self.assertIn("r1.md", json.loads(state.read_text())["rejected"])
+        # 규칙 판이 바뀌면(RULES_VERSION) 거절 판정을 버리고 다시 훑는다 — 같은 편지가 이번엔 force 로 들어간다
+        (self.d / "r1.md").write_text(fm(id="r1", **{"from": "proj:b", "to": "role:lead", "in_reply_to": "o1",
+                                                     "force": "true", "created": "261211"}), encoding="utf-8")
+        d = json.loads(state.read_text()); d["rv"] = 0
+        state.write_text(json.dumps(d))
+        vault_import.main(args)
+        self.assertIsNotNone(self.srv.store._summary_by_id("r1"))
+        self.assertNotIn("r1.md", json.loads(state.read_text())["rejected"])
 
 
 if __name__ == "__main__":

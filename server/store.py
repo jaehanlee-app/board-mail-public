@@ -820,7 +820,7 @@ class Store:
         if len(tails) == 1:
             redirected[a] = tails[0]
             return tails[0]
-        if not strict:                  # cc·ack_for 는 모호해도 편지를 거부하지 않는다(그대로 둔다)
+        if not strict:                  # ack_for(관리자 가져오기의 읽음 처리)는 모호해도 편지를 거부하지 않는다(그대로 둔다)
             return a
         raise StoreError(409, "ambiguous_address",
                          "%s 는 기기 꼬리가 필요하다 — 후보: %s" % (a, ", ".join(tails)))
@@ -892,7 +892,7 @@ class Store:
         cc = [a for a in cc if a not in to]
         redirected = {}
         to = _dedup([self._resolve_address(self.conn, a, redirected) for a in to])
-        cc = _dedup([self._resolve_address(self.conn, a, redirected, strict=False) for a in cc])
+        cc = _dedup([self._resolve_address(self.conn, a, redirected) for a in cc])
         cc = [a for a in cc if a not in to]
         ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected, strict=False)
                           for a in ack_for])
