@@ -47,6 +47,10 @@ python3 tools/vault_export.py ~/vault/_meta/handoffs-board --state ~/.config/boa
 
 ```bash
 python3 tools/vault_export.py ~/vault/_meta/handoffs --check
+
+`--sync-status`(받는 이가 하나이고 cc·방송이 아닌 편지만 — 여럿이면 한 명의 done 이 가져오기 ack 연쇄로 다른 수신자 편지를 지운다): 서버가 닫은 편지(done 등)의 볼트 파일 `status: open` 한 줄만 서버 상태로 맞춘다(`--check`와 같이 쓰면 쓰지 않고 「맞출 편지 N건」만 센다).
+**되열기 규칙**: 볼트에서 편지를 다시 open으로 되돌릴 땐 서버에서도 `board_inbox.py <주소> --set-status open <id>` 를 같이 한다 — 안 그러면 서버 done 이 다음 `--sync-status` 때 파일을 다시 닫는다.
+옛 편지의 상태 변경은 증분(`--state`)으로는 안 보이니 전체 패스(`--state` 없이)를 가끔 한 번 — iCloud 에서 내려받는 중이면 느릴 수 있어 시간 여유를 둔다.
 ```
 
 - 가져온 편지는 원본 파일 이름·바이트 그대로, 게시판에서 처음 쓴 편지는 `<id>.md`(서버 형식, 끝에 `id:`).
