@@ -75,6 +75,23 @@ def admin_token():
         return ""
 
 
+FULL_SYNC_EVERY = 3600       # 초 — 옛 편지의 상태 변경은 증분(--state)이 못 보므로 이만큼마다 전체 1회
+
+
+def full_sync_pass(log, out_dir, appsup, now=None):
+    """마지막 전체 패스가 FULL_SYNC_EVERY 초보다 오래됐으면 --state 없이 --sync-status 전체 1회. 그 종료코드(안 돌렸으면 0).
+    1(다름·오류 있음)은 증분과 같은 뜻이라 그대로 돌려주되 marker 는 갱신한다(안 그러면 매 틱 전체를 돈다)."""
+    marker = appsup / "export-fullsync.marker"
+    now = time.time() if now is None else now
+    if marker.exists() and now - marker.stat().st_mtime < FULL_SYNC_EVERY:
+        return 0
+    log.write("%s [export] 전체 --sync-status 패스\n" % ts())
+    rc = subprocess.call([sys.executable, "tools/vault_export.py", out_dir, "--sync-status"], stdout=log, stderr=log)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(str(int(now)), encoding="utf-8")
+    return rc
+
+
 def main(argv):
     job = argv[1] if len(argv) > 1 else ""
     if job not in ("export", "import"):
@@ -111,7 +128,11 @@ def main(argv):
         pathlib.Path(state).parent.mkdir(parents=True, exist_ok=True)
         log.write("%s [export] → %s\n" % (ts(), d))
         cmd = [sys.executable, "tools/vault_export.py", d, "--state", state]
+        if os.environ.get("BOARD_MAIL_EXPORT_SYNC") == "1":      # 서버가 닫은 편지의 볼트 파일 status 되적기(PR #43)
+            cmd.append("--sync-status")
     rc = subprocess.call(cmd, stdout=log, stderr=log)
+    if job == "export" and os.environ.get("BOARD_MAIL_EXPORT_SYNC") == "1":
+        rc = max(rc, full_sync_pass(log, d, appsup))
     if job == "import":   # 팀 한 장(볼트) → 게시판 조직 정보. 바뀌었거나 하루 한 번만 실제로 보낸다. 실패해도 import 결과는 그대로
         teams = os.environ.get("BOARD_MAIL_TEAMS_DIR") or str(pathlib.Path(d).parent / "teams")
         if os.path.isdir(teams):
