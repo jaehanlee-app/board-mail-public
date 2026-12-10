@@ -78,6 +78,13 @@ class SyncStatus(unittest.TestCase):
         rc, out = self._export(["--sync-status"])                  # 멱등
         self.assertNotIn("status 맞춤", out)
 
+    def test_check_counts_without_writing(self):
+        self._close(LID)
+        before = (self.out / (LID + ".md")).read_text(encoding="utf-8")
+        rc, out = self._export(["--check", "--sync-status"])
+        self.assertIn("status 맞출 편지 1건", out)
+        self.assertEqual((self.out / (LID + ".md")).read_text(encoding="utf-8"), before)
+
     def test_other_name_in_vault(self):
         """board_send 가 다른 이름으로 쓴 원본도 맞춘다(「다른 이름으로 있음」 경로)."""
         f = self.out / (LID + ".md")

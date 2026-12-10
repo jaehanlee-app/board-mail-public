@@ -156,7 +156,7 @@ def _status_synced(old, server_status):
 
 def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_status=False):
     counts = {"new": 0, "same": 0, "different": 0, "overwritten": 0, "missing": 0, "error": 0,
-              "in_vault": 0, "transient": 0, "synced": 0}
+              "in_vault": 0, "transient": 0, "synced": 0, "would_sync": 0}
     rows = []
     cursor = since
     idx = index_ids(out)
@@ -182,14 +182,17 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_s
         if other is not None and other != rel and not path.exists():
             # 같은 id 의 편지가 볼트에 다른 이름으로 이미 있다(board_send.py 가 쓴 원본 등) — 사본을 또 만들지 않는다
             res = "in_vault"
-            if sync_status and not check:
+            if sync_status:
                 try:
                     op = out / safe_rel(other)
                     old = retry_io(lambda: _read_file(op))
                     synced = _status_synced(old, lt.get("status"))
                     if synced is not None:
-                        retry_io(lambda: write_atomic(op, synced))
-                        res = "synced"
+                        if check:
+                            res = "would_sync"      # --check: 쓰지 않고 세기만(첫 배포 전 허위 🔴 크기 측정)
+                        else:
+                            retry_io(lambda: write_atomic(op, synced))
+                            res = "synced"
                 except (OSError, UnicodeDecodeError):
                     pass            # 다음 틱에 다시 — 상태 맞추기는 덤이라 커서를 붙잡지 않는다
             counts[res] += 1
@@ -198,10 +201,13 @@ def export(cli, out, since="0", check=False, overwrite=False, give_up=(), sync_s
         try:
             if path.exists():
                 old = retry_io(lambda: _read_file(path))
-                synced = _status_synced(old, lt.get("status")) if sync_status and not check else None
+                synced = _status_synced(old, lt.get("status")) if sync_status else None
                 if synced is not None:      # 가져온 편지의 사본은 원본 바이트라 old == text 여도 서버 상태는 다를 수 있다
-                    retry_io(lambda: write_atomic(path, synced))
-                    res = "synced"
+                    if check:
+                        res = "would_sync"
+                    else:
+                        retry_io(lambda: write_atomic(path, synced))
+                        res = "synced"
                 elif old == text:
                     res = "same"
                 elif check or not overwrite:
@@ -316,6 +322,8 @@ def main(argv=None):
                  counts["overwritten"], counts["missing"], counts["error"], since, cursor))
         if counts["synced"]:
             print("   🔄 status 맞춤 %d건 (볼트 open → 서버가 닫은 상태)" % counts["synced"])
+        if counts["would_sync"]:
+            print("   🔎 status 맞출 편지 %d건 (--check 라 쓰지 않음)" % counts["would_sync"])
         if counts["transient"]:
             print("   ⏳ 일시 오류 %d건 건너뜀 (다음 틱에 다시 시도)" % counts["transient"])
         for r in rows:
