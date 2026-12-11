@@ -119,6 +119,30 @@ class InboxFilterTest(Base):
             self.assertIn("처리할 것", call(board_inbox.main, [ME, "-l"])[1])
 
 
+class DoneAckedTest(Base):
+    def test_only_sole_to_acked_open_letters_are_closed(self):
+        with FakeServer(TOK3) as srv:
+            setup_env(srv)
+            mine, _ = srv.store.add(**{"from": OTHER, "to": [ME], "subject": "혼자 받은 것"})
+            multi, _ = srv.store.add(**{"from": OTHER, "to": [ME, THIRD], "subject": "여럿 받은 것"})
+            cc, _ = srv.store.add(**{"from": OTHER, "to": [THIRD], "cc": [ME], "subject": "참조"})
+            bcast, _ = srv.store.add(**{"from": OTHER, "to": ["all"], "subject": "방송"})
+            unread, _ = srv.store.add(**{"from": OTHER, "to": [ME], "subject": "안 읽은 것"})
+            for l in (mine, multi, cc, bcast):
+                call(board_inbox.main, [ME, "--ack", l["id"]])
+            code, out, err = call(board_inbox.main, [ME, "--done-acked", "--dry-run"])
+            self.assertIn("혼자 받은 것", out)
+            for name in ("여럿", "참조", "방송", "안 읽은"):
+                self.assertNotIn(name, out)
+            self.assertEqual({l["id"]: l.get("status", "open") for l in srv.store.letters}[mine["id"]], "open")  # dry-run
+            code, out, err = call(board_inbox.main, [ME, "--done-acked"])
+            self.assertEqual(code, 0)
+            st = {l["id"]: l.get("status", "open") for l in srv.store.letters}
+            self.assertEqual(st[mine["id"]], "done")
+            for l in (multi, cc, bcast, unread):
+                self.assertEqual(st[l["id"]], "open")
+
+
 class StatusCliTest(Base):
     def test_status_cli(self):
         with FakeServer(TOK3) as srv:

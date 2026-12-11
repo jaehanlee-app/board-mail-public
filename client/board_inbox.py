@@ -183,6 +183,34 @@ def print_rows(a, rows, hidden):
     return stale
 
 
+def done_acked_ids(c, addr):
+    """내가 이미 ack 했고(안 읽음 목록에 없음), 열려 있고, 유일한 to 가 나이며 cc·방송이 아닌 편지.
+    여러 수신자 편지는 status 가 편지 하나의 것이라 한 명의 ack 로 닫으면 나머지에게도 닫힌다 — 그래서 제외."""
+    every, _ = c.all_letters(addr, state="all")
+    unread, _ = c.all_letters(addr, state="unread")
+    unread_ids = {l["id"] for l in unread}
+    out = []
+    for l in every:
+        to, cc = bc.as_list(l.get("to")), bc.as_list(l.get("cc"))
+        if l["id"] in unread_ids or l.get("from") == addr or not is_open(l):
+            continue
+        if to == [addr] and not cc and "all" not in to:
+            out.append(l)
+    return out
+
+
+def done_acked(c, a):
+    rows = done_acked_ids(c, a.addr)
+    for l in rows:
+        if a.dry_run:
+            print(f"· {l['id']}  {l.get('subject', '')}")
+            continue
+        r = c.set_status(l["id"], "done")
+        print(f"✔ {l['id']}: {r.get('previous', '?')} → {r.get('status', 'done')}")
+    print(f"{'대상' if a.dry_run else '닫음'} {len(rows)}통", file=sys.stderr)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="게시판 편지함 — 열린 편지 목록·읽기·수신 확인")
     ap.add_argument("addr", help="내 주소, 예: role:coordinator")
@@ -202,6 +230,9 @@ def main(argv=None):
     ap.add_argument("--since", help="이때 이후 온 것만: 2026-11-05 · 261105 · 3d · 12h · ISO 시각")
     ap.add_argument("--all", action="store_true", help="확인(ack)한 편지까지")
     ap.add_argument("--done", nargs="+", metavar="ID", help="편지 상태를 done 으로(= --set-status done ID…)")
+    ap.add_argument("--done-acked", action="store_true",
+                    help="이미 확인(ack)했고 내가 유일한 to(cc·방송 아님)인 열린 편지를 done 으로 닫는다 — --dry-run 이면 목록만")
+    ap.add_argument("--dry-run", action="store_true", help="--done-acked 와 함께: 닫지 않고 목록만")
     ap.add_argument("--set-status", nargs="+", metavar=("상태", "ID"), help="편지 상태 바꾸기: 상태 ID [ID …]")
     a = ap.parse_args(argv)
     if a.done:
@@ -237,6 +268,9 @@ def main(argv=None):
                 ch = "" if r.get("changed", True) else " (이미)"
                 print(f"✔ {lid}: {r.get('previous', '?')} → {r.get('status', st)}{ch}")
             return 0
+
+        if a.done_acked:
+            return done_acked(c, a)
 
         since = parse_since(a.since) if a.since else None
         letters, _ = c.all_letters(a.addr, state="all" if a.all else "unread")
