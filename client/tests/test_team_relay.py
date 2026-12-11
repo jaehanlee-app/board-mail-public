@@ -192,7 +192,10 @@ class MirrorTest(Base):
         self.r.in_pass(A)                                       # 커서 잡기
         self.r.run_threads(poll=0.3, wait=3)
         self.addCleanup(self.r.stop.set)
-        time.sleep(2)
+        for _ in range(40):                                     # 중계기 자신의 대기가 보일 때까지(고정 2초 대기 제거)
+            if self.waiting(self.team).get(team_relay.RELAY_ADDR, {}).get("waiting"):
+                break
+            time.sleep(0.05)
         self.assertFalse(self.waiting(self.main).get(A, {}).get("waiting"))   # A 가 팀에서 대기 안 함 → 본에도 대기 없음
         self.assertTrue(self.waiting(self.team).get(team_relay.RELAY_ADDR, {}).get("waiting"))   # 중계기 자신의 대기
         # A 가 팀 게시판에서 대기

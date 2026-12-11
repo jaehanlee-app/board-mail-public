@@ -239,11 +239,11 @@ class RunnerTest(Base):
             ME, "--project-dir", self.work, "--fanout", self.fake, "--wait", "1", "--fail-pause", "0"]))
         th.start()
         import time
-        time.sleep(4)
+        time.sleep(2)
         codex_runner._STOP["v"] = True
         th.join(timeout=10)
         n = len([r for r in self.srv.store.requests if "/letters" in r[1]]) - before
-        self.assertLessEqual(n, 8, n)                          # 4초에 긴 폴링 몇 번 — 수백 번이면 바쁜 루프
+        self.assertLessEqual(n, 5, n)                          # 2초에 긴 폴링 몇 번 — 수백 번이면 바쁜 루프
         self.assertEqual(self.calls(), [])                     # 방송·포기된 편지엔 모델 호출 0
 
     def test_failed_letter_is_retried_without_refetching_everything(self):
@@ -254,7 +254,10 @@ class RunnerTest(Base):
             "--max-attempts", "2"]))
         th.start()
         import time
-        time.sleep(5)
+        for _ in range(100):                                   # 2번 시도·포기 상태가 되면 바로 끝낸다(고정 5초 대기 제거)
+            if self.state().get("gave_up") == [a]:
+                break
+            time.sleep(0.1)
         codex_runner._STOP["v"] = True
         th.join(timeout=10)
         self.assertEqual(len(self.calls()), 2)                 # 2번 시도 뒤 포기
