@@ -156,7 +156,11 @@ class Round1Test(unittest.TestCase):
         finally:
             srv.stop(signal.SIGTERM)
         self.assertEqual(srv.p.returncode, 0)          # 깨끗이 끝났다
-        self.assertFalse(pathlib.Path(str(db) + "-shm").exists())
+        # 깨끗이 끝났으면 `-shm` 을 쥔 프로세스가 없다. 파일이 남는지는 SQLite 빌드에 달렸다 — macOS 시스템 SQLite 는
+        # 마지막 연결을 닫아도 -wal/-shm 을 지우지 않는다(평범한 connect/close 도 남긴다). 그래서 「없다」가 아니라
+        # 「아무도 안 쥔다」를 본다.
+        shm = pathlib.Path(str(db) + "-shm")
+        self.assertFalse(shm.exists() and backup._shm_held(shm))
         backup.restore(bk, db)
         tmp.cleanup()
 
