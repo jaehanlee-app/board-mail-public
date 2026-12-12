@@ -93,8 +93,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _ip(self):
+        # 바깥 클라이언트가 X-Forwarded-For 를 직접 넣어도 앞쪽 값은 속일 수 있다 — funnel(프록시)이 붙이는 **마지막** 값만 믿는다.
+        # 그리고 프록시는 이 창구와 같은 기기(127.0.0.1)에서 온다 — 다른 곳에서 직접 온 연결은 헤더를 무시하고 소켓 주소를 쓴다.
+        peer = self.client_address[0]
         xf = self.headers.get("X-Forwarded-For", "")
-        return (xf.split(",")[0].strip() if xf else "") or self.client_address[0]
+        if peer in ("127.0.0.1", "::1") and xf:
+            last = xf.split(",")[-1].strip()
+            if last:
+                return last
+        return peer
 
     def _send(self, status, body=b"", ctype="text/plain; charset=utf-8", extra=()):
         self.send_response(status)

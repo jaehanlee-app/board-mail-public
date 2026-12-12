@@ -102,6 +102,24 @@ class ShareTest(unittest.TestCase):
         finally:
             gw.shutdown(); gw.server_close()
 
+    def test_xff_spoof_uses_last_value(self):
+        """외부가 넣은 X-Forwarded-For 앞쪽 값을 바꿔도 제한은 마지막(프록시가 붙인) 값 기준 — 우회 불가."""
+        gw = sg.Share(("127.0.0.1", 0), ("127.0.0.1", self.app.server_port), Limiter(rate=1000, conc=8))
+        threading.Thread(target=gw.serve_forever, daemon=True).start()
+        try:
+            codes = []
+            for i in range(25):
+                c = http.client.HTTPConnection("127.0.0.1", gw.server_port, timeout=5)
+                c.request("GET", "/s/" + "C%019d" % i, headers={"X-Forwarded-For": "10.9.9.%d, 203.0.113.7" % i})
+                codes.append(c.getresponse().status)
+                c.close()
+            self.assertEqual(codes[-1], 429)          # 앞 값을 매번 바꿔도 같은 203.0.113.7 로 센다
+            c = http.client.HTTPConnection("127.0.0.1", gw.server_port, timeout=5)
+            c.request("GET", "/s/" + TOK, headers={"X-Forwarded-For": "203.0.113.9, 198.51.100.9"})
+            self.assertEqual(c.getresponse().status, 200)      # 다른 마지막 값은 영향 없다
+        finally:
+            gw.shutdown(); gw.server_close()
+
     def test_mask(self):
         self.assertEqual(sg.mask("/s/ABCDEFGHIJKLMNOPQRST/x"), "/s/ABCD…/x")
 
