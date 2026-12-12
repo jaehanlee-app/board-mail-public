@@ -43,6 +43,8 @@ FAIL_WINDOW = 300.0
 UPSTREAM_TIMEOUT = 45.0    # 긴 폴링 wait(최대 30초)보다 길게
 MAX_WAIT = 30.0
 ADMIN_CACHE_S = 60.0
+TRUSTED_PROXIES = frozenset(x.strip() for x in os.environ.get(
+    "BOARD_MAIL_GW_TRUSTED", "127.0.0.1,::1,203.0.113.7").split(",") if x.strip())
 ALLOWED_Q = {"since", "state", "limit", "status", "wait"}
 
 log = logging.getLogger("board-mail.gateway")
@@ -171,8 +173,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _ip(self):
+        # 바깥이 넣은 X-Forwarded-For 앞쪽 값은 속일 수 있다 — funnel 프록시가 붙이는 **마지막** 값만 믿고, 프록시(루프백·이 기기의
+        # tailnet IP)에서 온 연결일 때만 헤더를 본다. 그 밖의 직접 연결은 소켓 주소(261212 공유 창구와 같은 방식).
+        peer = self.client_address[0]
         xf = self.headers.get("X-Forwarded-For", "")
-        return (xf.split(",")[0].strip() if xf else "") or self.client_address[0]
+        if peer in TRUSTED_PROXIES and xf:
+            last = xf.split(",")[-1].strip()
+            if last:
+                return last
+        return peer
 
     def _send(self, status, body=b"", ctype="application/json"):
         self.send_response(status)

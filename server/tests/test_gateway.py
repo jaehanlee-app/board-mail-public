@@ -141,6 +141,19 @@ class GatewayTest(unittest.TestCase):
         self.assertIsNone(lim3.allow("4.4.4.4"))
         self.assertIsNotNone(lim3.allow("4.4.4.4"))           # 동시 연결 상한
 
+    def test_xff_spoof_cannot_dodge_limit(self):
+        """프록시(루프백)가 붙인 마지막 X-Forwarded-For 만 IP 로 센다 — 앞 값을 바꿔도 같은 IP."""
+        lim = gateway.Limiter(rate=2, conc=8)
+        self.gw.limiter = lim
+        codes = []
+        for i in range(4):
+            try:
+                code, _ = self.call("GET", "/v0/health", headers={"X-Forwarded-For": "10.0.0.%d, 203.0.113.9" % i})
+            except urllib.error.HTTPError as e:
+                code = e.code
+            codes.append(code)
+        self.assertEqual(codes[-1], 429)
+
     def test_upstream_down_is_502(self):
         self.s.stop()
         try:
