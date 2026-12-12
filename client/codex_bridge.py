@@ -3,7 +3,6 @@
 
 import argparse
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -120,9 +119,7 @@ class AppServer:
 
 @contextmanager
 def connect(args):
-    command = [args.codex, "app-server", "proxy"]
-    if args.socket:
-        command.extend(["--sock", str(args.socket)])
+    command = [args.codex, "app-server", "--listen", "stdio://"]
     with subprocess.Popen(
         command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
@@ -235,11 +232,12 @@ def sweep(args, client, journal):
 
 
 def main():
+    import fcntl
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--thread-id", required=True, type=lambda value: str(uuid.UUID(value)))
     parser.add_argument("--probe-id", required=True, action="append")
     parser.add_argument("--codex", default=shutil.which("codex"))
-    parser.add_argument("--socket", type=Path, help="시험용 app-server Unix 소켓")
     parser.add_argument("--server")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--turn-timeout", type=int, default=120)

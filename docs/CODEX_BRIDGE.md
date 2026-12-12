@@ -2,7 +2,7 @@
 
 맥미니의 `proj:p41@dev1` 시험 주소 하나와 기존 Codex 대화 UUID 하나로 제한한다. CLI 0.173.0-alpha.4.1에서 생성한 app-server 프로토콜을 사용한다. 팀장과 시험 편지 ID 3개를 미리 합의한다. 세 번째 편지는 앱에서 해당 대화를 닫은 뒤 보낸다.
 
-시험용 app-server를 앱과 독립적으로 실행할 수 있는 환경에서 아래를 실행한다. 별도 Unix 소켓을 지정하려면 `--socket <경로>`를 붙인다. 기본값은 `codex app-server proxy`가 사용하는 로컬 제어 소켓이다.
+아래를 실행하면 편지 처리 시 시험용 app-server를 표준 입출력에 연결해 시작한다. app-server는 로컬 Codex 계정과 대화 기록을 사용한다.
 
 ```bash
 python3 client/codex_bridge.py \
