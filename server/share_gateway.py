@@ -37,6 +37,9 @@ PORT = int(os.environ.get("BOARD_MAIL_SHARE_PORT", "8796"))
 RATE_PER_MIN = int(os.environ.get("BOARD_MAIL_SHARE_RATE", "120"))
 MAX_CONC = int(os.environ.get("BOARD_MAIL_SHARE_CONC", "16"))
 MAX_BYTES = int(os.environ.get("BOARD_MAIL_SHARE_MAX_BYTES", str(8 * 1024 * 1024)))
+# funnel 프록시는 이 기기에서 오되 연결 출처가 루프백이 아니라 기기 자신의 tailnet IP 로 찍힌다(실측 261212) — 둘 다 믿는다.
+TRUSTED_PROXIES = frozenset(x.strip() for x in os.environ.get(
+    "BOARD_MAIL_SHARE_TRUSTED", "127.0.0.1,::1,203.0.113.7").split(",") if x.strip())
 UPSTREAM_TIMEOUT = 20.0
 MAX_PATH = 300
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -97,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
         # 그리고 프록시는 이 창구와 같은 기기(127.0.0.1)에서 온다 — 다른 곳에서 직접 온 연결은 헤더를 무시하고 소켓 주소를 쓴다.
         peer = self.client_address[0]
         xf = self.headers.get("X-Forwarded-For", "")
-        if peer in ("127.0.0.1", "::1") and xf:
+        if peer in TRUSTED_PROXIES and xf:
             last = xf.split(",")[-1].strip()
             if last:
                 return last
@@ -161,7 +164,13 @@ class Handler(BaseHTTPRequestHandler):
             return 404
         c = http.client.HTTPConnection(srv.up_host, srv.up_port, timeout=UPSTREAM_TIMEOUT)
         try:
-            c.request(method, up, headers={"Accept": self.headers.get("Accept", "*/*"), "Connection": "close"})
+            # 이 창구를 거친 요청은 전부 바깥(funnel) 출신이다 — 앱이 「바깥 요청」 방어(/s/ 밖 404·관리 화면 차단)를 걸도록
+            # 표시를 항상 붙이고, Host 도 원래 것(*.example.invalid)을 넘긴다. 앱은 이 표시로 바깥/안쪽을 가른다.
+            hdrs = {"Accept": self.headers.get("Accept", "*/*"), "Connection": "close", "Tailscale-Funnel-Request": "?1"}
+            host = self.headers.get("Host")
+            if host:
+                hdrs["Host"] = host
+            c.request(method, up, headers=hdrs)
             r = c.getresponse()
             data = r.read(MAX_BYTES + 1) if method == "GET" else b""
             if len(data) > MAX_BYTES:

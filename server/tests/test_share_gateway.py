@@ -18,6 +18,7 @@ class App(BaseHTTPRequestHandler):
 
     def do_GET(self):
         App.seen.append(self.path)
+        App.hdrs = dict(self.headers)
         if self.path.startswith("/s/" + TOK):
             body = b"<html>page</html>"
             self.send_response(200)
@@ -119,6 +120,13 @@ class ShareTest(unittest.TestCase):
             self.assertEqual(c.getresponse().status, 200)      # 다른 마지막 값은 영향 없다
         finally:
             gw.shutdown(); gw.server_close()
+
+    def test_funnel_marker_and_host_forwarded(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.gw.server_port, timeout=5)
+        c.request("GET", "/s/" + TOK, headers={"Host": "board.example.invalid", "Tailscale-Funnel-Request": "?0"})
+        self.assertEqual(c.getresponse().status, 200)
+        self.assertEqual(App.hdrs.get("Tailscale-Funnel-Request"), "?1")      # 바깥이 속여 지울 수 없다
+        self.assertEqual(App.hdrs.get("Host"), "board.example.invalid")
 
     def test_mask(self):
         self.assertEqual(sg.mask("/s/ABCDEFGHIJKLMNOPQRST/x"), "/s/ABCD…/x")
