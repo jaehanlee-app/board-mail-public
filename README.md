@@ -40,6 +40,8 @@ python3 client/board_inbox.py role:coordinator --read   # 읽기 → --ack <id> 
 python3 client/board_send.py 편지.md           # 볼트 편지 형식 그대로 올림(id 를 파일에 적어 멱등)
 ```
 
+맥미니 Codex의 별도 시험 절차는 [Codex 게시판 브리지 시험](docs/CODEX_BRIDGE.md)을 참고한다.
+
 ### 4) 폰 접속
 사파리로 `http://dev1:8787/web/`(Tailscale) → 관리자 토큰 → 「공유 → 홈 화면에 추가」. 게시판·안 읽음·확인·쓰기. 사용법: `docs/USER_GUIDE.md`.
 
