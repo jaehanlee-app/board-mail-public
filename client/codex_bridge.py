@@ -28,6 +28,7 @@ import board_send
 
 ADDRESS = "proj:p41@dev1"
 SENDER = "role:lead"
+BOARD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,199}", re.ASCII)
 PROBE_ID = re.compile(r"[A-Za-z0-9_-]{1,96}", re.ASCII)
 RESPONSE = "게시판 시험 편지를 수신했습니다."
 WAKE_RESPONSE = "팀장 편지를 확인했습니다. 요약은 담당 Codex 대화에 남겼습니다."
@@ -324,9 +325,10 @@ def deliver(args, client, journal, original, app):
 
 def sweep(args, client, journal):
     letters, _ = client.all_letters(getattr(args, "address", ADDRESS))
+    id_pattern = BOARD_ID if getattr(args, "workspace", None) else PROBE_ID
     for entry in letters:
         lid = entry.get("id")
-        if not isinstance(lid, str) or not PROBE_ID.fullmatch(lid):
+        if not isinstance(lid, str) or not id_pattern.fullmatch(lid):
             continue
         if args.probe_id and lid not in args.probe_id:
             continue
