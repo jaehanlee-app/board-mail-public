@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deliver three agreed board-mail probes to one existing local Codex thread."""
+"""Deliver agreed board-mail probes to one existing local Codex thread."""
 
 import argparse
 from datetime import datetime, timezone
@@ -245,8 +245,8 @@ def main():
     args = parser.parse_args()
     if not args.codex or args.turn_timeout < 1:
         parser.error("Codex 실행 파일과 양수 시간 제한이 필요합니다")
-    if len(args.probe_id) != 3 or len(set(args.probe_id)) != 3 or not all(PROBE_ID.fullmatch(lid) for lid in args.probe_id):
-        parser.error("서로 다른 시험 편지 ID 3개가 필요합니다")
+    if len(set(args.probe_id)) != len(args.probe_id) or not all(PROBE_ID.fullmatch(lid) for lid in args.probe_id):
+        parser.error("시험 편지 ID는 서로 달라야 하며 영문자·숫자·밑줄·하이픈 1~96자여야 합니다")
     token = bc.token_for(ADDRESS, None)
     if not token:
         parser.error("게시판 토큰 없음")
