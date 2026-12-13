@@ -120,6 +120,28 @@ class GuardTest(GuardBase):
         code, out, _ = code, out, _ = self.sweep(srv, 93, alive=["role:a1", "role:a2"])
         self.assertIn("끊김 1", out)
 
+    def test_bridge_routes_are_alive_only_while_bridge_holds_lock(self):
+        import fcntl
+        import json
+        srv = self.srv()
+        cfg = self.write("bridge.json", json.dumps({"routes": [{"address": "role:solo"}, {"address": "role:ph"}]}))
+        state = os.path.join(bc.config_dir(), "state")
+        os.makedirs(state, exist_ok=True)
+        lockpath = os.path.join(state, "codex-bridge.lock")
+        self.assertEqual(watch_guard.bridge_alive_set(cfg), set())          # 브리지 안 돌면(잠금 없음) 비어 있다
+        self.assertEqual(watch_guard.bridge_alive_set(cfg + ".nope"), set())  # 설정 없음
+        extra = ["--bridge-config", cfg]
+        self.sweep(srv, 0, alive=["role:solo", "role:a1", "role:a2"])         # solo 를 한 번 살아 있는 걸로 기록
+        with open(lockpath, "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)                                # 브리지가 도는 척
+            self.assertEqual(watch_guard.bridge_alive_set(cfg), {"role:solo", "role:ph"})
+            self.sweep(srv, 30, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=extra)
+            self.sweep(srv, 100, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=extra)
+            self.assertEqual(self.sent(srv), [])                               # 오경보 없음
+        self.sweep(srv, 110, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=extra)
+        self.sweep(srv, 180, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=extra)
+        self.assertEqual(len(self.sent(srv)), 1)                               # 브리지가 죽으면 옛 판정대로 경보
+
     def test_whole_device_down_sends_one_summary_to_lead_not_per_address(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])
