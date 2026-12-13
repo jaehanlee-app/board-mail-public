@@ -180,7 +180,7 @@ class PlatformTest(unittest.TestCase):
         allowed = set(getattr(sys, "stdlib_module_names", ())) or {
             "argparse", "datetime", "json", "os", "random", "re", "socket", "threading", "urllib", "subprocess",
             "sys", "time", "statistics", "shutil", "tempfile", "shlex", "fcntl", "msvcrt", "signal", "copy", "ast",
-            "http", "io", "contextlib", "textwrap", "unittest", "hashlib", "csv", "pathlib", "queue", "sqlite3", "uuid"}
+            "http", "io", "contextlib", "textwrap", "unittest", "hashlib", "csv", "concurrent", "types", "pathlib", "queue", "sqlite3", "uuid"}
         local = {f[:-3] for f in self.FILES}
         for f in self.FILES:
             with open(os.path.join(CLIENT, f), encoding="utf-8") as fh:
