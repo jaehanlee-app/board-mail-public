@@ -39,6 +39,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import board_common as bc  # noqa: E402
+import mail_courier  # noqa: E402
 
 ALIVE_WINDOW = 90            # 초 — 긴 폴링 25초 + 여유
 DOWN_AFTER = 3600            # 초 — 이만큼 연속으로 안 보이면 주소별 편지
@@ -168,6 +169,18 @@ def alive(rec, now, window):
     return bool(last) and (now - last).total_seconds() <= window
 
 
+def courier_alive_set(directory=None):
+    """우편 배달부 등록부(살아 있는 세션 + 우편함 소켓)에 보이는 주소 집합 — 세션 이름 첫 낱말과 그 @기기 뗀 꼴 둘 다 담는다.
+    dev1 처럼 감시(board_watch) 대신 배달부가 깨우는 기기의 「살아 있음」 판정에 쓴다(261213)."""
+    out = set()
+    for sess in mail_courier.read_registry(directory):
+        w = (sess.get("name") or "").split()
+        if w and (w[0].startswith("proj:") or w[0].startswith("role:")):
+            out.add(w[0])
+            out.add(w[0].split("@", 1)[0])
+    return out
+
+
 def fmt_dur(sec):
     sec = int(sec)
     return f"{sec // 3600}시간 {sec % 3600 // 60}분" if sec >= 3600 else f"{sec // 60}분"
@@ -179,11 +192,14 @@ def evaluate(roster, boards, now, st, a):
     addrs = st.setdefault("addrs", {})
     devs = st.setdefault("devices", {})
     table = {"alive": [], "down": [], "never": []}
+    cdev = set(getattr(a, "courier_devices", None) or ())
+    calive = getattr(a, "courier_alive", None) or set()
     for r in roster:
         ad = r["address"]
         s = addrs.setdefault(ad, {})
         rec = boards.get(ad)
-        if alive(rec, now, a.alive_window):
+        # 배달부 기기: 감시가 대기 중이거나(옛 방식 병행), 배달부 등록부에 살아 있는 세션이 있으면 살아 있음
+        if alive(rec, now, a.alive_window) or (r["device"] in cdev and ad in calive):
             s.update(ever=True, last_alive=iso(now), down_since=None, notified=False, escalated=False)
             table["alive"].append(ad)
             continue
@@ -277,19 +293,29 @@ def evaluate(roster, boards, now, st, a):
                 continue
             to = (getattr(a, "redirect", None) or {}).get(ad, ad)
             subj = f"board_watch 재장전하라 — 감시가 {fmt_dur(dur)}째 끊김"
+            courier = dev_of.get(ad) in cdev
+            if courier:
+                subj = f"배달부 등록부에서 세션이 {fmt_dur(dur)}째 안 보인다"
             top = False
             if ad in leads and META != ad:                  # 팀장 자신이 끊김 — 자기 편지를 못 보니 바로 role:coordinator
                 to, near, top = META, [x for x in [ad] + near if x != META], True
                 subj = f"[팀장 감시 끊김] {ad} 의 감시가 {fmt_dur(dur)}째 끊김 — 그 세션을 열어야 한다"
-            letters.append({
-                "kind": "addr", "addr": ad, "to": to, "cc": [x for x in dict.fromkeys(near) if x != to],
-                "key": f"addr-{ad}", "since": since, "top": top, "subject": subj,
-                "body": (f"서버가 **{ad}** 앞 대기(board_watch)를 {iso(since)} 부터 못 봤다. 새 편지를 놓치고 있을 수 있다.\n\n"
+            if courier:
+                body = (f"우편 배달부 등록부에 **{ad}** 세션(살아 있는 프로세스·우편함 소켓)이 {iso(since)} 부터 안 보이고, 감시 대기도 없다. "
+                        f"세션이 닫혔거나 죽었을 가능성이 크다 — 그동안 온 편지는 알림 없이 게시판에 쌓인다.\n\n"
+                        f"이 기기는 감시(board_watch)를 걸지 않는다(배달부가 깨운다). 세션을 다시 열면 배달부가 안 읽은 편지를 알린다. "
+                        f"열어 둔 세션인데도 이 편지가 오면 `python3 <board-mail>/client/board_inbox.py {ad}` 로 밀린 편지를 먼저 보고, 배달부(`com.board-mail.courier`)가 도는지 팀장에게 알려라.\n\n"
+                        f"세션이 돌아오면 초기화된다. {fmt_dur(a.escalate_after)} 넘게 못 살리면 role:coordinator 로 한 번 올린다.")
+            else:
+                body = (f"서버가 **{ad}** 앞 대기(board_watch)를 {iso(since)} 부터 못 봤다. 새 편지를 놓치고 있을 수 있다.\n\n"
                          + (f"감시가 죽은 주소는 편지를 못 보므로 {'팀장 자신이라 ' if top else ''}이 편지는 그 주소의 팀장·같은 기기 resource 에게도 간다.\n\n" if near or top else "")
                          + f"1. `python3 <board-mail>/client/board_inbox.py {ad}` 로 밀린 편지를 먼저 본다.\n"
                          f"2. 감시를 다시 건다 (run_in_background):\n"
                          f"   `python3 <board-mail>/client/board_watch.py {ad} --inbox-py <볼트>/_meta/tools/inbox.py`\n\n"
-                         f"감시가 돌아오면 초기화된다. {fmt_dur(a.escalate_after)} 넘게 못 살리면 role:coordinator 로 한 번 올린다.")})
+                         f"감시가 돌아오면 초기화된다. {fmt_dur(a.escalate_after)} 넘게 못 살리면 role:coordinator 로 한 번 올린다.")
+            letters.append({
+                "kind": "addr", "addr": ad, "to": to, "cc": [x for x in dict.fromkeys(near) if x != to],
+                "key": f"addr-{ad}", "since": since, "top": top, "subject": subj, "body": body})
         elif dur >= a.escalate_after and not s.get("escalated") and ad not in leads:
             letters.append({                                # 주소별 편지 뒤에도 하루 넘게 못 살림 → meta 가 사용자에게 전달
                 "kind": "esc", "addr": ad, "to": META, "cc": [x for x in near if x != META],
@@ -330,6 +356,8 @@ def run(a):
             a.member_of, a.leads = load_teams(a.teams)
         except (OSError, ValueError) as e:
             log(f"⚠️ 팀 명단을 못 읽었다({e}) — 팀장·기기 cc 없이 진행한다")
+    a.courier_devices = set(a.courier_device or [])
+    a.courier_alive = courier_alive_set(a.sessions) if a.courier_devices else set()
     c = bc.Client(a.server, token)
     try:
         resp = c.request("GET", "/admin/waiting")
@@ -420,6 +448,9 @@ def main(argv=None):
     ap.add_argument("--escalate-after", type=float, default=ESCALATE_AFTER,
                     help="주소별 편지 뒤에도 이만큼 못 살리면 role:coordinator 로 한 번 올림, 기본 86400")
     ap.add_argument("--alive-window", type=float, default=ALIVE_WINDOW, help="마지막 대기가 이 초 안이면 살아 있음, 기본 90")
+    ap.add_argument("--courier-device", action="append", default=[], metavar="기기",
+                    help="이 기기는 감시 대신 우편 배달부가 깨운다 — 배달부 등록부에 살아 있는 세션이 있으면 살아 있음으로 본다(여러 번 가능, 예: dev1)")
+    ap.add_argument("--sessions", help="배달부 세션 등록부 폴더(기본 ~/.claude/sessions) — --courier-device 용")
     ap.add_argument("--dry-run", action="store_true", help="보내지도 상태를 저장하지도 않고 무엇을 할지만")
     ap.add_argument("--report", action="store_true", help="현재 표만 찍고 끝(보내지 않음)")
     ap.add_argument("--now", help=argparse.SUPPRESS)

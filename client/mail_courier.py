@@ -45,7 +45,7 @@ CONNECT_TIMEOUT = 3
 
 
 def log(msg):
-    print(time.strftime("%H:%M:%S ") + msg, flush=True)
+    print(time.strftime("%y%m%d %H:%M:%S ") + msg, flush=True)
 
 
 def sessions_dir():
@@ -213,7 +213,7 @@ def sweep(a, now=None):
             letters = unread_for(client, addr, now, getattr(a, "max_age", MAX_AGE_DAYS))
         except (bc.Unreachable, bc.ApiError) as e:
             errs += 1
-            log(f"⚠ {addr}: 편지함 읽기 실패 — {e}")
+            log(f"⚠ 읽기실패 {addr}: 편지함 읽기 실패 — {e}")
             continue
         entry = st.get(addr) or {}
         ids = [l["id"] for l in letters]
@@ -237,13 +237,18 @@ def sweep(a, now=None):
             sent_n += 1
             rec = entry.get("sent") if entry.get("sid") == s["sid"] else {}
             rec = dict(rec or {})
+            capped = []
             for i in fresh:
                 rec[i] = {"at": now, "n": (rec.get(i) or {}).get("n", 0) + 1}
+                if rec[i]["n"] >= MAX_REMIND:
+                    capped.append(i)
             st[addr] = {"sid": s["sid"], "sent": rec}
             log(f"📬 {addr} (pid {s['pid']}, {s['status'] or '?'}) ← {len(fresh)}통 배달")
+            for i in capped:   # 센다: 알림 상한에 닿았는데도 안 읽은 편지(이 뒤는 탐지기 몫) — 한 편지에 한 번만 찍힌다
+                log(f"⏹ {addr}: 알림 {MAX_REMIND}회 상한 — 아직 안 읽음 [{i}]")
         else:
             errs += 1
-            log(f"⚠ {addr}: 배달 실패 — {why}")
+            log(f"⚠ 배달실패 {addr}: 소켓 배달 실패 — {why}")
     if not a.dry_run:
         # 등록부에서 사라진 주소 기록은 둔다(재개되면 sid 가 달라 바로 다시 알린다) — 너무 커지지 않게 30일 넘은 건 버린다
         bc.save_json(state_file(), st)
@@ -280,7 +285,7 @@ def main(argv=None):
         try:
             sweep(a)
         except Exception as e:  # 한 바퀴가 죽어도 데몬은 산다
-            log(f"⚠ 한 바퀴 실패 — {type(e).__name__}: {e}")
+            log(f"⚠ 한바퀴실패 — {type(e).__name__}: {e}")
         time.sleep(a.interval)
 
 
