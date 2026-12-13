@@ -94,6 +94,32 @@ class GuardTest(GuardBase):
         self.sweep(srv, 160, gone=[("role:solo", 80)], alive=["role:a1", "role:a2"])
         self.assertEqual(len(self.sent(srv)), 2)               # 새 끊김은 새 편지
 
+    def test_courier_device_alive_by_registry_without_watch(self):
+        """배달부 기기(dev1): 감시 없이도 등록부에 세션이 있으면 살아 있음 — 닫히면 1시간 뒤 배달부용 문구 편지."""
+        import json
+        srv = self.srv()
+        reg = os.path.join(self.tmp, "sessions")
+        os.makedirs(reg, exist_ok=True)
+        with open(os.path.join(reg, f"{os.getpid()}.json"), "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "sessionId": "s", "name": "role:m1@dev1 · 시험",
+                       "messagingSocketPath": "/tmp/x.sock", "status": "idle"}, fh)
+        extra = ["--courier-device", "dev1", "--sessions", reg]
+        code, out, _ = self.sweep(srv, 0, alive=["role:a1", "role:a2"], extra=extra)
+        self.assertIn("대기 3 ", out)                        # a1 a2(감시) + m1(등록부)
+        self.assertEqual(self.sent(srv), [])
+        os.remove(os.path.join(reg, f"{os.getpid()}.json"))     # 세션 닫힘
+        self.sweep(srv, 30, alive=["role:a1", "role:a2"], extra=extra)
+        self.assertEqual(self.sent(srv), [])                   # 1시간 전
+        self.sweep(srv, 92, alive=["role:a1", "role:a2"], extra=extra)   # 처음 안 보인 30분 + 1시간
+        got = self.sent(srv)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["to"], ["role:m1"])
+        self.assertIn("배달부 등록부", got[0]["subject"])
+        self.assertNotIn("board_watch.py role:m1", got[0]["body_md"])   # 재장전하라고 안 한다
+        # 옵션이 없으면 옛 동작 그대로(감시 기준)
+        code, out, _ = code, out, _ = self.sweep(srv, 93, alive=["role:a1", "role:a2"])
+        self.assertIn("끊김 1", out)
+
     def test_whole_device_down_sends_one_summary_to_lead_not_per_address(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])

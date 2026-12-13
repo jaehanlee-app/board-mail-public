@@ -157,6 +157,25 @@ class DeliverTest(CourierBase):
         self.mail(to=["all"], subject="hi", impact="high", cc=[ME])
         self.assertEqual(mc.sweep(self.args(), now=1001)[0], 1)
 
+    def test_failure_and_cap_are_logged_for_counting(self):
+        import contextlib, io
+        self.session(ME, listen=False)
+        self.mail(subject="a")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mc.sweep(self.args(), now=1000)
+        self.assertIn("⚠ 배달실패 " + ME, buf.getvalue())     # 실패는 세어 볼 수 있게 한 줄씩 남는다
+        for f in os.listdir(self.reg):
+            os.remove(os.path.join(self.reg, f))
+        self.session(ME)
+        a = self.args(remind=100)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            for t in (2000, 2101, 2202, 2303, 2404):
+                mc.sweep(a, now=t)
+        self.assertEqual(buf.getvalue().count("⏹ " + ME), 1)    # 상한에 닿은 편지는 딱 한 번 찍힌다
+        self.assertEqual(buf.getvalue().count("📬 " + ME), mc.MAX_REMIND)
+
     def test_name_with_device_suffix_and_label(self):
         self.assertEqual(mc.address_of("role:coordinator@dev1 · 상위정책", lambda a: a == "role:coordinator"), "role:coordinator")
         self.assertEqual(mc.address_of("role:coordinator · 상위정책", lambda a: True), "role:coordinator")
