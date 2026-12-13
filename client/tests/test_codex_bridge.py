@@ -144,6 +144,57 @@ class BridgeTest(unittest.TestCase):
             self.deliver()
         self.client.ack.assert_not_called()
 
+    def staff_route(self):
+        self.enable_staff_mode()
+        self.args.address = "proj:p60@dev1"
+        self.args.senders = frozenset(["role:lead", "role:r27"])
+        self.args.workspace = SimpleNamespace(cwd="/example", roots=["/example"])
+        self.original.update({"to": [self.args.address], "from": "role:r27"})
+
+    def test_staff_config_isolates_routes_and_rejects_shared_uuid(self):
+        workspace = str(self.args.snapshot.parent)
+        path = self.args.snapshot.with_suffix(".json")
+        route = {
+            "address": "proj:p60@dev1", "thread_id": self.args.thread_id,
+            "allowed_senders": ["role:lead"], "active_since": "2026-12-14T12:00:00+09:00",
+            "cwd": workspace,
+        }
+        another = dict(route, address="proj:p61@dev1", thread_id=str(uuid.uuid4()))
+        data = {"codex": sys.executable, "max_workers": 1, "routes": [route, another]}
+        path.write_text(json.dumps(data))
+        maximum, routes = bridge.read_config(path, path.parent)
+        self.assertEqual(maximum, 1)
+        self.assertEqual(len({args.snapshot for args in routes.values()}), 2)
+        another["thread_id"] = route["thread_id"]
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "유일"):
+            bridge.read_config(path, path.parent)
+
+    def test_work_receipt_is_sent_by_worker_and_verified_before_ack(self):
+        self.staff_route()
+        self.assertTrue(bridge.is_allowed(self.args, self.original))
+        self.assertFalse(bridge.is_allowed(self.args, dict(self.original, **{"from": "role:other"})))
+
+        def receipt(lid):
+            return {"id": lid, "from": self.args.address, "to": [self.original["from"]],
+                    "meta": {"in_reply_to": self.original["id"]}}
+
+        self.client.letter.side_effect = receipt
+        self.deliver()
+        self.client.post.assert_not_called()
+        self.client.ack.assert_called_once_with("probe-1")
+        prompt = self.app.start.call_args.args[0]
+        self.assertIn(self.client.letter.call_args.args[0], prompt)
+        self.assertNotIn(self.original["body_md"], prompt)
+
+    def test_completed_worker_without_sent_reply_stays_unread(self):
+        self.staff_route()
+        self.client.letter.side_effect = bridge.bc.ApiError(404, "missing")
+        with self.assertRaisesRegex(bridge.BridgeError, "회신이 확인되지"):
+            self.deliver()
+        self.client.ack.assert_not_called()
+        self.client.post.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
