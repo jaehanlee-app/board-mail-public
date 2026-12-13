@@ -19,6 +19,8 @@ class BridgeTest(unittest.TestCase):
         self.args = SimpleNamespace(
             thread_id=str(uuid.uuid4()), probe_id=["probe-1", "probe-2", "probe-3"],
             turn_timeout=10, usage_log=Path(directory.name) / "usage.jsonl",
+            active_since=None, allowed_sender=bridge.SENDER,
+            snapshot=Path(directory.name) / "letter.md",
         )
         self.journal = sqlite3.connect(":memory:")
         self.addCleanup(self.journal.close)
@@ -94,6 +96,53 @@ class BridgeTest(unittest.TestCase):
             bridge.sweep(self.args, self.client, self.journal)
         connect.assert_not_called()
         self.assertEqual(self.client.letter.call_count, 2)
+
+    def enable_staff_mode(self):
+        self.args.active_since = bridge.bc.parse_time("2026-12-13T12:00:00+09:00")
+        self.args.probe_id = []
+        self.original["created_at"] = "2026-12-13T03:00:01Z"
+
+    def test_staff_mode_requires_fresh_direct_authenticated_letter(self):
+        self.enable_staff_mode()
+        self.assertTrue(bridge.is_allowed(self.args, self.original))
+        for changes in (
+            {"from": "role:other"},
+            {"to": ["all", bridge.ADDRESS]},
+            {"to": ["all"], "cc": [bridge.ADDRESS]},
+            {"created_at": "2026-12-13T02:59:59Z"},
+            {"created_at": None},
+        ):
+            with self.subTest(changes=changes):
+                self.assertFalse(bridge.is_allowed(self.args, dict(self.original, **changes)))
+
+    def test_staff_mode_snapshots_body_and_keeps_summary_in_chat(self):
+        self.enable_staff_mode()
+        self.client.all_letters.return_value = ([{"id": "probe-1"}], None)
+        self.client.letter.return_value = {"letter": self.original}
+        self.turn["items"][-1]["text"] = "내부 요약\n" + bridge.WAKE_RESPONSE
+
+        def start(prompt, delivery_id):
+            self.assertNotIn(self.original["body_md"], prompt)
+            self.assertEqual(self.args.snapshot.read_text(), self.original["body_md"])
+            self.assertEqual(self.args.snapshot.stat().st_mode & 0o777, 0o600)
+            return {"id": "turn-1", "status": "inProgress"}
+
+        self.app.start.side_effect = start
+        with patch.object(bridge, "connect") as connect:
+            connect.return_value.__enter__.return_value = self.app
+            bridge.sweep(self.args, self.client, self.journal)
+        self.assertFalse(self.args.snapshot.exists())
+        sent = self.client.post.call_args.args[0]
+        self.assertNotIn("내부 요약", sent["body_md"])
+        self.assertIn(bridge.WAKE_RESPONSE, sent["body_md"])
+        self.client.ack.assert_called_once_with("probe-1")
+
+    def test_staff_mode_rejects_confirmation_without_summary(self):
+        self.enable_staff_mode()
+        self.turn["items"][-1]["text"] = bridge.WAKE_RESPONSE
+        with self.assertRaisesRegex(bridge.BridgeError, "합의된 확인 응답"):
+            self.deliver()
+        self.client.ack.assert_not_called()
 
 
 if __name__ == "__main__":
