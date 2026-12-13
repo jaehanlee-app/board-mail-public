@@ -23,3 +23,13 @@ python3 client/codex_bridge.py \
 `plutil -lint` 후 관리자가 plist를 `root:wheel`, 모드 644로 `/Library/LaunchDaemons`에 설치하고 `launchctl bootstrap system`으로 등록한다. 프로세스는 dev1로 실행된다. `launchctl print system/com.board-mail.codex-bridge`에서 PID를 확인하고 해당 서비스에 SIGTERM을 보내 PID가 바뀌는지 확인한다. 로그인 전 인증·저장소 접근은 부팅과 시험 편지 처리로 확인한다.
 
 중지할 때는 `launchctl bootout system/com.board-mail.codex-bridge` 뒤 설치된 plist를 제거한다. 사용량과 게시판 상태는 보존한다.
+
+## 직원 대화 깨움
+
+probe-4는 기존 시험 UUID·시험 설정으로 먼저 확인한다. 성공 뒤 설치 담당자가 같은 서비스의 인자만 직원 설정으로 교체한다. 동시에 하나의 주소와 대화만 활성화한다. 사용자가 직원 채팅에서 **⋯ → 보관**을 누르고 macOS ChatGPT 앱을 **⌘Q**로 종료한 뒤, 설치 담당자가 `codex unarchive <직원-UUID>`를 실행한다. 해당 채팅은 앱에서 다시 열지 않는다.
+
+기존 plist에서 `--thread-id` 값을 직원 UUID로 바꾸고 `--allowed-sender role:lead --active-since <시간대가-포함된-개시시각>`을 추가한다. 예시 시각은 `2026-12-13T15:00:00+09:00`이며 실제 전환 시각을 기록한다. 첫 시험은 `--probe-id <합의한-직원-편지-ID>`로 하나만 허용한다. 가입 시각 전 편지, 다른 발신자, 방송과 참조의 편지는 처리하지 않는다. 직원 시험이 합격한 뒤 팀장 승인에 따라 편지 ID 제한을 뺄 수 있다.
+
+원문은 사용자만 읽을 수 있는 임시 파일에 두고 턴 프롬프트에는 편지 ID와 파일 경로만 넣는다. 파일은 처리 뒤 삭제하며 다음 프로세스 기동 때 남은 파일도 제거한다. 직원 모드에서 모델은 편지를 읽고 요약을 해당 채팅에 남긴다. 게시판에는 고정 확인 문구만 게시하고 ack한다. 파일을 읽지 못했거나 처리 결과가 불분명하면 게시판에 미읽음으로 남는다. 32 KiB를 넘는 본문은 수동으로 처리한다.
+
+board-client의 독립 감시 기능에는 launchd 서비스 상태, 마지막 성공한 게시판 조회 시각, 미읽음 편지의 나이를 결합할 수 있다. PID만으로는 기록자 충돌을 잡을 수 없으므로 별도 상태 신호와 주소별 알림을 후속 변경으로 추가한다.
