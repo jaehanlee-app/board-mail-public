@@ -21,7 +21,7 @@ class RejectNotice(unittest.TestCase):
         self.srv = LiveServer()
         st = self.srv.store
         self.admin = st.issue_token(admin=True, label="t")["token"]
-        for a in ("proj:server-tools", "role:lead", "proj:a", "proj:b"):
+        for a in ("proj:server-tools", "role:lead", "proj:a", "proj:b", "proj:z@dev1", "proj:z@dev2"):
             st.issue_token(a)
         self.tmp = tempfile.TemporaryDirectory()
         self.d = pathlib.Path(self.tmp.name)
@@ -38,6 +38,16 @@ class RejectNotice(unittest.TestCase):
         return [r for r in self.srv.store.conn.execute(
             "SELECT l.id, l.subject FROM letters l JOIN recipients r ON r.letter_seq=l.seq"
             " WHERE r.address=? AND l.id LIKE 'reject-%'", (addr,))]
+
+    def test_ambiguous_address_is_notified_once(self):
+        # 꼬리 없는 proj:z 가 두 기기(@dev1·@dev2)에 걸려 있어 서버가 거부 → 발신자 알림 한 통
+        (self.d / "m1.md").write_text(fm(id="m1", **{"from": "proj:a", "to": "proj:z", "created": "261211"}), encoding="utf-8")
+        self.run_import()
+        self.run_import()
+        n = self.notices("proj:a")
+        self.assertEqual(len(n), 1, n)
+        self.assertIn("m1", n[0][1])
+        self.assertIsNone(self.srv.store._summary_by_id("m1"))
 
     def test_mismatch_is_notified_once_and_force_bypasses(self):
         (self.d / "o1.md").write_text(fm(id="o1", **{"from": "proj:a", "to": "proj:b", "created": "261211"}), encoding="utf-8")
