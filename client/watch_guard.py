@@ -350,12 +350,17 @@ def evaluate(roster, boards, now, st, a):
                          f"2. 감시를 다시 건다 (run_in_background):\n"
                          f"   `python3 <board-mail>/client/board_watch.py {ad} --inbox-py <볼트>/_meta/tools/inbox.py`\n\n"
                          f"감시가 돌아오면 초기화된다. {fmt_dur(a.escalate_after)} 넘게 못 살리면 role:coordinator 로 한 번 올린다.")
+            dl = (getattr(a, "device_lead", None) or {}).get(dev_of.get(ad))
+            if dl and dl != ad:                              # 기기별 담당이 있으면(예: dev3=resource@dev3) 그쪽이 받는다
+                to = dl
             letters.append({
                 "kind": "addr", "addr": ad, "to": to, "cc": [x for x in dict.fromkeys(near) if x != to],
                 "key": f"addr-{ad}", "since": since, "top": top, "subject": subj, "body": body})
         elif dur >= a.escalate_after and not s.get("escalated") and ad not in leads:
+            dl = (getattr(a, "device_lead", None) or {}).get(dev_of.get(ad))
+            eto = dl if dl and dl != ad else META             # 기기별 담당이 있으면 meta 대신 그쪽
             letters.append({                                # 주소별 편지 뒤에도 하루 넘게 못 살림 → meta 가 사용자에게 전달
-                "kind": "esc", "addr": ad, "to": META, "cc": [x for x in near if x != META],
+                "kind": "esc", "addr": ad, "to": eto, "cc": [x for x in near if x != eto],
                 "key": f"esc-{ad}", "since": since,
                 "subject": f"[끊김 {fmt_dur(dur)}] {ad} 감시가 안 살아난다 — 그 세션을 열어 달라고 사용자에게 전해 달라",
                 "body": (f"**{ad}** 앞 대기가 {iso(since)} 부터 {fmt_dur(dur)}째 안 보인다. 주소별 재장전 편지(그 주소의 팀장·같은 기기 resource cc)를 "

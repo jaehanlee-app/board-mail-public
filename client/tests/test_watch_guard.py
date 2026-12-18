@@ -150,6 +150,16 @@ class GuardTest(GuardBase):
         got = {tuple(l["to"]) for l in self.sent(srv)}
         self.assertEqual(got, {("role:r33@dev2",), ("role:lead",)})   # dev2 만 바뀌고 dev1 는 팀장 그대로
 
+    def test_device_lead_also_routes_address_and_escalation_letters(self):
+        srv = self.srv()
+        ex = ["--device-lead", "win=role:m1"]
+        self.sweep(srv, 0, alive=["role:solo", "role:a1", "role:a2"])
+        self.sweep(srv, 30, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=ex)
+        self.sweep(srv, 61, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=ex)
+        self.assertEqual([l["to"] for l in self.sent(srv)], [["role:m1"]])      # 주소별 편지 → 기기 담당
+        self.sweep(srv, 30 + 1441, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=ex)
+        self.assertEqual([l["to"] for l in self.sent(srv)], [["role:m1"], ["role:m1"]])   # 승격도 meta 대신
+
     def test_whole_device_down_sends_one_summary_to_lead_not_per_address(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])
