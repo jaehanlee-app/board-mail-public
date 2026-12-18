@@ -170,6 +170,11 @@ def alive(rec, now, window):
     return bool(last) and (now - last).total_seconds() <= window
 
 
+def lead_for(a, dev):
+    """기기 요약·중계기 다운 편지를 받을 주소 — --device-lead 기기=주소 표에 있으면 그것, 없으면 --lead."""
+    return (getattr(a, "device_lead", None) or {}).get(dev) or getattr(a, "lead", None) or LEAD
+
+
 def courier_alive_set(directory=None):
     """우편 배달부 등록부(살아 있는 세션 + 우편함 소켓)에 보이는 주소 집합 — 세션 이름 첫 낱말과 그 @기기 뗀 꼴 둘 다 담는다.
     dev1 처럼 감시(board_watch) 대신 배달부가 깨우는 기기의 「살아 있음」 판정에 쓴다(261213)."""
@@ -265,7 +270,7 @@ def evaluate(roster, boards, now, st, a):
             if (now - gsince).total_seconds() >= a.down_after and (not dd.get("relay_notified") or again):
                 letters.append({
                     "kind": "relay", "dev": dev, "nth": (dd.get("relay_repeats") or 0) + 1 if again else 0,
-                    "to": getattr(a, "lead", None) or LEAD, "cc": [], "key": f"relay-{dev}", "since": gsince,
+                    "to": lead_for(a, dev), "cc": [], "key": f"relay-{dev}", "since": gsince,
                     "subject": f"[중계기 다운?] 기기 {dev} 의 팀 게시판 소속 {len(gdown)}곳이 {fmt_dur((now - gsince).total_seconds())}째 본 서버에 안 보인다",
                     "body": (f"기기 **{dev}** 의 팀 게시판 소속 주소 {len(gdown)}곳이 모두 {iso(gsince)} 부터 본 서버에 대기가 안 보인다. "
                              f"한 곳이라도 팀 게시판에서 대기 중이면 중계기가 존재 미러로 본 서버에 보여 주는데 하나도 안 보이니, 중계기가 죽었거나 "
@@ -296,7 +301,7 @@ def evaluate(roster, boards, now, st, a):
                 nth = (d.get("repeats") or 0) + 1 if again else 0
                 letters.append({
                     "nth": nth,
-                    "kind": "device", "to": getattr(a, "lead", None) or LEAD, "key": f"device-{dev}", "since": since,
+                    "kind": "device", "to": lead_for(a, dev), "key": f"device-{dev}", "since": since,
                     "subject": f"[끊김] 기기 {dev} 의 감시 {len(down)}곳이 {fmt_dur((now - since).total_seconds())}째 끊김",
                     "body": (f"기기 **{dev}** 에서 감시하던 주소 {len(down)}곳(추적 {len(tracked)}곳 중)이 {iso(since)} 부터 서버에 대기가 안 보인다 "
                              f"(기기가 잠들었거나 꺼졌거나 앱이 죽었을 가능성). 주소별 재장전 편지는 보내지 않았다.\n\n"
@@ -469,6 +474,8 @@ def main(argv=None):
     ap.add_argument("--state", help=f"상태 파일 (기본 <설정폴더>/state/{STATE_NAME})")
     ap.add_argument("--from", dest="sender", default="proj:client-tools", help="편지 보낸이 주소(기본 proj:client-tools)")
     ap.add_argument("--lead", default=LEAD, help=f"기기 요약 편지를 받을 주소(기본 {LEAD}). 팀 게시판에선 팀 안 주소로")
+    ap.add_argument("--device-lead", action="append", default=[], metavar="기기=받을주소",
+                    help="그 기기의 요약·중계기 다운 편지를 --lead 대신 다른 주소로(여러 번). 예: dev3=role:r33@dev3")
     ap.add_argument("--redirect", action="append", default=[], metavar="끊긴주소=받을주소",
                     help="그 주소의 재장전 편지를 다른 주소로(여러 번). 예: role:r28=proj:tfm-lead — 대기할 사람이 없는 주소용")
     ap.add_argument("--down-after", type=float, default=DOWN_AFTER, help="주소별 편지까지 연속 끊김 초, 기본 3600")
@@ -490,6 +497,7 @@ def main(argv=None):
     ap.add_argument("--now", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     a.redirect = dict(x.split("=", 1) for x in a.redirect if "=" in x)
+    a.device_lead = dict(x.split("=", 1) for x in a.device_lead if "=" in x)
     bc.utf8_stdio()
     try:
         return run(a)

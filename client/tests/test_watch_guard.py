@@ -142,6 +142,14 @@ class GuardTest(GuardBase):
         self.sweep(srv, 180, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=extra)
         self.assertEqual(len(self.sent(srv)), 1)                               # 브리지가 죽으면 옛 판정대로 경보
 
+    def test_device_lead_table_routes_one_device_only(self):
+        srv = self.srv()
+        self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])
+        gone = [("role:a1", 0), ("role:a2", 0), ("role:a3", 0), ("role:m1", 0), ("role:m2", 0)]
+        self.sweep(srv, 181, gone=gone, extra=["--device-lead", "dev2=role:r33@dev2"])
+        got = {tuple(l["to"]) for l in self.sent(srv)}
+        self.assertEqual(got, {("role:r33@dev2",), ("role:lead",)})   # dev2 만 바뀌고 dev1 는 팀장 그대로
+
     def test_whole_device_down_sends_one_summary_to_lead_not_per_address(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])
