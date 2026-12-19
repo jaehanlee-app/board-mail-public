@@ -284,6 +284,23 @@ class DormantTest(CourierBase):
         mc.sweep(self.args2(os.path.join(self.tmp, "nope")), now=now)          # 앱 폴더 없음 → 꺼짐
         self.assertEqual(self.wake_letters(), [])
 
+    def test_bridge_route_address_is_skipped_while_bridge_runs(self):
+        import fcntl
+        self.mail(subject="배정")
+        cfg = os.path.join(self.tmp, "bridge.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            json.dump({"routes": [{"address": ME}]}, fh)
+        state = os.path.join(bc.config_dir(), "state")
+        os.makedirs(state, exist_ok=True)
+        a = self.args2(self.app(f"{ME} · 시험"), bridge_config=cfg)
+        now = time.time() + 7200
+        with open(os.path.join(state, "codex-bridge.lock"), "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)                       # 브리지가 도는 척
+            mc.sweep(a, now=now)
+        self.assertEqual(self.wake_letters(), [])                    # 브리지 주소 → 옛 세션 안 깨운다
+        mc.sweep(a, now=now + 10)                                    # 브리지가 죽으면 옛 판정대로 목록
+        self.assertEqual(len(self.wake_letters()), 1)
+
     def test_no_unread_means_no_listing(self):
         mc.sweep(self.args2(self.app(f"{ME} · 시험")), now=time.time() + 7200)
         self.assertEqual(self.wake_letters(), [])

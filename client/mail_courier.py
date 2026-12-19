@@ -302,6 +302,7 @@ def wake_dormant(a, st, live, now):
     if not apps:
         return
     liveaddr = {s["addr"] for s in live}
+    liveaddr |= bc.bridge_alive_set(getattr(a, "bridge_config", None)) if getattr(a, "bridge_config", None) else set()   # 코덱스 브리지가 받는 주소는 옛 세션을 깨우지 않는다(261219)
     mark = st.setdefault("_dormant", {})
     rows = []
     for addr, meta in sorted(apps.items()):
@@ -360,6 +361,8 @@ def main(argv=None):
                     help="이 일수보다 오래된 안 읽은 편지는 알리지 않는다(기본 3, 0=제한 없음)")
     ap.add_argument("--app-sessions", dest="app_sessions", default=app_sessions_dir(),
                     help="데스크톱 앱 세션 메타 폴더(내려간 세션 찾기용). 없는 폴더면 이 보강만 꺼진다")
+    ap.add_argument("--bridge-config", dest="bridge_config", default=os.path.join(os.path.expanduser("~"), ".config", "board-mail", "codex-bridge.json"),
+                    help="코덱스 상주 브리지 설정 — 브리지가 돌 때(잠금 보유) routes 주소는 깨움 목록에서 뺀다")
     ap.add_argument("--wake-to", dest="wake_to", default=WAKE_TO, help=f"깨움 요청 목록을 받을 주소(기본 {WAKE_TO})")
     ap.add_argument("--sender", default="proj:client-tools", help="깨움 목록 편지의 보낸이(토큰 있는 주소)")
     ap.add_argument("--once", action="store_true")

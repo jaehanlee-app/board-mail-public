@@ -31,7 +31,6 @@
 import argparse
 import csv
 import datetime
-import json
 import io
 import os
 import re
@@ -188,33 +187,7 @@ def courier_alive_set(directory=None):
 
 
 def bridge_alive_set(config_path, state_dir=None):
-    """코덱스 상주 브리지(`codex_bridge.py --config`)의 routes 주소 집합 — 브리지가 **실제로 돌고 있을 때만**(상태 폴더의
-    codex-bridge.lock 을 브리지가 쥐고 있을 때) 돌려준다. 브리지 주소엔 감시·배달부 세션이 없어 「재장전하라」 경보가 오경보다(261214).
-    설정을 못 읽거나 브리지가 안 돌면 빈 집합 — 그러면 옛 판정 그대로라 죽은 브리지는 계속 끊김으로 잡힌다."""
-    try:
-        with open(os.path.expanduser(config_path), encoding="utf-8") as fh:
-            routes = json.load(fh)["routes"]
-        addrs = {r["address"] for r in routes if isinstance(r, dict) and r.get("address")}
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
-    try:
-        import fcntl                                       # POSIX 전용 — 함수 안에서만(Windows 에서 모듈 import 가 안 죽게)
-    except ImportError:
-        return set()
-    lock = os.path.join(state_dir or os.path.join(bc.config_dir(), "state"), "codex-bridge.lock")
-    try:
-        fh = open(lock, "a")
-    except OSError:
-        return set()
-    with fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return addrs                                   # 누군가(브리지)가 배타 잠금 중 = 돌고 있다
-        except OSError:
-            return set()
-        fcntl.flock(fh, fcntl.LOCK_UN)
-    return set()
+    return bc.bridge_alive_set(config_path, state_dir)           # 구현은 board_common(배달부와 공유)
 
 
 def fmt_dur(sec):
