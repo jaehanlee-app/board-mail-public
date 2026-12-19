@@ -825,6 +825,37 @@ class Store:
         raise StoreError(409, "ambiguous_address",
                          "%s 는 기기 꼬리가 필요하다 — 후보: %s" % (a, ", ".join(tails)))
 
+    def _check_recipients(self, c, to, cc, principal, init_status):
+        """받는 주소(to·cc)가 살아 있는 게시판이 아니면 거부 — 없는 주소로 간 high 편지가 한 시간 묻힌 사고(261219).
+        통과: 방송(all)·폰(user)·살아 있는 게시판·접두어 없는 이름(role:X·proj:X 가 있으면).
+        관리자 가져오기의 이미 닫힌 옛 편지는 건너뛴다(역사 기록 — 죽은 주소가 있어도 들인다)."""
+        if os.environ.get("BOARD_MAIL_STRICT_RECIPIENTS", "1") == "0":   # 시험·긴급 해제용
+            return
+        if principal and principal.get("admin") and init_status != "open":
+            return
+        live = {r[0] for r in c.execute("SELECT address FROM boards WHERE deleted_at IS NULL")}
+        bare = {a.split(":", 1)[1].split("@", 1)[0] for a in live if ":" in a}
+        bad = []
+        for a in list(to) + list(cc):
+            if a == BROADCAST or a == USER or a in live:
+                continue
+            if ":" not in a and a.split("@", 1)[0] in bare:
+                continue
+            bad.append(a)
+        if not bad:
+            return
+        import difflib
+        pool = sorted(live)
+        names = {x: x.split(":", 1)[-1].split("@", 1)[0] for x in pool}
+        msgs = []
+        for a in bad:
+            key = a.split(":", 1)[-1].split("@", 1)[0]
+            near = difflib.get_close_matches(key, sorted(set(names.values())), n=3, cutoff=0.6)
+            cand = [x for x in pool if names[x] in near and x in live][:3]
+            msgs.append("%s → 후보: %s" % (a, ", ".join(cand) if cand else "(비슷한 주소 없음)"))
+        raise StoreError(400, "unknown_recipient",
+                         "없는 주소로는 보낼 수 없다(게시판이 없거나 지워졌다) — " + " / ".join(msgs))
+
     def _check_pair(self, c, address):
         """새 게시판 주소가 꼬리 있음/없음 쌍을 만들면 거부."""
         if "@" in address:
@@ -927,10 +958,10 @@ class Store:
         cc = [a for a in cc if a not in to]
         ack_for = _dedup([a if a == USER else self._resolve_address(self.conn, a, redirected, strict=False)
                           for a in ack_for])
-        self._check_reply_target(data, from_addr, to, cc)
-
         st0 = meta.get("status")
         init_status = st0 if isinstance(st0, str) and STATUS_RE.match(st0) else "open"
+        self._check_recipients(self.conn, to, cc, principal, init_status)
+        self._check_reply_target(data, from_addr, to, cc)
         subject, n1 = masking.mask_text(subject)
         body, n2 = masking.mask_text(body)
         meta, n3 = masking.mask_value(meta)

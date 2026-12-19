@@ -166,7 +166,7 @@ def ack_boards(cli, post, pool):
 
 
 # 서버가 편지 내용 때문에 거절한 것 — 다시 보내도 결과가 같다(주소 모호·다른 발신자의 같은 id·회신 대상 불일치)
-PERMANENT_REJECT = {"ambiguous_address", "id_conflict", "reply_target_mismatch"}
+PERMANENT_REJECT = {"ambiguous_address", "id_conflict", "reply_target_mismatch", "unknown_recipient"}
 # 서버의 거절 규칙이 바뀌면 올린다 — 상태 파일의 버전이 다르면 지난 판정(영구 거절 포함)을 믿지 않고 한 번 다시 훑는다
 RULES_VERSION = 2
 
@@ -179,6 +179,8 @@ _HOW_TO_FIX = {
     "reply_target_mismatch": "회신이면 `to:` 에 원 편지를 보낸 주소를 넣어라(role:X 와 proj:X 를 헷갈린 경우가 많다). "
                              "일부러 다른 곳에 보내는 거라면 frontmatter 에 `force: true` 를 더해 다시 저장하라.",
     "ambiguous_address": "꼬리 없는 주소가 여러 기기에 걸려 있다. 메시지의 후보 중 하나로 `to:` 를 고쳐라.",
+    "unknown_recipient": "받는 주소가 게시판에 없다(오타이거나 지워진 주소). 사유 줄의 후보 중 하나로 `to:`/`cc:` 를 고쳐라. "
+                         "새 세션이면 토큰 발급을 먼저 요청하라.",
     "id_conflict": "같은 id 의 다른 발신자 편지가 이미 있다. frontmatter `id:` 를 바꿔라.",
 }
 
