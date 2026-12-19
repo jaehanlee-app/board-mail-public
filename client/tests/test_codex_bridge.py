@@ -170,6 +170,21 @@ class BridgeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "유일"):
             bridge.read_config(path, path.parent)
 
+    def test_roster_refresh_keeps_last_good_list(self):
+        path = self.args.snapshot.with_suffix(".md")
+        roster = bridge.RosterSenders(path)
+        path.write_text("| `role:lead` | x | x | x | x | 재직 | x |\n"
+                        "| `proj:retired` | x | x | x | x | 퇴직 | x |\n")
+        self.assertEqual(roster.refresh(), {"role:lead"})
+        path.write_text("| `proj:new@dev1` | x | x | x | x | 재직 | x |\n")
+        self.assertEqual(roster.refresh(), {"proj:new@dev1"})
+        path.unlink()
+        self.assertEqual(roster.refresh(), {"proj:new@dev1"})
+
+    def test_roster_initial_failure_is_closed(self):
+        roster = bridge.RosterSenders(self.args.snapshot.with_suffix(".missing"))
+        self.assertEqual(roster.refresh(), set())
+
     def test_work_receipt_is_sent_by_worker_and_verified_before_ack(self):
         self.staff_route()
         self.assertTrue(bridge.is_allowed(self.args, self.original))

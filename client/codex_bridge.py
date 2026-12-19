@@ -365,7 +365,40 @@ def absolute_directory(value):
     return str(path.resolve())
 
 
-def read_config(path, state):
+ROSTER_PATH = Path("/Users/user/Brain/_meta/teams/ROSTER.md")
+
+
+class RosterSenders:
+    def __init__(self, path=ROSTER_PATH):
+        self.path = path
+        self.senders = frozenset()
+        self.error = None
+
+    def refresh(self):
+        try:
+            addresses = set()
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                if not line.startswith("|"):
+                    continue
+                columns = [column.strip() for column in line.split("|")[1:-1]]
+                if len(columns) < 6 or columns[5] != "재직":
+                    continue
+                match = re.search(r"`([^`]+)`", columns[0])
+                address = match.group(1) if match else columns[0]
+                if ADDRESS_PATTERN.fullmatch(address):  # 형식이 다른 한 줄 때문에 전체가 막히지 않게 건너뛴다
+                    addresses.add(address)
+            if not addresses:
+                raise ValueError("명부에서 재직 주소를 찾지 못했습니다")
+            self.senders = frozenset(addresses)
+            self.error = None
+        except (OSError, UnicodeError, ValueError) as error:
+            if str(error) != self.error:
+                print(f"직원 명부 조회 실패, 마지막 허용 목록 유지: {error}", file=sys.stderr, flush=True)
+            self.error = str(error)
+        return self.senders
+
+
+def read_config(path, state, roster=None):
     data = json.loads(path.read_text(encoding="utf-8"))
     maximum = data.get("max_workers", 2)
     if type(maximum) is not int or not 1 <= maximum <= MAX_WORKERS:
@@ -387,7 +420,12 @@ def read_config(path, state):
         if not ADDRESS_PATTERN.fullmatch(address) or address in routes or thread_id in threads:
             raise ValueError("주소와 UUID는 유효하고 각각 유일해야 합니다")
         senders = row["allowed_senders"]
-        if not isinstance(senders, list) or not senders or not all(ADDRESS_PATTERN.fullmatch(s) for s in senders):
+        use_roster = senders == "roster"
+        if use_roster:
+            if roster is None:
+                roster = RosterSenders()
+            senders = roster.refresh()
+        elif not isinstance(senders, list) or not senders or not all(ADDRESS_PATTERN.fullmatch(s) for s in senders):
             raise ValueError("allowed_senders에는 명시적인 직원 주소 목록이 필요합니다")
         cwd = absolute_directory(row["cwd"])
         roots = row.get("writable_roots", [])
@@ -395,7 +433,7 @@ def read_config(path, state):
             raise ValueError("writable_roots는 경로 목록이어야 합니다")
         identity = hashlib.sha256(address.encode()).hexdigest()[:32]
         routes[address] = SimpleNamespace(
-            address=address, thread_id=thread_id, senders=frozenset(senders), probe_id=[],
+            address=address, thread_id=thread_id, senders=frozenset(senders), use_roster=use_roster, probe_id=[],
             active_since=configured_time(row["active_since"]),
             workspace=SimpleNamespace(cwd=cwd, roots=[cwd] + [absolute_directory(p) for p in roots]),
             snapshot=state / f"codex-bridge-letter-{identity}.md",
@@ -419,6 +457,7 @@ def run_route(args, state):
 def run_config(path, state, once):
     active = {}
     version = None
+    roster = RosterSenders()
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as workers:
         while True:
             for address, future in list(active.items()):
@@ -434,7 +473,7 @@ def run_config(path, state, once):
                     if active:
                         time.sleep(1)
                         continue
-                    maximum, routes = read_config(path, state)
+                    maximum, routes = read_config(path, state, roster)
                     version = new_version
                     queue = list(routes)
                     print(f"직원 브리지 설정: {len(routes)}개 주소, 동시 실행 상한 {maximum}", flush=True)
@@ -444,6 +483,8 @@ def run_config(path, state, once):
                 print(f"직원 브리지 설정 오류: {error}", file=sys.stderr, flush=True)
                 time.sleep(5)
                 continue
+            if any(route.use_roster for route in routes.values()):
+                roster.refresh()
             for _ in range(len(queue)):
                 if len(active) >= maximum:
                     break
@@ -451,7 +492,10 @@ def run_config(path, state, once):
                 if not once:
                     queue.append(address)
                 if address not in active:
-                    active[address] = workers.submit(run_route, routes[address], state)
+                    route = routes[address]
+                    if route.use_roster:
+                        route = SimpleNamespace(**dict(vars(route), senders=roster.senders))
+                    active[address] = workers.submit(run_route, route, state)
             if once and not queue and not active:
                 return
             time.sleep(5)
