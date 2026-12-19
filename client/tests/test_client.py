@@ -176,6 +176,24 @@ class SendTest(Base):
             self.assertEqual(srv.store.letters[0]["id"], lid)
             self.assertEqual(srv.store.letters[0]["cc"], ["proj:p29"])
 
+    def test_unknown_recipient_is_refused_with_candidates_only_when_roster_exists(self):
+        p = self.write("l.md", SAMPLE.replace("to: role:coordinator", "to: role:metta"))
+        with FakeServer(TOK) as srv:
+            os.environ["BOARD_URL"] = srv.url
+            os.environ["BOARD_TOKEN"] = "tok-infra"
+            code, _, _ = call(board_send.main, [p])                       # 명단 없음(맥미니 밖) → 검사 안 함, 서버 몫
+            self.assertEqual(code, 0)
+            self.write("cfg/roster.csv", "address,team,device\nrole:coordinator,infra,dev1\nrole:lead,infra,dev1\nproj:p29,x,dev1\n")
+            p2 = self.write("l2.md", SAMPLE.replace("to: role:coordinator", "to: role:metta"))
+            code, _, err = call(board_send.main, [p2])
+            self.assertEqual(code, 2)
+            self.assertIn("role:metta", err)
+            self.assertIn("role:coordinator", err)                                # 후보
+            self.assertEqual(len([l for l in srv.store.letters]), 1)       # 두 번째는 안 올라갔다
+            p3 = self.write("l3.md", SAMPLE)
+            code, _, _ = call(board_send.main, [p3])                       # 정상 주소는 통과
+            self.assertEqual(code, 0)
+
     def test_dry_run_does_not_touch_file(self):
         p = self.write("letter.md", SAMPLE)
         code, out, _ = call(board_send.main, [p, "--dry-run"])

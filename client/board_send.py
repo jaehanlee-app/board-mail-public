@@ -21,6 +21,8 @@ frontmatter 에서 읽는 것: from · to · cc · subject · impact · for_prog
 종료 코드: 0=올림(또는 중복으로 이미 있음)  1=서버 불통  2=편지·설정 오류
 """
 import argparse
+import csv
+import difflib
 import json
 import os
 import re
@@ -113,6 +115,49 @@ HINTS_409 = {
 }
 
 
+def known_addresses():
+    """보낼 수 있는 주소 집합 — 이 기기에 명단 CSV(`<설정폴더>/roster.csv`, 맥미니)가 있을 때만 만든다(없으면 None = 검사 안 함, 서버가 거른다).
+    명단 ∪ 이 기기 토큰 폴더에 있는 주소 ∪ 방송 `all`. 명단이 권위다: 새 주소는 명단·토큰을 받아야 보낼 수 있다."""
+    path = os.path.join(bc.config_dir(), "roster.csv")
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            rows = [ln for ln in fh if ln.strip() and not ln.lstrip().startswith("#")]
+    except OSError:
+        return None
+    known = {"all"}
+    for r in csv.reader(rows):
+        if r and r[0].strip() and r[0].strip() != "address":
+            known.add(r[0].strip())
+    try:
+        for n in os.listdir(os.path.join(bc.config_dir(), "tokens")):
+            if "__" in n:
+                known.add(n.replace("__", ":", 1))
+    except OSError:
+        pass
+    return known
+
+
+def unknown_recipients(letter, known=None):
+    """letter 의 to·cc 중 모르는 주소 → [(주소, [가까운 후보 1~3개])]. 검사 불가(known 없음)면 []."""
+    known = known_addresses() if known is None else known
+    if not known:
+        return []
+    bad, seen = [], set()
+    for ad in list(letter.get("to") or []) + list(letter.get("cc") or []):
+        if ad not in known and ad not in seen:
+            seen.add(ad)
+            bad.append((ad, difflib.get_close_matches(ad, sorted(known), n=3, cutoff=0.6)))
+    return bad
+
+
+def explain_unknown(bad):
+    lines = ["❌ 없는 주소로는 보내지 않는다 — 편지가 아무에게도 안 닿고 묻힌다(261219 사고)"]
+    for ad, cands in bad:
+        lines.append(f"   · {ad}  →  " + ("혹시: " + ", ".join(cands) if cands else "가까운 주소 없음 — 주소 철자를 확인하라"))
+    lines.append("   (새 주소라면 명단·토큰 배정이 먼저다 — 팀장·mailroom 에 요청)")
+    return "\n".join(lines)
+
+
 def explain_409(body, letter):
     """409 는 id_conflict 말고도 reply_target_mismatch 등이 있다 — 서버가 준 코드·문구를 그대로 보이고 코드별 안내를 덧붙인다."""
     try:
@@ -158,6 +203,11 @@ def main(argv=None):
         if a.file != "-" and not a.no_write_id and not a.dry_run:
             write_id(a.file, text, letter["id"])
 
+    bad = unknown_recipients(letter)
+    if bad:
+        print(explain_unknown(bad), file=sys.stderr)
+        return 2
+
     if a.dry_run:
         print(json.dumps(letter, ensure_ascii=False, indent=1))
         return 0
@@ -182,6 +232,8 @@ def main(argv=None):
                   file=sys.stderr)
         elif e.status == 409:
             print(explain_409(e.body, letter), file=sys.stderr)
+        elif e.status == 400 and "unknown_recipient" in str(e.body):
+            print(f"❌ 서버가 없는 받는 주소로 거절했다(unknown_recipient): {e.body}", file=sys.stderr)
         else:
             print(f"❌ 서버 거절: {e}", file=sys.stderr)
         return 2
