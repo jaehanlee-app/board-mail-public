@@ -47,3 +47,9 @@ Claude Code 가 이미 기기 **세션 등록부** `~/.claude/sessions/` 를 관
 
 ## 시험
 `client/tests/test_mail_courier.py` — 가짜 게시판 + 가짜 등록부 + 진짜 유닉스 소켓(받은 줄 확인). 인증·메시지 줄, 재알림·상한, 새 세션 재배달, ack 뒤 정리, 방송 필터, 나이 상한, `--only`, 죽은 pid·소켓 없음, 오래된 키(procStart), Stop 한 번 차단·`stop_hook_active`·서버 불통 통과.
+
+## 내려간 세션 깨움 요청 (261219)
+앱 세션은 남아 있는데 프로세스가 없는 세션(앱 재시작 등)은 우편함 소켓이 없어 배달부가 못 넣는다. 앱 세션 메시지(`send_message`)는 앱 안 세션만 부를 수 있어 데몬이 직접 못 보낸다(명령줄 이어받기는 같은 대화를 앱 밖에서 쓰게 되어 쓰지 않는다 — 팀장 결정).
+- 대상: 앱 세션 메타(`~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json`, 보관 안 된 것, 제목 첫 낱말이 주소)에는 있는데 등록부에 살아 있는 세션이 없는 주소 + 직접·high 편지가 1시간(`WAKE_AFTER`) 넘게 안 읽힘.
+- 동작: 「주소·앱 세션 id·편지 id」 목록 한 통을 `role:lead`(`--wake-to`)에 high 로 보낸다. 같은 주소는 하루(`WAKE_REPEAT`) 1회. 받은 쪽이 앱 세션 메시지로 깨운다.
+- 끄기: `--app-sessions`에 없는 폴더를 주면 이 보강만 꺼진다. 로그: `🛎 깨움 목록 …` · 실패 `⚠ 깨움목록실패`.

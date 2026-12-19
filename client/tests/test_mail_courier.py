@@ -8,6 +8,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -229,6 +230,63 @@ class DeliverTest(CourierBase):
 
     def state(self):
         return bc.load_json(mc.state_file(), {})
+
+
+class DormantTest(CourierBase):
+    """프로세스가 내려간 세션(앱 세션 메타만 있음) → 깨움 요청 목록 한 통(role:lead), 하루 1회."""
+
+    def app(self, title, sid="local_abc", archived=False, last=1):
+        d = os.path.join(self.tmp, "app", "x", "y")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{sid}.json"), "w", encoding="utf-8") as fh:
+            json.dump({"sessionId": sid, "title": title, "isArchived": archived, "lastActivityAt": last}, fh)
+        return os.path.join(self.tmp, "app")
+
+    def args2(self, appdir, **kw):
+        kw.setdefault("app_sessions", appdir)
+        kw.setdefault("sender", OTHER)
+        kw.setdefault("wake_to", "role:wake")
+        return self.args(**kw)
+
+    def wake_letters(self):
+        return [l for l in self.srv.store.letters if l["to"] == ["role:wake"]]
+
+    def test_dormant_session_with_old_unread_is_listed_once_a_day(self):
+        appdir = self.app(f"{ME} · 시험")
+        l = self.mail(subject="배정", impact="medium")
+        a = self.args2(appdir)
+        now = time.time()
+        mc.sweep(a, now=now)
+        self.assertEqual(self.wake_letters(), [])                  # 편지가 1시간 안 됐다
+        mc.sweep(a, now=now + 3700)
+        got = self.wake_letters()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["impact"], "high")
+        self.assertIn(ME, got[0]["body_md"])
+        self.assertIn("local_abc", got[0]["body_md"])
+        self.assertIn(l["id"], got[0]["body_md"])
+        mc.sweep(a, now=now + 3800)
+        mc.sweep(a, now=now + 80000)
+        self.assertEqual(len(self.wake_letters()), 1)              # 하루 안엔 다시 안 보낸다
+        mc.sweep(a, now=now + 3700 + 86500)
+        self.assertEqual(len(self.wake_letters()), 2)              # 하루 지나면 한 번 더(아직 안 읽혔다)
+
+    def test_live_or_archived_or_unknown_sessions_are_not_listed(self):
+        self.mail(subject="배정")
+        now = time.time() + 7200
+        self.session(ME)                                           # 살아 있는 세션 → 소켓으로 간다
+        mc.sweep(self.args2(self.app(f"{ME} · 시험")), now=now)
+        self.assertEqual(self.wake_letters(), [])
+        for f in os.listdir(self.reg):
+            os.remove(os.path.join(self.reg, f))
+        mc.sweep(self.args2(self.app(f"{ME} · 시험", archived=True)), now=now)   # 보관된 세션
+        self.assertEqual(self.wake_letters(), [])
+        mc.sweep(self.args2(os.path.join(self.tmp, "nope")), now=now)          # 앱 폴더 없음 → 꺼짐
+        self.assertEqual(self.wake_letters(), [])
+
+    def test_no_unread_means_no_listing(self):
+        mc.sweep(self.args2(self.app(f"{ME} · 시험")), now=time.time() + 7200)
+        self.assertEqual(self.wake_letters(), [])
 
 
 class HookTest(CourierBase):

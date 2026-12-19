@@ -42,6 +42,9 @@ REMIND = 1800        # 같은 편지를 다시 알리기까지
 MAX_REMIND = 4       # 한 세션·한 편지에 총 알림 상한(그 뒤는 watch_guard 몫)
 MAX_LISTED = 5       # 한 번에 줄로 싣는 편지 수
 CONNECT_TIMEOUT = 3
+WAKE_AFTER = 3600    # 내려간 세션 앞 직접·high 편지가 이만큼 안 읽히면 깨움 요청 목록에 넣는다
+WAKE_REPEAT = 86400  # 같은 주소는 하루 1회만
+WAKE_TO = "role:lead"   # 깨움 요청 목록을 받는 주소(그쪽이 앱 세션 메시지로 깨운다) — 261219 팀장 결정
 
 
 def log(msg):
@@ -112,6 +115,38 @@ def read_registry(directory=None, alive=pid_alive):
             pass
         out.append({"pid": pid, "sid": s.get("sessionId") or "", "name": s.get("name") or "",
                     "socket": sock, "token": token, "status": s.get("status") or "", "cwd": s.get("cwd") or ""})
+    return out
+
+
+def app_sessions_dir():
+    return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Claude", "claude-code-sessions")
+
+
+def read_app_sessions(directory):
+    """데스크톱 앱 세션 메타(`local_*.json`) → {주소: {"app_sid", "title", "last"}} (주소당 가장 최근 활동 하나, 보관된 세션 제외).
+    제목 첫 낱말이 `proj:`·`role:` 주소인 것만. 폴더가 없거나 못 읽으면 빈 결과 — 보강 기능만 꺼진다."""
+    out = {}
+    if not directory or not os.path.isdir(directory):
+        return out
+    for root, _dirs, files in os.walk(directory):
+        for fn in files:
+            if not (fn.startswith("local_") and fn.endswith(".json")):
+                continue
+            try:
+                with open(os.path.join(root, fn), encoding="utf-8") as fh:
+                    m = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(m, dict) or m.get("isArchived"):
+                continue
+            title = m.get("title") or ""
+            word = title.split()[0] if title.split() else ""
+            if not (word.startswith("proj:") or word.startswith("role:")):
+                continue
+            last = m.get("lastActivityAt") or 0
+            for cand in {word, word.split("@", 1)[0]}:
+                if cand not in out or last > out[cand]["last"]:
+                    out[cand] = {"app_sid": m.get("sessionId") or fn[:-5], "title": title, "last": last}
     return out
 
 
@@ -249,10 +284,69 @@ def sweep(a, now=None):
         else:
             errs += 1
             log(f"⚠ 배달실패 {addr}: 소켓 배달 실패 — {why}")
+    try:
+        wake_dormant(a, st, live, now)
+    except Exception as e:  # 보강 단계가 죽어도 본 배달은 산다
+        log(f"⚠ 깨움목록실패 — {type(e).__name__}: {e}")
     if not a.dry_run:
         # 등록부에서 사라진 주소 기록은 둔다(재개되면 sid 가 달라 바로 다시 알린다) — 너무 커지지 않게 30일 넘은 건 버린다
         bc.save_json(state_file(), st)
     return sent_n, errs
+
+
+def wake_dormant(a, st, live, now):
+    """앱 세션 메타엔 있는데 살아 있는 소켓 세션이 없는 주소(프로세스가 내려간 세션)에 직접·high 편지가 WAKE_AFTER 넘게
+    안 읽혔으면, 「주소·편지 id·앱 세션 id」 목록 한 통을 WAKE_TO 로 보낸다(그쪽이 앱 세션 메시지로 깨운다). 같은 주소는 하루 1회.
+    앱 세션 메시지는 앱 안 세션만 부를 수 있어 데몬이 직접 못 보낸다(261219)."""
+    apps = read_app_sessions(getattr(a, "app_sessions", None))
+    if not apps:
+        return
+    liveaddr = {s["addr"] for s in live}
+    mark = st.setdefault("_dormant", {})
+    rows = []
+    for addr, meta in sorted(apps.items()):
+        if addr in liveaddr or not bc.token_for(addr):
+            continue
+        if now - (mark.get(addr) or {}).get("at", 0) < WAKE_REPEAT:
+            continue
+        try:
+            letters = unread_for(bc.Client(a.server, bc.token_for(addr)), addr, now, getattr(a, "max_age", MAX_AGE_DAYS))
+        except (bc.Unreachable, bc.ApiError):
+            continue
+        old = []
+        for l in letters:
+            t = bc.parse_time(l.get("created_at") or "")
+            if t is not None and now - t.timestamp() >= getattr(a, "wake_after", WAKE_AFTER):
+                old.append(l)
+        if old:
+            rows.append((addr, meta, old))
+    if not st["_dormant"]:
+        st.pop("_dormant", None)
+    if not rows:
+        return
+    lines = [f"- `{ad}` — 앱 세션 `{m['app_sid']}` (제목 「{m['title']}」) · 안 읽힌 편지 {len(old)}통: "
+             + ", ".join(f"`{l['id']}`" for l in old[:5]) + (f" 외 {len(old) - 5}통" if len(old) > 5 else "")
+             for ad, m, old in rows]
+    body = ("받을 세션이 내려가 있다(앱 세션은 있는데 프로세스·우편함 소켓이 없다). 직접·high 편지가 1시간 넘게 안 읽혔다. "
+            "앱 세션 메시지(`send_message`)로 깨우면 세션이 되살아나 배달부 알림을 받는다. 같은 주소는 하루 1회만 이 목록에 오른다.\n\n"
+            + "\n".join(lines))
+    sender = getattr(a, "sender", "proj:client-tools")
+    letter = {"from": sender, "to": [getattr(a, "wake_to", WAKE_TO)], "subject": f"[세션 내려감] 깨워야 할 주소 {len(rows)}곳",
+              "body_md": body, "impact": "high", "for_program": "teams", "meta": {"status": "done"},
+              "id": f"{time.strftime('%y%m%d-%H%M%S', time.localtime(now))}_courier_dormant"}
+    if a.dry_run:
+        log(f"(시험) 깨움 목록 {len(rows)}곳 → {letter['to'][0]}")
+        print(body)
+        return
+    try:
+        bc.Client(a.server, bc.token_for(sender)).post(letter)
+    except (bc.Unreachable, bc.ApiError) as e:
+        log(f"⚠ 깨움목록실패 — 편지 못 보냄: {e}")
+        return
+    st.setdefault("_dormant", {})
+    for ad, _m, old in rows:
+        st["_dormant"][ad] = {"at": now, "ids": [l["id"] for l in old]}
+    log(f"🛎 깨움 목록 {len(rows)}곳 → {letter['to'][0]}: " + ", ".join(ad for ad, _m, _o in rows))
 
 
 def main(argv=None):
@@ -264,6 +358,10 @@ def main(argv=None):
     ap.add_argument("--only", action="append", metavar="주소", help="이 주소 세션에만 배달(여러 번 가능) — 1곳 시험용")
     ap.add_argument("--max-age", dest="max_age", type=float, default=MAX_AGE_DAYS,
                     help="이 일수보다 오래된 안 읽은 편지는 알리지 않는다(기본 3, 0=제한 없음)")
+    ap.add_argument("--app-sessions", dest="app_sessions", default=app_sessions_dir(),
+                    help="데스크톱 앱 세션 메타 폴더(내려간 세션 찾기용). 없는 폴더면 이 보강만 꺼진다")
+    ap.add_argument("--wake-to", dest="wake_to", default=WAKE_TO, help=f"깨움 요청 목록을 받을 주소(기본 {WAKE_TO})")
+    ap.add_argument("--sender", default="proj:client-tools", help="깨움 목록 편지의 보낸이(토큰 있는 주소)")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="보내지 않고 누구에게 무엇을 보낼지만")
     ap.add_argument("--list", action="store_true", help="대상 세션만 보인다")
