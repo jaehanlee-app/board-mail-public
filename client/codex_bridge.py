@@ -398,6 +398,16 @@ class RosterSenders:
         return self.senders
 
 
+SITE_ROOT = Path("/Users/user/Brain/_meta/site")
+
+
+def own_site_root(address):
+    candidate = SITE_ROOT / ("@" + address.replace(":", "_"))
+    if candidate.is_dir() and not candidate.is_symlink():
+        return str(candidate.resolve())
+    return None
+
+
 def read_config(path, state, roster=None):
     data = json.loads(path.read_text(encoding="utf-8"))
     maximum = data.get("max_workers", 2)
@@ -431,11 +441,15 @@ def read_config(path, state, roster=None):
         roots = row.get("writable_roots", [])
         if not isinstance(roots, list):
             raise ValueError("writable_roots는 경로 목록이어야 합니다")
+        writable_roots = [cwd] + [absolute_directory(p) for p in roots]
+        site = own_site_root(address)
+        if site and site not in writable_roots:
+            writable_roots.append(site)
         identity = hashlib.sha256(address.encode()).hexdigest()[:32]
         routes[address] = SimpleNamespace(
             address=address, thread_id=thread_id, senders=frozenset(senders), use_roster=use_roster, probe_id=[],
             active_since=configured_time(row["active_since"]),
-            workspace=SimpleNamespace(cwd=cwd, roots=[cwd] + [absolute_directory(p) for p in roots]),
+            workspace=SimpleNamespace(cwd=cwd, roots=writable_roots),
             snapshot=state / f"codex-bridge-letter-{identity}.md",
             codex=str(codex), server=data.get("server"), turn_timeout=timeout,
             usage_log=Path(data.get("usage_log", Path.home() / "Library/Logs/board-mail/codex-bridge-usage.jsonl")).expanduser(),

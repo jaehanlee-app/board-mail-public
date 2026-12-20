@@ -151,6 +151,30 @@ class BridgeTest(unittest.TestCase):
         self.args.workspace = SimpleNamespace(cwd="/example", roots=["/example"])
         self.original.update({"to": [self.args.address], "from": "role:r27"})
 
+    def test_own_site_default_is_exact_and_existing(self):
+        site = self.args.snapshot.parent / "site"
+        site.mkdir()
+        own = site / "@proj_kbo-npb-01@dev1"
+        own.mkdir()
+        other = site / "@proj_kbo-npb-02@dev1"
+        other.mkdir()
+        with patch.object(bridge, "SITE_ROOT", site):
+            self.assertEqual(bridge.own_site_root("proj:p60@dev1"), str(own.resolve()))
+            self.assertIsNone(bridge.own_site_root("proj:missing"))
+            alias = site / "@proj_alias"
+            alias.symlink_to(other, target_is_directory=True)
+            self.assertIsNone(bridge.own_site_root("proj:alias"))
+            config = site / "config.json"
+            config.write_text(json.dumps({"codex": sys.executable, "routes": [{
+                "address": "proj:p60@dev1", "thread_id": self.args.thread_id,
+                "allowed_senders": ["role:lead"],
+                "active_since": "2026-12-14T12:00:00+09:00",
+                "cwd": str(site.parent),
+            }]}))
+            _, routes = bridge.read_config(config, site)
+            self.assertEqual(routes["proj:p60@dev1"].workspace.roots,
+                             [str(site.parent.resolve()), str(own.resolve())])
+
     def test_staff_config_isolates_routes_and_rejects_shared_uuid(self):
         workspace = str(self.args.snapshot.parent)
         path = self.args.snapshot.with_suffix(".json")
