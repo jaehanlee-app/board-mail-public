@@ -34,6 +34,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_common as bc  # noqa: E402
 
 
+ADDR_CTX = {}      # --show/목록이 읽는 내 주소(라벨은 받는 주소마다 다르다)
+
+
 def show(l):
     to = ", ".join(bc.as_list(l.get("to")))
     cc = ", ".join(bc.as_list(l.get("cc")))
@@ -43,6 +46,11 @@ def show(l):
     print(f"subject : {l.get('subject', '')}")
     print(f"impact  : {l.get('impact', '')}   for_program: {l.get('for_program', '')}   "
           f"created: {l.get('created_at', '')}")
+    lab = bc.chain_label(l, ADDR_CTX.get("addr"))
+    if lab:
+        print(f"지휘계통 : {lab}")
+        if lab.startswith("부적합"):
+            print(bc.CHAIN_WARN)
     print()
     print((l.get("body_md") or "").rstrip())
     print()
@@ -173,7 +181,7 @@ def print_rows(a, rows, hidden):
         print(f"   ({'방송·cc·남 앞 편지·내가 보낸 편지·👁 확인한 편지' if a.direct else '내가 보냈거나 👁 확인한 편지'} {hidden}통은 뺐다)")
     for hot, age, imp, why, name, l in out:
         mark = "🔴" if hot else ("  " if imp != "high" else "🟠")
-        print(f" {mark} {str(age)+'일':>5}  {imp:<6} [{why:<16}] {name}")
+        print(f" {mark} {str(age)+'일':>5}  {imp:<6} [{why:<16}] {name}{bc.chain_tag(l, a.addr)}")
         if a.long:
             print(f"          ↳ {l.get('from', '?')} · {l.get('subject') or bc.first_heading(l.get('body_md', ''))}")
         if a.read:
@@ -235,6 +243,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="--done-acked 와 함께: 닫지 않고 목록만")
     ap.add_argument("--set-status", nargs="+", metavar=("상태", "ID"), help="편지 상태 바꾸기: 상태 ID [ID …]")
     a = ap.parse_args(argv)
+    ADDR_CTX["addr"] = a.addr
     if a.done:
         a.set_status = ["done"] + a.done
     if a.set_status is not None and len(a.set_status) < 2:

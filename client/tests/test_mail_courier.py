@@ -232,6 +232,34 @@ class DeliverTest(CourierBase):
         return bc.load_json(mc.state_file(), {})
 
 
+class ChainLabelTest(CourierBase):
+    def test_notice_line_shows_label_and_rejection_text_only_when_not_fit(self):
+        base = {"id": "x1", "impact": "high", "from": "proj:a", "subject": "지시"}
+        ok = mc.compose(ME, [dict(base, chain_label="적합")])
+        self.assertNotIn("🚫", ok)
+        bad = mc.compose(ME, [dict(base, chain_label="부적합")])
+        self.assertIn("🚫부적합", bad)
+        self.assertIn("실행하지 말고 보낸 쪽에 거절", bad)
+        per_addr = mc.compose(ME, [dict(base, chain={ME: "부적합"})])    # 주소별 표로 와도 읽는 주소 기준
+        self.assertIn("🚫부적합", per_addr)
+        tail = mc.compose(ME, [dict(base, chain={ME + "@dev1": "부적합"})])   # 키는 꼬리 있는 주소
+        self.assertIn("🚫부적합", tail)
+        permit = mc.compose(ME, [dict(base, chain_label="허가:vast.ai")])
+        self.assertIn("[허가:vast.ai]", permit)
+        self.assertNotIn("실행하지 말고", permit)
+        self.assertNotIn("🚫", mc.compose(ME, [base]))                  # 라벨 없는 옛 서버
+
+    def test_inbox_show_prints_label(self):
+        import board_inbox
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            board_inbox.show({"id": "x1", "from": "proj:a", "to": [ME], "subject": "s", "body_md": "b", "chain_label": "부적합"})
+        out = buf.getvalue()
+        self.assertIn("지휘계통 : 부적합", out)
+        self.assertIn("실행하지 말고", out)
+
+
 class DormantTest(CourierBase):
     """프로세스가 내려간 세션(앱 세션 메타만 있음) → 깨움 요청 목록 한 통(role:lead), 하루 1회."""
 

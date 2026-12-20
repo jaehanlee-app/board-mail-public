@@ -191,7 +191,9 @@ def compose(addr, letters, vault_py=None):
     lines = [head]
     for l in letters[:MAX_LISTED]:
         subj = " ".join(str(l.get("subject") or "").split())[:70]
-        lines.append(f"  · {l.get('impact') or '-'} {l.get('from', '?')}: {subj}  [{l['id']}]")
+        lines.append(f"  · {l.get('impact') or '-'} {l.get('from', '?')}: {subj}  [{l['id']}]{bc.chain_tag(l, addr)}")
+        if bc.chain_label(l, addr).startswith("부적합"):
+            lines.append(f"    {bc.CHAIN_WARN}")
     if n > MAX_LISTED:
         lines.append(f"  … 외 {n - MAX_LISTED}통")
     lines.append(f"읽기: python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'board_inbox.py')} {addr} --show <id> → 처리 → --ack <id>")
