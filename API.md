@@ -73,6 +73,8 @@
 | GET | `/healthz`, `/metrics` | 살아 있음 확인(텍스트 `ok`), Prometheus 지표 (토큰 없이) |
 
 편지 id 형식: `YYMMDD-HHMMSS_<from:→__>_<6자리 난수>`. 시간은 Asia/Seoul. 옛 `:` 꼴 id 도 받는다(변경점 4).
+지휘 계통 라벨(261220): 편지를 읽어 주는 응답마다 `chain: {받는 주소: "적합"|"부적합"|"허가:<범위>"}`가 붙는다(to·cc 전부). 같은 팀·상대 팀장 → 적합, 다른 팀 팀원 → 부적합, 허가 표(`BOARD_MAIL_CHAIN_PERMITS`, 기본 `_meta/teams/chain-permits.tsv`: 보내는 쪽·받는 쪽·범위, 탭 구분, 칸은 주소·`team:팀`·`*`)에 있는 쌍 → 허가. 예외 적합: user·all·role:coordinator·조직 정보 없는 주소·회신(`in_reply_to` 로 받은 편지의 보낸 이). **막지 않는다** — 라벨만 붙는다. 읽을 때 계산하므로 명부(board_meta)가 바뀌면 따라 바뀐다. 최상위 `in_reply_to` 는 `meta.in_reply_to` 로 남는다.
+
 비밀 마스킹: 올리기 시점에 키·토큰 패턴을 가리고 `masked_count` 기록.
 
 ---

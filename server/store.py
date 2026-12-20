@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import threading
 
-from server import masking
+from server import chain, masking
 
 KST = datetime.timezone(datetime.timedelta(hours=9), "Asia/Seoul")  # 한국은 서머타임 없음
 
@@ -935,6 +935,8 @@ class Store:
             raise StoreError(400, "bad_request", "impact 는 %s 중 하나" % "/".join(IMPACTS))
         if not isinstance(meta, dict):
             raise StoreError(400, "bad_request", "meta 는 객체여야 한다")
+        if isinstance(data.get("in_reply_to"), str) and data["in_reply_to"] and "in_reply_to" not in meta:
+            meta = dict(meta, in_reply_to=data["in_reply_to"])      # 지휘 계통 라벨이 회신을 알아보게 남긴다(261220)
         if _depth(meta) > 8:
             raise StoreError(400, "bad_request", "meta 가 너무 깊다(8단까지)")
         for k in meta:
@@ -1056,6 +1058,7 @@ class Store:
         seqs = [r["seq"] for r in rows]
         rc = self._recipients(seqs)
         ak = self._acks(seqs)
+        mp = self.board_meta_map()
         out = []
         for r in rows:
             d = {
@@ -1077,6 +1080,12 @@ class Store:
                 "status_by": r["status_by"],
                 "acks": ak[r["seq"]],
             }
+            try:                        # 지휘 계통 라벨(261220) — 읽을 때 계산, 실패해도 편지는 준다
+                irt = d["meta"].get("in_reply_to")
+                orig = self._summary_by_id(irt) if isinstance(irt, str) and irt else None
+                d["chain"] = chain.labels(d["from"], d["to"] + d["cc"], mp, orig["from"] if orig else None)
+            except Exception:  # noqa: BLE001
+                d["chain"] = {}
             if board is not None:
                 d["why"] = why_mine(d, board)
                 mine_ack = [a for a in d["acks"] if a["board"] == (reader or board)]
