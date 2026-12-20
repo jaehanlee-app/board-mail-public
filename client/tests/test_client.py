@@ -194,6 +194,40 @@ class SendTest(Base):
             code, _, _ = call(board_send.main, [p3])                       # 정상 주소는 통과
             self.assertEqual(code, 0)
 
+    def test_reply_marker_fills_in_reply_to_and_retries_without_on_mismatch(self):
+        letter, _, _ = board_send.build(SAMPLE.replace("\n---\n", "\n---\n", 1))
+        self.assertNotIn("in_reply_to", letter)
+        body = SAMPLE + "\n회신 대상: [[261220-orig_letter]]\n\n본문\n"
+        letter, _, _ = board_send.build(body)
+        self.assertEqual(letter["in_reply_to"], "261220-orig_letter")
+        self.assertTrue(letter["_auto_irt"])
+        fm = SAMPLE.replace("for_program:", "in_reply_to: 261220-explicit\nfor_program:", 1)
+        letter, _, _ = board_send.build(fm)
+        self.assertEqual(letter["in_reply_to"], "261220-explicit")
+        self.assertNotIn("_auto_irt", letter)
+
+    def test_auto_in_reply_to_is_dropped_when_server_says_reply_target_mismatch(self):
+        p = self.write("r.md", SAMPLE + "\n회신 대상: [[261220-orig_letter]]\n\n본문\n")
+        os.environ["BOARD_TOKEN"] = "tok-infra"
+        sent = []
+
+        def fake_post(self_, letter):
+            sent.append(dict(letter))
+            if letter.get("in_reply_to"):
+                raise bc.ApiError(409, '{"error":"reply_target_mismatch"}')
+            return {"id": letter["id"], "created_at": "x"}
+        orig = bc.Client.post
+        bc.Client.post = fake_post
+        try:
+            code, _, _ = call(board_send.main, [p, "--no-ring"])
+        finally:
+            bc.Client.post = orig
+        self.assertEqual(code, 0)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0]["in_reply_to"], "261220-orig_letter")
+        self.assertNotIn("in_reply_to", sent[1])
+        self.assertNotIn("_auto_irt", sent[0])
+
     def test_dry_run_does_not_touch_file(self):
         p = self.write("letter.md", SAMPLE)
         code, out, _ = call(board_send.main, [p, "--dry-run"])

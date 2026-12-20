@@ -34,6 +34,9 @@ import board_common as bc  # noqa: E402
 KNOWN = {"id", "from", "to", "cc", "subject", "impact", "for_program", "title"}
 
 
+REPLY_OF = re.compile(r"^회신 대상:\s*\[\[([^\]|#]+?)(?:\.md)?(?:[|#][^\]]*)?\]\]", re.M)
+
+
 def build(text, with_meta=True):
     """마크다운 → (API 본문, frontmatter, 본문). 필수 필드가 없으면 ValueError."""
     fm, body = bc.parse_frontmatter(text)
@@ -57,6 +60,14 @@ def build(text, with_meta=True):
     }
     if fm.get("id"):
         letter["id"] = fm["id"]
+    irt = fm.get("in_reply_to") if isinstance(fm.get("in_reply_to"), str) else ""
+    if irt:
+        letter["in_reply_to"] = irt
+    else:
+        m = REPLY_OF.search("\n".join(letter["body_md"].splitlines()[:12]))   # 본문 첫머리 「회신 대상: [[원 편지 id]]」 관례(board_reply)
+        if m:
+            letter["in_reply_to"] = m.group(1).strip()
+            letter["_auto_irt"] = True          # 자동으로 채움 — 서버가 받는 쪽 불일치(409)로 거절하면 빼고 다시 보낸다
     meta = {k: v for k, v in fm.items() if k not in KNOWN}
     if with_meta:
         shape = raw_shape(text)
@@ -198,6 +209,7 @@ def main(argv=None):
         print(f"❌ 편지 오류: {e}", file=sys.stderr)
         return 2
 
+    auto_irt = letter.pop("_auto_irt", False)
     if "id" not in letter:
         letter["id"] = bc.derive_id(a.file) if a.file != "-" else bc.new_letter_id(letter["from"])
         if a.file != "-" and not a.no_write_id and not a.dry_run:
@@ -218,7 +230,15 @@ def main(argv=None):
         return 2
     c = bc.Client(a.server, token)
     try:
-        r = c.post(letter)
+        try:
+            r = c.post(letter)
+        except bc.ApiError as e0:
+            # 본문 관례에서 자동으로 채운 in_reply_to 가 「받는 쪽에 원 발신자 없음」(409)으로 거절되면, 회신이 아니라 제3자에게 쓴 편지다 — 빼고 다시 보낸다
+            if auto_irt and e0.status == 409 and "reply_target_mismatch" in str(e0.body):
+                letter.pop("in_reply_to", None)
+                r = c.post(letter)
+            else:
+                raise
     except bc.Unreachable as e:
         print(f"⚠️ 서버 불통: {e}\n   볼트 편지로 보내라(폴백). 같은 id 로 나중에 다시 올려도 중복되지 않는다: {letter['id']}",
               file=sys.stderr)
