@@ -176,23 +176,26 @@ class SendTest(Base):
             self.assertEqual(srv.store.letters[0]["id"], lid)
             self.assertEqual(srv.store.letters[0]["cc"], ["proj:p29"])
 
-    def test_unknown_recipient_is_refused_with_candidates_only_when_roster_exists(self):
-        p = self.write("l.md", SAMPLE.replace("to: role:coordinator", "to: role:metta"))
+    def test_roster_csv_is_not_used_to_block_and_server_unknown_recipient_is_explained(self):
+        """명단 CSV 에 없는 주소여도 클라이언트는 막지 않는다(261220 오탐) — 판정은 서버. 서버가 400 으로 거절하면 후보와 함께 보인다."""
+        self.write("cfg/roster.csv", "address,team,device\nrole:coordinator,infra,dev1\n")
+        p = self.write("l.md", SAMPLE.replace("to: role:coordinator", "to: role:not-in-csv"))
+        os.environ["BOARD_TOKEN"] = "tok-infra"
         with FakeServer(TOK) as srv:
             os.environ["BOARD_URL"] = srv.url
-            os.environ["BOARD_TOKEN"] = "tok-infra"
-            code, _, _ = call(board_send.main, [p])                       # 명단 없음(맥미니 밖) → 검사 안 함, 서버 몫
-            self.assertEqual(code, 0)
-            self.write("cfg/roster.csv", "address,team,device\nrole:coordinator,infra,dev1\nrole:lead,infra,dev1\nproj:p29,x,dev1\n")
-            p2 = self.write("l2.md", SAMPLE.replace("to: role:coordinator", "to: role:metta"))
-            code, _, err = call(board_send.main, [p2])
-            self.assertEqual(code, 2)
-            self.assertIn("role:metta", err)
-            self.assertIn("role:coordinator", err)                                # 후보
-            self.assertEqual(len([l for l in srv.store.letters]), 1)       # 두 번째는 안 올라갔다
-            p3 = self.write("l3.md", SAMPLE)
-            code, _, _ = call(board_send.main, [p3])                       # 정상 주소는 통과
-            self.assertEqual(code, 0)
+            code, _, _ = call(board_send.main, [p, "--no-ring"])
+            self.assertEqual(code, 0)                                  # 서버가 받으면 그대로 올라간다
+        orig = bc.Client.post
+
+        def refuse(self_, letter):
+            raise bc.ApiError(400, '{"error":"unknown_recipient","message":"없는 주소 role:metta → 후보: role:coordinator"}')
+        bc.Client.post = refuse
+        try:
+            code, _, err = call(board_send.main, [self.write("l2.md", SAMPLE), "--no-ring"])
+        finally:
+            bc.Client.post = orig
+        self.assertEqual(code, 2)
+        self.assertIn("후보: role:coordinator", err)
 
     def test_reply_marker_fills_in_reply_to_and_retries_without_on_mismatch(self):
         letter, _, _ = board_send.build(SAMPLE.replace("\n---\n", "\n---\n", 1))
