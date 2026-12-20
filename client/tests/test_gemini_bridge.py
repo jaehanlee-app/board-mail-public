@@ -57,10 +57,8 @@ class GeminiTest(Base):
                     if not prompt:
                         continue
                     signal.unlink()
-                    lid = re.search(r"게시판 업무 편지 ID: (\S+)", prompt)[1]
-                    rid = re.search(r"정해진 회신 ID: (\S+)", prompt)[1]
-                    self.server.store.add(id=rid, **{"from": ME, "to": [OTHER],
-                        "meta": {"in_reply_to": lid}, "body_md": "done"})
+                    target = re.search(r"\): (\S+) — 이 파일", prompt)[1]
+                    Path(target).write_text("# 시험 회신\n\n완료했습니다.", encoding="utf-8")
         worker = threading.Thread(target=reply)
         worker.start()
         try:
@@ -79,7 +77,7 @@ class GeminiTest(Base):
 
     def dispatch(self):
         with sqlite3.connect(self.state / "gemini-bridge.sqlite3") as journal:
-            return journal.execute("SELECT id FROM dispatch").fetchall()
+            return journal.execute("SELECT id FROM dispatch2").fetchall()
 
     def test_reply_ack_and_idempotence(self):
         letter = self.letter()
@@ -99,6 +97,18 @@ class GeminiTest(Base):
         self.run_sweep()
         self.assertFalse(self.server.store.acked)
         self.assertEqual(len(self.prompts()), 1)
+
+    def test_stale_dispatch_is_retried(self):
+        letter = self.letter()
+        self.run_sweep("noreply")
+        with sqlite3.connect(self.state / "gemini-bridge.sqlite3") as journal:
+            journal.execute("UPDATE dispatch2 SET at = ?", (time.time() - 3600,))
+        self.run_sweep()
+        self.assertIn((letter["id"], ME), self.server.store.acked)
+        self.assertEqual(len(self.prompts()), 2)
+        posted = [l for l in self.server.store.letters if l["from"] == ME]
+        self.assertEqual(len(posted), 1)
+        self.assertIn("완료했습니다", posted[0]["body_md"])
 
     def test_filters(self):
         self.letter(**{"from": "role:other"})
