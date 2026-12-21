@@ -88,6 +88,9 @@ ROUTES = [
     ("GET", ("admin", "boards"), "h_admin_boards", "/v0/admin/boards"),
     ("POST", ("admin", "boards"), "h_admin_board_create", "/v0/admin/boards"),
     ("POST", ("admin", "boards", "meta"), "h_admin_boards_meta", "/v0/admin/boards/meta"),
+    ("GET", ("admin", "shadows"), "h_admin_shadows", "/v0/admin/shadows"),
+    ("POST", ("admin", "shadows"), "h_admin_shadows_set", "/v0/admin/shadows"),
+    ("POST", ("admin", "shadows", "delete"), "h_admin_shadows_delete", "/v0/admin/shadows/delete"),
     ("GET", ("admin", "boards", "*"), "h_admin_board_get", "/v0/admin/boards/{b}"),
     ("DELETE", ("admin", "boards", "*"), "h_admin_board_delete", "/v0/admin/boards/{b}"),
     ("POST", ("admin", "boards", "*", "delete"), "h_admin_board_delete", "/v0/admin/boards/{b}"),
@@ -580,7 +583,8 @@ class Handler(BaseHTTPRequestHandler):
         if letter is None:
             raise StoreError(404, "not_found", "편지가 없다")
         if not p["admin"] and letter["from"] != p["address"] \
-                and not store_mod.is_recipient(letter, p["address"]):
+                and not store_mod.is_recipient(letter, p["address"]) \
+                and not self.store.is_shadow(letter["seq"], p["address"]):
             raise StoreError(403, "forbidden", "이 편지의 발신·수신 게시판이 아니다")
         return p, letter
 
@@ -608,7 +612,8 @@ class Handler(BaseHTTPRequestHandler):
         letter = self.store.letter_brief(lid)       # 편지 전체가 아니라 수신 판정에 드는 것만
         if letter is None:
             raise StoreError(404, "not_found", "편지가 없다")
-        if not p["admin"] and not store_mod.is_recipient(letter, board):
+        if not p["admin"] and not store_mod.is_recipient(letter, board) \
+                and not self.store.is_shadow(letter["seq"], board):
             raise StoreError(403, "forbidden", "이 편지의 수신 게시판이 아니다")
         acked_at, created = self.store.ack(lid, board, seq=letter["seq"])
         self.send_json(200, {"id": lid, "board": board, "acked_at": acked_at,
@@ -618,6 +623,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_status(self, q, lid):
         """편지 상태 바꾸기 {"status": "done"}. 관리자·보낸 게시판·받는 게시판."""
         p, letter = self._readable_letter(lid)
+        if not p["admin"] and letter["from"] != p["address"] and not store_mod.is_recipient(letter, p["address"]):
+            raise StoreError(403, "forbidden", "복사본(그림자) 게시판은 편지 상태를 바꾸지 못한다")
         body = self._body if isinstance(self._body, dict) else {}
         by = (body.get("by") or store_mod.USER) if p["admin"] else p["address"]
         if not isinstance(by, str):
@@ -686,6 +693,23 @@ class Handler(BaseHTTPRequestHandler):
         self.admin()
         body = self._body if isinstance(self._body, dict) else {}
         self.send_json(200, {"count": self.store.set_board_meta(body.get("entries"))})
+
+    def h_admin_shadows(self, q):
+        """병존 시범 복사 배달표 보기."""
+        self.admin()
+        self.send_json(200, {"shadows": self.store.list_shadows()})
+
+    def h_admin_shadows_set(self, q):
+        """복사 배달표 올리기: {"entries": [{"source", "shadow"?, "hours"?}], "hours"?}. shadow 기본 `<source>-codex`, 기한 기본 48시간."""
+        self.admin()
+        body = self._body if isinstance(self._body, dict) else {}
+        self.send_json(200, {"count": self.store.set_shadows(body.get("entries"), body.get("hours", 48))})
+
+    def h_admin_shadows_delete(self, q):
+        """복사 배달표에서 빼기: {"sources": [...]} (비우면 전부)."""
+        self.admin()
+        body = self._body if isinstance(self._body, dict) else {}
+        self.send_json(200, {"deleted": self.store.delete_shadows(body.get("sources"))})
 
     def h_admin_board_get(self, q, b):
         self.h_board_one(q, b)

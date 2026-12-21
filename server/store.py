@@ -70,6 +70,19 @@ CREATE TABLE IF NOT EXISTS acks (
 );
 -- 조직 정보(폰 정렬·조직도용) — 게시판 행과 따로: 게시판이 없는 주소(user·팀장)도 소속을 가진다.
 -- 스키마 버전과 무관하게 매번 만든다(IF NOT EXISTS): 이미 v2 인 DB 에도 생긴다.
+-- 병존 시범용 「그림자 주소」 복사 배달표(261221): source 앞 새 편지를 shadow 에도 복사 배달한다. 기한이 지나면 자동 해제.
+CREATE TABLE IF NOT EXISTS shadow_map (
+    source     TEXT PRIMARY KEY,
+    shadow     TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+-- 복사본 표식: (편지, 그림자 주소) — 이 줄은 recipients 에 cc 로도 들어 있지만 남에게 보이는 to·cc 에서는 뺀다
+CREATE TABLE IF NOT EXISTS shadow_rows (
+    letter_seq INTEGER NOT NULL REFERENCES letters(seq) ON DELETE CASCADE,
+    address    TEXT NOT NULL,
+    PRIMARY KEY (letter_seq, address)
+);
 CREATE TABLE IF NOT EXISTS board_meta (
     address      TEXT PRIMARY KEY,
     team         TEXT NOT NULL DEFAULT '',
@@ -264,6 +277,9 @@ def _check_addr(a, field, allow_all=False, allow_stem=True):
     if allow_stem and re.match(r"^[A-Za-z0-9_.@\-]+$", a):
         return
     raise StoreError(400, "bad_address", "%s 주소 형식이 잘못됐다: %r" % (field, a))
+
+
+SHADOW_REPLY_TO = "role:lead"
 
 
 class Store:
@@ -856,6 +872,53 @@ class Store:
         raise StoreError(400, "unknown_recipient",
                          "없는 주소로는 보낼 수 없다(게시판이 없거나 지워졌다) — " + " / ".join(msgs))
 
+    # --- 병존 시범 「그림자 주소」 복사 배달표(261221) ------------------------------
+    def active_shadows(self):
+        """{source: shadow} — 기한이 안 지난 것만(지나면 저절로 해제)."""
+        t = iso(now())
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT source, shadow FROM shadow_map WHERE expires_at > ?", (t,))}
+
+    def is_shadow(self, seq, address):
+        return self.conn.execute("SELECT 1 FROM shadow_rows WHERE letter_seq = ? AND address = ?",
+                                 (seq, address)).fetchone() is not None
+
+    def list_shadows(self):
+        t = iso(now())
+        return [{"source": r[0], "shadow": r[1], "expires_at": r[2], "created_at": r[3], "active": r[2] > t}
+                for r in self.conn.execute("SELECT source, shadow, expires_at, created_at FROM shadow_map ORDER BY source")]
+
+    def set_shadows(self, entries, hours=48):
+        """복사 배달표에 올린다(있으면 갱신): [{source, shadow?, hours?}]. shadow 기본 `<source>-codex`, 기한 기본 48시간.
+        shadow 는 살아 있는 게시판이어야 하고, source 와 달라야 한다."""
+        if not isinstance(entries, list) or not entries:
+            raise StoreError(400, "bad_request", "entries 는 비어 있지 않은 목록")
+        rows = []
+        live = {r[0] for r in self.conn.execute("SELECT address FROM boards WHERE deleted_at IS NULL")}
+        for e in entries:
+            if not isinstance(e, dict) or not isinstance(e.get("source"), str):
+                raise StoreError(400, "bad_request", "entries 항목은 {source, shadow?, hours?}")
+            src = e["source"]
+            _check_addr(src, "source", allow_stem=False)
+            sh = e.get("shadow") or src + "-codex"
+            _check_addr(sh, "shadow", allow_stem=False)
+            h = e.get("hours", hours)
+            if not isinstance(h, (int, float)) or isinstance(h, bool) or not 0 < h <= 24 * 14:
+                raise StoreError(400, "bad_request", "hours 는 0 초과 336(14일) 이하")
+            if sh == src or sh not in live:
+                raise StoreError(400, "bad_request", "shadow %s 는 source 와 달라야 하고 살아 있는 게시판이어야 한다" % sh)
+            rows.append((src, sh, iso(now() + datetime.timedelta(hours=h)), iso(now())))
+        with self._tx() as c:
+            c.executemany("INSERT OR REPLACE INTO shadow_map(source, shadow, expires_at, created_at) VALUES (?,?,?,?)", rows)
+        return len(rows)
+
+    def delete_shadows(self, sources=None):
+        with self._tx() as c:
+            if sources:
+                q = ",".join("?" * len(sources))
+                return c.execute("DELETE FROM shadow_map WHERE source IN (%s)" % q, list(sources)).rowcount
+            return c.execute("DELETE FROM shadow_map").rowcount
+
     def _check_pair(self, c, address):
         """새 게시판 주소가 꼬리 있음/없음 쌍을 만들면 거부."""
         if "@" in address:
@@ -962,8 +1025,21 @@ class Store:
                           for a in ack_for])
         st0 = meta.get("status")
         init_status = st0 if isinstance(st0, str) and STATUS_RE.match(st0) else "open"
+        shadow_reply = from_addr in self.active_shadows().values()
+        if shadow_reply:
+            # 그림자 쪽 회신은 비교용으로 role:lead 에게만 간다 — 원 발신자·다른 직원에게 가지 않는다(261221)
+            to, cc = [SHADOW_REPLY_TO], []
+            meta = dict(meta, shadow_reply=True)
         self._check_recipients(self.conn, to, cc, principal, init_status)
-        self._check_reply_target(data, from_addr, to, cc)
+        if not shadow_reply:
+            self._check_reply_target(data, from_addr, to, cc)
+        shadow_of = {}
+        if not shadow_reply:
+            act = self.active_shadows()
+            for a in to + cc:
+                sh = act.get(a)
+                if sh and sh not in to and sh not in cc and sh != from_addr:
+                    shadow_of[sh] = a
         subject, n1 = masking.mask_text(subject)
         body, n2 = masking.mask_text(body)
         meta, n3 = masking.mask_value(meta)
@@ -994,11 +1070,14 @@ class Store:
                     for pos, a in enumerate(lst):
                         c.execute("INSERT INTO recipients(letter_seq, address, kind, pos)"
                                   " VALUES (?,?,?,?)", (seq, a, kind, pos))
+                for pos, sh in enumerate(shadow_of, start=len(cc)):   # 복사 배달 — cc 줄 + 표식(남에게는 안 보인다)
+                    c.execute("INSERT INTO recipients(letter_seq, address, kind, pos) VALUES (?,?,?,?)", (seq, sh, "cc", pos))
+                    c.execute("INSERT INTO shadow_rows(letter_seq, address) VALUES (?,?)", (seq, sh))
                 for a in ack_for:
                     c.execute("INSERT OR IGNORE INTO acks(letter_seq, address, acked_at, acked_ms)"
                               " VALUES (?,?,?,?)", (seq, a, iso(dt), epoch_ms(dt)))
         if seq is not None:
-            self.notifier.publish(seq, from_addr, to, cc)   # 커밋 뒤 — 깬 쪽이 바로 읽는다
+            self.notifier.publish(seq, from_addr, to, cc + list(shadow_of))   # 커밋 뒤 — 깬 쪽이 바로 읽는다
         if seq is None:
             existing = self._summary_by_id(lid)
             if existing["from"] != from_addr:
@@ -1039,6 +1118,8 @@ class Store:
         q = ",".join("?" * len(seqs))
         for r in self.conn.execute(
                 "SELECT letter_seq, address, kind FROM recipients WHERE letter_seq IN (%s)"
+                " AND NOT EXISTS (SELECT 1 FROM shadow_rows s WHERE s.letter_seq = recipients.letter_seq"
+                " AND s.address = recipients.address)"
                 " ORDER BY letter_seq, kind, pos" % q, list(seqs)):
             out[r["letter_seq"]][r["kind"]].append(r["address"])
         return out
@@ -1087,7 +1168,12 @@ class Store:
             except Exception:  # noqa: BLE001
                 d["chain"] = {}
             if board is not None:
-                d["why"] = why_mine(d, board)
+                if self.is_shadow(r["seq"], board):
+                    d["why"] = ["shadow"]             # 복사본 — 머리말 shadow: true
+                    d["shadow"] = True
+                    d["meta"] = dict(d["meta"], shadow=True)
+                else:
+                    d["why"] = why_mine(d, board)
                 mine_ack = [a for a in d["acks"] if a["board"] == (reader or board)]
                 d["acked_at"] = mine_ack[0]["acked_at"] if mine_ack else None
             out.append(d)
@@ -1250,7 +1336,8 @@ class Store:
         d = {"seq": r["seq"], "from": r["from_addr"], "created_at": r["created_at"],
              "to": [], "cc": []}
         for a in self.conn.execute("SELECT address, kind FROM recipients WHERE letter_seq = ?"
-                                   " ORDER BY kind, pos", (r["seq"],)):
+                                   " AND address NOT IN (SELECT address FROM shadow_rows WHERE letter_seq = ?)"
+                                   " ORDER BY kind, pos", (r["seq"], r["seq"])):
             d[a["kind"]].append(a["address"])
         return d
 
@@ -1296,6 +1383,8 @@ class Store:
                 rc.update(self._recipients(seqs[i:i + 500]))
             for lid, (sq, frm) in found.items():
                 w = why_mine({"to": rc[sq]["to"], "cc": rc[sq]["cc"], "from": frm}, board)
+                if not w and self.is_shadow(sq, board):
+                    w = ["shadow"]
                 if w == ["all"] and sq <= first:
                     w = []
                 if w:

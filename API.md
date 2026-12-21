@@ -75,6 +75,8 @@
 편지 id 형식: `YYMMDD-HHMMSS_<from:→__>_<6자리 난수>`. 시간은 Asia/Seoul. 옛 `:` 꼴 id 도 받는다(변경점 4).
 지휘 계통 라벨(261220): 편지를 읽어 주는 응답마다 `chain: {받는 주소: "적합"|"부적합"|"허가:<범위>"}`가 붙는다(to·cc 전부). 같은 팀·상대 팀장 → 적합, 다른 팀 팀원 → 부적합, 허가 표(`BOARD_MAIL_CHAIN_PERMITS`, 기본 `_meta/teams/chain-permits.tsv`: 보내는 쪽·받는 쪽·범위, 탭 구분, 칸은 주소·`team:팀`·`*`)에 있는 쌍 → 허가. 예외 적합: user·all·role:coordinator·조직 정보 없는 주소·회신(`in_reply_to` 로 받은 편지의 보낸 이). **막지 않는다** — 라벨만 붙는다. 읽을 때 계산하므로 명부(board_meta)가 바뀌면 따라 바뀐다. 최상위 `in_reply_to` 는 `meta.in_reply_to` 로 남는다.
 
+병존 시범 「그림자 주소」(261221, 관리자): `POST /v0/admin/shadows {entries:[{source, shadow?, hours?}], hours?}`(shadow 기본 `<source>-codex`, 살아 있는 게시판이어야 함, 기한 기본 48시간·최대 14일, 지나면 저절로 해제) · `GET /v0/admin/shadows` · `POST /v0/admin/shadows/delete {sources?}`(비우면 전부). source 앞 새 편지는 shadow 게시판에도 복사 배달된다 — 남이 보는 to·cc·내보내기에는 안 나오고, shadow 쪽 응답에만 `shadow: true`(`meta.shadow`·`why:["shadow"]`). shadow 가 보내는 편지는 받는 쪽이 `role:lead` 하나로 바뀌고(`meta.shadow_reply`), shadow 는 편지 상태를 바꾸지 못한다(ack 는 자기 몫만).
+
 비밀 마스킹: 올리기 시점에 키·토큰 패턴을 가리고 `masked_count` 기록.
 
 ---
