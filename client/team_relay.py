@@ -18,7 +18,8 @@
 - 첫 실행: 팀원별로 본 게시판의 지금까지 안 읽은 편지는 **전달하지 않고** 커서만 잡는다(`--backfill` 이면 전달).
 - 중계기 자신: 팀 게시판 `role:r28` 에서 대기한다(팀 끊김 탐지기가 중계기 끊김을 잡는다).
 
-종료코드: 0 정상(인터럽트) · 2 설정 오류 · 3 이미 중계기가 돈다
+종료코드: 0 정상(인터럽트) · 2 설정 오류 · 3 이미 중계기가 돈다 · 75 한 갈래가 연속 실패 N회(기본 10, 환경변수 TEAM_RELAY_RESTART_AFTER_FAILS)
+  → 일부러 끝내 launchd KeepAlive 가 새로 띄우게 한다(잠자기·네트워크 끊김 뒤 이름풀이 실패가 끝없이 반복되던 것의 자동 복구)
 """
 import argparse
 import os
@@ -72,6 +73,14 @@ def payload(letter, via, team):
 
 
 class Relay:
+    def on_fail(self, name, fails):
+        """한 갈래의 연속 실패 횟수가 한도에 닿으면 프로세스를 끝낸다(launchd KeepAlive 가 새로 띄움)."""
+        if fails >= self.restart_after:
+            log(f"🔁 {name} {fails}회 연속 실패 — 중계기 재시작(종료코드 75, launchd 가 다시 띄움)")
+            self.exit_fn(75)
+            return True
+        return False
+
     def __init__(self, team_client, main_url, members, main_tokens_dir, state_path, team="team", backfill=False):
         self.team = team_client
         self.main_url = main_url
@@ -81,6 +90,8 @@ class Relay:
         self.state_path = state_path
         self.team_name = team
         self.backfill = backfill
+        self.restart_after = max(1, int(os.environ.get("TEAM_RELAY_RESTART_AFTER_FAILS", "10")))  # 약 6~7분
+        self.exit_fn = os._exit            # 시험이 바꿔 끼운다
         self.lock = threading.Lock()
         self.st = bc.load_json(state_path, {})
         self.st.setdefault("out_cursor", "0")
@@ -293,6 +304,7 @@ class Relay:
                     except (bc.Unreachable, bc.ApiError) as e:
                         fails += 1
                         log(f"⚠️ {fn.__name__} 실패 {fails}회: {e}")
+                        self.on_fail(fn.__name__, fails)
                         self.stop.wait(min(60, 2 ** min(fails, 6)))
                     except Exception as e:  # noqa: BLE001 — 한 갈래가 죽어도 중계기는 산다
                         log(f"❌ {fn.__name__} 예외: {e!r}")

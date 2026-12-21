@@ -231,3 +231,29 @@ class MirrorTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelfRestartTest(unittest.TestCase):
+    def relay(self, env):
+        from unittest.mock import patch
+        with patch.dict(os.environ, env):
+            r = team_relay.Relay(None, "http://x", [A], tempfile.mkdtemp(), os.path.join(tempfile.mkdtemp(), "st.json"))
+        codes = []
+        r.exit_fn = codes.append
+        return r, codes
+
+    def test_exits_75_after_n_consecutive_failures(self):
+        r, codes = self.relay({"TEAM_RELAY_RESTART_AFTER_FAILS": "3"})
+        self.assertFalse(r.on_fail("out_loop", 1))
+        self.assertFalse(r.on_fail("out_loop", 2))
+        self.assertEqual(codes, [])
+        self.assertTrue(r.on_fail("out_loop", 3))
+        self.assertEqual(codes, [75])
+
+    def test_default_limit_is_ten(self):
+        r, codes = self.relay({})
+        self.assertEqual(r.restart_after, 10)
+        r.on_fail("x", 9)
+        self.assertEqual(codes, [])
+        r.on_fail("x", 10)
+        self.assertEqual(codes, [75])
