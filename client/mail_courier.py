@@ -319,6 +319,8 @@ def wake_dormant(a, st, live, now):
         old = []
         for l in letters:
             t = bc.parse_time(l.get("created_at") or "")
+            if addr not in bc.as_list(l.get("to")):
+                continue                                              # to: all 방송은 깨울 값이 없다(261220 팀장)
             if t is not None and now - t.timestamp() >= getattr(a, "wake_after", WAKE_AFTER):
                 old.append(l)
         if old:

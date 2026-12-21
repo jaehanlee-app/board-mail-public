@@ -299,6 +299,11 @@ class DormantTest(CourierBase):
         mc.sweep(a, now=now + 3700 + 86500)
         self.assertEqual(len(self.wake_letters()), 2)              # 하루 지나면 한 번 더(아직 안 읽혔다)
 
+    def test_broadcast_only_unread_does_not_wake_dormant(self):
+        self.mail(subject="방송", impact="high", to=["all"])
+        mc.sweep(self.args2(self.app(f"{ME} · 시험")), now=time.time() + 7200)
+        self.assertEqual(self.wake_letters(), [])
+
     def test_live_or_archived_or_unknown_sessions_are_not_listed(self):
         self.mail(subject="배정")
         now = time.time() + 7200
