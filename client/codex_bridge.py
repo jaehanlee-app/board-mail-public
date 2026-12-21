@@ -199,7 +199,8 @@ def is_allowed(args, original):
     recipients = bc.as_list(original.get("to"))
     if getattr(args, "workspace", None):
         created = bc.parse_time(original.get("created_at"))
-        return (original.get("from") in args.senders and recipients == [args.address]
+        # 261222: 내 주소가 to 에 **들어 있으면** 처리한다(팀 단체 편지). cc 만이거나 to: all 방송만이면 처리하지 않는다.
+        return (original.get("from") in args.senders and args.address in recipients
                 and created is not None and created >= args.active_since)
     if original.get("from") != args.allowed_sender or ADDRESS not in recipients:
         return False
@@ -323,6 +324,22 @@ def deliver(args, client, journal, original, app):
     print(f"{lid}: 회신·ack 완료", flush=True)
 
 
+RETRY = {}   # (주소, 편지 id) → (연속 실패 횟수, 다시 시도해도 되는 monotonic 시각)
+RETRY_BASE, RETRY_MAX, RETRY_NOTICE_AT = 30, 900, 3
+
+
+def note_failure(key, error, now=None):
+    """같은 편지가 계속 실패하면 재시도 간격을 늘리고(30초→900초), 3회째에 사람이 할 일을 한 줄 알린다."""
+    now = time.monotonic() if now is None else now
+    fails = RETRY.get(key, (0, 0))[0] + 1
+    RETRY[key] = (fails, now + min(RETRY_MAX, RETRY_BASE * 2 ** (fails - 1)))
+    text = str(error).lower()
+    if fails == RETRY_NOTICE_AT and ("32600" in text or "active writer" in text):
+        print(f"{key[1]}: ChatGPT 앱이 같은 대화(thread)를 열고 있어 계속 실패한다 — 앱에서 그 대화창을 닫아라"
+              f" (재시도 간격을 늘렸다)", file=sys.stderr, flush=True)
+    return fails
+
+
 def sweep(args, client, journal):
     letters, _ = client.all_letters(getattr(args, "address", ADDRESS))
     id_pattern = BOARD_ID if getattr(args, "workspace", None) else PROBE_ID
@@ -336,6 +353,9 @@ def sweep(args, client, journal):
         original = result.get("letter", result)
         if original.get("id") != lid or not is_allowed(args, original):
             continue
+        key = (getattr(args, "address", ADDRESS), lid)
+        if time.monotonic() < RETRY.get(key, (0, 0))[1]:
+            continue                                            # 실패 뒤 대기 중
         print(f"{lid}: 수신", flush=True)
         try:
             if args.active_since is None:
@@ -344,8 +364,10 @@ def sweep(args, client, journal):
             else:
                 with letter_snapshot(args.snapshot, original), connect(args) as app:
                     deliver(args, client, journal, original, app)
+            RETRY.pop(key, None)
         except (BridgeError, OSError, bc.ApiError, bc.Unreachable) as error:
             print(f"{lid}: {error}", file=sys.stderr, flush=True)
+            note_failure(key, error)
 
 
 def configured_time(value):

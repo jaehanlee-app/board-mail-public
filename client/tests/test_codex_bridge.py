@@ -107,13 +107,37 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(bridge.is_allowed(self.args, self.original))
         for changes in (
             {"from": "role:other"},
-            {"to": ["all", bridge.ADDRESS]},
             {"to": ["all"], "cc": [bridge.ADDRESS]},
             {"created_at": "2026-12-13T02:59:59Z"},
             {"created_at": None},
         ):
             with self.subTest(changes=changes):
                 self.assertFalse(bridge.is_allowed(self.args, dict(self.original, **changes)))
+
+    def test_staff_mode_accepts_multi_recipient_letter_but_not_cc_or_broadcast_only(self):
+        self.enable_staff_mode()
+        self.args.workspace = object()                       # 직원(route) 모드
+        self.args.address = bridge.ADDRESS
+        self.args.senders = {self.original["from"]}
+        self.assertTrue(bridge.is_allowed(self.args, dict(self.original, to=["all", bridge.ADDRESS])))
+        self.assertTrue(bridge.is_allowed(self.args, dict(self.original, to=[bridge.ADDRESS, "role:other"])))
+        self.assertFalse(bridge.is_allowed(self.args, dict(self.original, to=["role:other"], cc=[bridge.ADDRESS])))
+        self.assertFalse(bridge.is_allowed(self.args, dict(self.original, to=["all"])))
+
+    def test_repeated_failures_back_off_and_notice_is_printed_once(self):
+        import io
+        from contextlib import redirect_stderr
+        bridge.RETRY.clear()
+        key = ("role:x", "L1")
+        out = io.StringIO()
+        with redirect_stderr(out):
+            for n in range(1, 5):
+                bridge.note_failure(key, "thread/resume -32600 active writer", now=100.0)
+        self.assertEqual(out.getvalue().count("대화창을 닫아라"), 1)
+        fails, until = bridge.RETRY[key]
+        self.assertEqual(fails, 4)
+        self.assertEqual(until, 100.0 + 30 * 2 ** 3)
+        bridge.RETRY.clear()
 
     def test_staff_mode_snapshots_body_and_keeps_summary_in_chat(self):
         self.enable_staff_mode()

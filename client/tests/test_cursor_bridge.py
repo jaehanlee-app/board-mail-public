@@ -192,7 +192,7 @@ class CursorTest(Base):
     def test_filters(self):
         self.letter(**{"from": "role:other"})
         self.letter(created_at="2019-01-01T00:00:00Z")
-        self.letter(to=[ME, OTHER])
+        self.letter(to=[OTHER], cc=[ME])
         self.sweep()
         self.assertEqual(self.posts, [])
 

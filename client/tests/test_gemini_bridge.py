@@ -110,10 +110,15 @@ class GeminiTest(Base):
         self.assertEqual(len(posted), 1)
         self.assertIn("완료했습니다", posted[0]["body_md"])
 
+    def test_multi_recipient_letter_is_processed(self):
+        letter = self.letter(to=[ME, OTHER])
+        self.run_sweep()
+        self.assertIn((letter["id"], ME), self.server.store.acked)
+
     def test_filters(self):
         self.letter(**{"from": "role:other"})
         self.letter(created_at="2019-01-01T00:00:00Z")
-        self.letter(to=[ME, OTHER])
+        self.letter(to=[OTHER], cc=[ME])
         self.run_sweep()
         self.assertEqual(self.prompts(), [])
 

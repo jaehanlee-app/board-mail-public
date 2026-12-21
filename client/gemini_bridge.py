@@ -42,6 +42,20 @@ HUMAN_REQUIRED = re.compile(
     r"permission (?:required|request)|do you (?:want to|trust)|"
     r"\[y/n\]|\(y/n\)", re.IGNORECASE)
 SCREEN_LIMIT = 64 * 1024
+HUMAN_HINTS = (
+    ("do you trust", "작업 폴더 신뢰 확인 — 사용자가 그 폴더에서 agy를 한 번 열어 「Yes, I trust this folder」를 직접 고른다"),
+    ("not signed in", "agy 로그인 필요 — 사용자가 agy를 열어 로그인한다"),
+    ("choose your color scheme", "agy 첫 실행 화면 — 사용자가 agy를 한 번 열어 끝낸다"),
+    ("terms", "약관 동의 화면 — 사용자가 직접 판단한다"),
+)
+
+
+def human_hint(screen):
+    text = re.sub(ANSI.pattern, "", screen).lower()
+    for needle, hint in HUMAN_HINTS:
+        if needle in text[-6000:]:
+            return hint
+    return "알 수 없는 확인 화면(권한 요청 등)"
 
 
 def screen_state(screen):
@@ -161,6 +175,8 @@ class PtyAgy:
                 state = screen_state(self.output.decode("utf-8", errors="replace"))
                 if state == "busy" and self.last_state != "busy":
                     self.busy_count += 1
+                if state == "human" and self.last_state != "human":
+                    self.human_reason = human_hint(self.output.decode("utf-8", errors="replace"))
                 if self.last_state != "human":
                     self.last_state = state
 
@@ -170,7 +186,7 @@ class PtyAgy:
         with self.lock:
             state = self.last_state
         if state == "human":
-            raise BridgeError("agy 화면에 사용자 조치 필요")
+            raise BridgeError(f"agy 화면에 사용자 조치 필요 — {getattr(self, 'human_reason', '')}")
         return state
 
     def fail(self):
@@ -308,6 +324,8 @@ def deliver(args, client, journal, original, app):
         print(f"{lid}: 낡은 발송 흔적 — 다시 시도", flush=True)
         with journal:
             journal.execute("DELETE FROM dispatch2 WHERE id = ?", (lid,))
+    if time.monotonic() < getattr(app, "cooldown_until", 0):
+        return                                                  # 사람이 할 일이 남은 화면 — 잠시 쉰다
     try:
         app.connect(journal)
     except RetryablePrompt:
@@ -349,8 +367,8 @@ def skip_reason(args, original):
     created = bc.parse_time(original.get("created_at"))
     if original.get("from") not in args.senders:
         return f"발신자 {original.get('from')} 가 허용 목록(명부 재직)에 없다"
-    if recipients != [args.address]:
-        return f"수신자가 {args.address} 단독이 아니다({','.join(recipients)})"
+    if args.address not in recipients:
+        return f"수신자에 {args.address} 가 없다(cc·방송만, to={','.join(recipients)})"
     if created is None or created < args.active_since:
         return f"active_since({args.active_since.isoformat()}) 이전 편지다(작성 {original.get('created_at')})"
     return "허용 조건 불일치"
@@ -379,6 +397,8 @@ def sweep(args, client, journal, app):
                     deliver(args, client, journal, original, app)
         except (BridgeError, OSError, bc.ApiError, bc.Unreachable) as error:
             print(f"{lid}: {error}", file=sys.stderr, flush=True)
+            if "사용자 조치 필요" in str(error):
+                app.cooldown_until = time.monotonic() + 600     # 10분 동안 다시 띄우지 않는다
             if app.failed:
                 break
 
