@@ -340,6 +340,22 @@ def deliver(args, client, journal, original, app):
     print(f"{lid}: 직원 회신 게시·ack 완료", flush=True)
 
 
+_SKIPPED = set()
+
+
+def skip_reason(args, original):
+    """is_allowed 가 거절한 이유(운영 로그용). 편지마다 한 번만 남긴다."""
+    recipients = bc.as_list(original.get("to"))
+    created = bc.parse_time(original.get("created_at"))
+    if original.get("from") not in args.senders:
+        return f"발신자 {original.get('from')} 가 허용 목록(명부 재직)에 없다"
+    if recipients != [args.address]:
+        return f"수신자가 {args.address} 단독이 아니다({','.join(recipients)})"
+    if created is None or created < args.active_since:
+        return f"active_since({args.active_since.isoformat()}) 이전 편지다(작성 {original.get('created_at')})"
+    return "허용 조건 불일치"
+
+
 def sweep(args, client, journal, app):
     app.failed = False
     letters, _ = client.all_letters(args.address)
@@ -350,7 +366,12 @@ def sweep(args, client, journal, app):
         try:
             result = client.letter(lid)
             original = result.get("letter", result)
-            if original.get("id") != lid or not is_allowed(args, original):
+            if original.get("id") != lid:
+                continue
+            if not is_allowed(args, original):
+                if (args.address, lid) not in _SKIPPED:
+                    _SKIPPED.add((args.address, lid))
+                    print(f"{lid}: 건너뜀 — {skip_reason(args, original)}", flush=True)
                 continue
             with tempfile.TemporaryDirectory(prefix=".gemini-bridge-", dir=args.workspace.cwd) as folder:
                 args.reply_file = Path(folder) / "reply.md"

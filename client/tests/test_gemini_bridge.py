@@ -163,3 +163,14 @@ class GeminiTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SkipReasonTest(unittest.TestCase):
+    def test_reason_names_active_since(self):
+        from datetime import datetime, timezone
+        import gemini_bridge as g
+        args = type("A", (), {"senders": {"role:x"}, "address": "role:y",
+                              "active_since": datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)})()
+        letter = {"from": "role:x", "to": ["role:y"], "created_at": "2026-12-20T10:00:00+00:00"}
+        self.assertIn("active_since", g.skip_reason(args, letter))
+        self.assertIn("허용 목록", g.skip_reason(args, dict(letter, **{"from": "role:z"})))
