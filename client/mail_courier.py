@@ -304,7 +304,7 @@ def wake_dormant(a, st, live, now):
     if not apps:
         return
     liveaddr = {s["addr"] for s in live}
-    liveaddr |= bc.bridge_alive_set(getattr(a, "bridge_config", None)) if getattr(a, "bridge_config", None) else set()   # 코덱스 브리지가 받는 주소는 옛 세션을 깨우지 않는다(261219)
+    liveaddr |= bc.bridge_alive_union(getattr(a, "bridge_config", None)) if getattr(a, "bridge_config", None) else set()   # 코덱스 브리지가 받는 주소는 옛 세션을 깨우지 않는다(261219)
     mark = st.setdefault("_dormant", {})
     rows = []
     for addr, meta in sorted(apps.items()):

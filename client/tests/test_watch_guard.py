@@ -142,6 +142,24 @@ class GuardTest(GuardBase):
         self.sweep(srv, 180, gone=[("role:solo", 0)], alive=["role:a1", "role:a2"], extra=extra)
         self.assertEqual(len(self.sent(srv)), 1)                               # 브리지가 죽으면 옛 판정대로 경보
 
+    def test_gemini_and_cursor_bridges_use_their_own_locks_and_are_auto_included(self):
+        import fcntl
+        import json
+        state = os.path.join(bc.config_dir(), "state")
+        os.makedirs(state, exist_ok=True)
+        for stem, addr in (("gemini-bridge", "role:gem"), ("cursor-bridge", "role:cur")):
+            with open(os.path.join(bc.config_dir(), stem + ".json"), "w") as fh:
+                json.dump({"routes": [{"address": addr}]}, fh)
+        self.assertEqual(bc.bridge_lock_name("/x/gemini-bridge.json"), "gemini-bridge.lock")
+        self.assertEqual(bc.bridge_lock_name("/x/other.json"), "codex-bridge.lock")
+        self.assertEqual(bc.bridge_alive_union([]), set())                    # 아무 브리지도 안 돈다
+        with open(os.path.join(state, "gemini-bridge.lock"), "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)                                # 제미나이만 돈다
+            self.assertEqual(bc.bridge_alive_union([]), {"role:gem"})         # 설정 폴더에서 자동으로 찾는다
+            with open(os.path.join(state, "cursor-bridge.lock"), "a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                self.assertEqual(bc.bridge_alive_union([]), {"role:gem", "role:cur"})
+
     def test_device_lead_table_routes_one_device_only(self):
         srv = self.srv()
         self.sweep(srv, 0, alive=["role:a1", "role:a2", "role:a3", "role:m1", "role:m2"])

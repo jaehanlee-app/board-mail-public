@@ -542,6 +542,39 @@ def derive_id(rel_path):
     return ("%s-%s" % (safe, h)) if safe else ("v-" + h)
 
 
+BRIDGE_LOCKS = ("codex-bridge", "gemini-bridge", "cursor-bridge", "grok-bridge")
+
+
+def bridge_lock_name(config_path):
+    """브리지 설정 파일 이름 → 그 브리지가 쥐는 잠금 파일 이름(상태 폴더 안). 모르는 이름은 코덱스로 본다(옛 동작)."""
+    stem = os.path.splitext(os.path.basename(str(config_path)))[0]
+    return (stem if stem in BRIDGE_LOCKS else "codex-bridge") + ".lock"
+
+
+def bridge_configs(given=None):
+    """주어진 설정 경로(문자열 또는 목록) + 설정 폴더에 있는 코덱스·제미나이·Cursor·Grok 브리지 설정을 합친 목록(중복 제거)."""
+    items = [given] if isinstance(given, str) else list(given or [])
+    for name in BRIDGE_LOCKS:
+        path = os.path.join(config_dir(), name + ".json")
+        if os.path.exists(path):
+            items.append(path)
+    seen, out = set(), []
+    for item in items:
+        key = os.path.realpath(os.path.expanduser(item))
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def bridge_alive_union(configs, state_dir=None):
+    """여러 브리지 설정의 「돌고 있는 브리지의 routes 주소」 합집합."""
+    alive = set()
+    for path in bridge_configs(configs):
+        alive |= bridge_alive_set(path, state_dir)
+    return alive
+
+
 def bridge_alive_set(config_path, state_dir=None):
     """코덱스 상주 브리지(`codex_bridge.py --config`)의 routes 주소 집합 — 브리지가 **실제로 돌고 있을 때만**(상태 폴더의
     codex-bridge.lock 을 브리지가 쥐고 있을 때) 돌려준다. 브리지 주소엔 감시·배달부 세션이 없어 「재장전하라」 경보가 오경보다(261214).
@@ -556,7 +589,7 @@ def bridge_alive_set(config_path, state_dir=None):
         import fcntl                                       # POSIX 전용 — 함수 안에서만(Windows 에서 모듈 import 가 안 죽게)
     except ImportError:
         return set()
-    lock = os.path.join(state_dir or os.path.join(config_dir(), "state"), "codex-bridge.lock")
+    lock = os.path.join(state_dir or os.path.join(config_dir(), "state"), bridge_lock_name(config_path))
     try:
         fh = open(lock, "a")
     except OSError:

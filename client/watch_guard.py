@@ -373,7 +373,7 @@ def run(a):
             log(f"⚠️ 팀 명단을 못 읽었다({e}) — 팀장·기기 cc 없이 진행한다")
     a.courier_devices = set(a.courier_device or [])
     a.courier_alive = courier_alive_set(a.sessions) if a.courier_devices else set()
-    a.bridge_alive = bridge_alive_set(a.bridge_config) if a.bridge_config else set()
+    a.bridge_alive = bc.bridge_alive_union(a.bridge_config) if a.bridge_config else set()
     c = bc.Client(a.server, token)
     try:
         resp = c.request("GET", "/admin/waiting")
@@ -468,7 +468,7 @@ def main(argv=None):
     ap.add_argument("--alive-window", type=float, default=ALIVE_WINDOW, help="마지막 대기가 이 초 안이면 살아 있음, 기본 90")
     ap.add_argument("--courier-device", action="append", default=[], metavar="기기",
                     help="이 기기는 감시 대신 우편 배달부가 깨운다 — 배달부 등록부에 살아 있는 세션이 있으면 살아 있음으로 본다(여러 번 가능, 예: dev1)")
-    ap.add_argument("--bridge-config", help="코덱스 상주 브리지 설정(codex-bridge.json). 브리지가 돌고 있을 때 그 routes 주소는 살아 있음으로 본다")
+    ap.add_argument("--bridge-config", action="append", help="상주 브리지 설정(codex-bridge.json 등, 여러 번 가능). 설정 폴더의 gemini/cursor/grok-bridge.json 도 자동으로 합친다. 브리지가 돌고 있을 때 그 routes 주소는 살아 있음으로 본다")
     ap.add_argument("--sessions", help="배달부 세션 등록부 폴더(기본 ~/.claude/sessions) — --courier-device 용")
     ap.add_argument("--dry-run", action="store_true", help="보내지도 상태를 저장하지도 않고 무엇을 할지만")
     ap.add_argument("--report", action="store_true", help="현재 표만 찍고 끝(보내지 않음)")
