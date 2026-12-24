@@ -176,11 +176,11 @@ class ReplyTest(Base):
         self.assertEqual(cc, [THIRD, "proj:y"])
         self.assertIn("in_reply_to: 261105-1_role:coordinator_1", md)
         self.assertIn("회신 대상: [[261105-1_role__coordinator_1]]", md)
-        self.assertIn("# meta → team-infra: 회신 — 게시판 승인", md)
+        self.assertIn("# coordinator → lead: 회신 — 게시판 승인", md)
         self.assertIn("impact: high", md)
         md2, *_ = board_reply.compose(OTHER, {"id": lid, "from": ME, "to": [OTHER],
-                                              "subject": "meta → team-infra: 회신 — 게시판 승인"}, "재회신")
-        self.assertIn("# team-infra → meta: 회신 — 게시판 승인", md2)          # 회신 — 회신 겹침 없음
+                                              "subject": "coordinator → lead: 회신 — 게시판 승인"}, "재회신")
+        self.assertIn("# lead → coordinator: 회신 — 게시판 승인", md2)          # 회신 — 회신 겹침 없음
 
     def test_reply_to_own_letter_goes_to_original_recipients(self):
         md, _, to, _ = board_reply.compose(ME, {"id": "a", "from": ME, "to": [OTHER]}, "덧붙임")

@@ -370,7 +370,7 @@ class RealServerTest(Base):
         code, out, err = call(board_reply.main, [OTHER, lid, "-m", "답 실서버", "--ack", "--done"])
         self.assertEqual(code, 0, err)
         code, out, _ = call(board_watch.main, [ME, "--once"])
-        self.assertIn("team-infra → meta: 회신 — 질문 실서버", out)
+        self.assertIn("lead → coordinator: 회신 — 질문 실서버", out)
         r = bc.Client(self.srv.url, TOKENS["admin"]).letter(lid)
         self.assertEqual(r["status"], "done")
         self.assertTrue(any(a["board"] == OTHER for a in r["acks"]))

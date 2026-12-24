@@ -178,7 +178,7 @@ class BridgeTest(unittest.TestCase):
     def test_own_site_default_is_exact_and_existing(self):
         site = self.args.snapshot.parent / "site"
         site.mkdir()
-        own = site / "@proj_kbo-npb-01@dev1"
+        own = site / "@proj_p60@dev1"
         own.mkdir()
         other = site / "@proj_kbo-npb-02@dev1"
         other.mkdir()
